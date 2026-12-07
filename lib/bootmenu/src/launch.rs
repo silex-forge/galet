@@ -30,6 +30,29 @@ const ERROR_BIT: usize = 1 << (usize::BITS - 1);
 /// `EFI_SECURITY_VIOLATION` : la politique de sécurité de la plate-forme
 /// refuse l'image.
 pub const SECURITY_VIOLATION: usize = ERROR_BIT | 26;
+/// `EFI_NOT_FOUND`.
+pub const NOT_FOUND: usize = ERROR_BIT | 14;
+
+/// `LoadImage` essayé sur chaque candidat de `candidates`, dans l'ordre,
+/// par `load` (code rendu, poignée éventuelle) : le premier dont le
+/// chargement n'est pas un échec ([`LoadImage::Failed`]) gagne, et les
+/// suivants ne sont pas essayés ; une image refusée par la politique de
+/// sécurité arrête aussi la recherche (elle est à décharger). Aucun : le
+/// code du dernier échec, ou [`NOT_FOUND`] sans candidat.
+pub fn load_from_first<C, I>(
+    candidates: impl IntoIterator<Item = C>,
+    mut load: impl FnMut(C) -> (usize, Option<I>),
+) -> (usize, Option<I>) {
+    let mut last = NOT_FOUND;
+    for candidate in candidates {
+        let (status, image) = load(candidate);
+        if load_image_outcome(status) != LoadImage::Failed {
+            return (status, image);
+        }
+        last = status;
+    }
+    (last, None)
+}
 
 /// Délai, en secondes, du chien de garde que le micrologiciel arme avant de
 /// lancer une option de démarrage (spécification UEFI : 5 minutes), et que
@@ -68,9 +91,10 @@ pub trait ImageServices {
     /// `LoadImage` : code rendu et poignée éventuelle. Un échec avant
     /// l'appel (chemin introuvable) rend un code d'erreur sans poignée.
     fn load(&mut self) -> (usize, Option<Self::Image>);
-    /// Donne ses options de chargement à `image` (non démarrée) ; faux en
-    /// cas d'échec.
-    fn set_load_options(&mut self, image: Self::Image) -> bool;
+    /// Donne à `image` (non démarrée) les options de chargement `options`,
+    /// jamais vides ; faux en cas d'échec. Elles restent empruntées jusqu'au
+    /// retour de [`launch`], donc pendant toute l'exécution de l'image.
+    fn set_load_options(&mut self, image: Self::Image, options: &[u8]) -> bool;
     /// `StartImage` (chien de garde armé pendant l'exécution). Le code
     /// rendu n'est pas transmis : il ne change rien à la suite.
     fn start(&mut self, image: Self::Image);
@@ -80,8 +104,9 @@ pub trait ImageServices {
 
 /// Charge puis démarre une image par `services`.
 ///
-/// - `LoadImage` réussi (ou avertissement) : options de chargement, puis
-///   `StartImage`. Une fois `StartImage` appelé, l'image n'est jamais
+/// - `LoadImage` réussi (ou avertissement) : options de chargement
+///   `options` (les données optionnelles de l'entrée ; vides, aucune n'est
+///   donnée), puis `StartImage`. Une fois `StartImage` appelé, l'image n'est jamais
 ///   déchargée : quel que soit le code rendu, même `SECURITY_VIOLATION`,
 ///   c'est l'image qui l'a rendu en quittant (EDK2 ne rend lui-même
 ///   `SECURITY_VIOLATION` que pour une image dont le `LoadImage` l'avait
@@ -91,11 +116,13 @@ pub trait ImageServices {
 /// - `LoadImage` refusé par la politique de sécurité : l'image chargée est
 ///   déchargée.
 /// - Autre échec : rien à décharger.
-pub fn launch<S: ImageServices>(services: &mut S) -> Launch {
+pub fn launch<S: ImageServices>(services: &mut S, options: &[u8]) -> Launch {
     let (status, image) = services.load();
     match (load_image_outcome(status), image) {
         (LoadImage::Loaded, Some(image)) => {
-            if !services.set_load_options(image) {
+            // Sans données optionnelles, aucune option à donner : l'image
+            // garde celles du micrologiciel.
+            if !options.is_empty() && !services.set_load_options(image, options) {
                 services.unload(image);
                 return Launch::NotStarted;
             }
@@ -171,6 +198,7 @@ mod tests {
     struct Fake {
         load: (usize, Option<u8>),
         options_ok: bool,
+        options: Vec<u8>,
         calls: Vec<Call>,
     }
 
@@ -179,6 +207,7 @@ mod tests {
             Self {
                 load,
                 options_ok: true,
+                options: Vec::new(),
                 calls: Vec::new(),
             }
         }
@@ -190,8 +219,9 @@ mod tests {
             self.calls.push(Call::Load);
             self.load
         }
-        fn set_load_options(&mut self, image: u8) -> bool {
+        fn set_load_options(&mut self, image: u8, options: &[u8]) -> bool {
             self.calls.push(Call::SetOptions(image));
+            self.options = options.to_vec();
             self.options_ok
         }
         fn start(&mut self, image: u8) {
@@ -203,6 +233,66 @@ mod tests {
     }
 
     const STARTED: [Call; 3] = [Call::Load, Call::SetOptions(7), Call::Start(7)];
+    /// Données optionnelles d'une entrée : les options de chargement.
+    const OPTIONS: &[u8] = b"silex-testos";
+
+    #[test]
+    fn the_first_volume_whose_load_does_not_fail_wins() {
+        // Volumes 1 et 2 sans le fichier, 3 l'a ; 4 n'est pas essayé.
+        let mut tried = Vec::new();
+        let found = load_from_first([1u8, 2, 3, 4], |volume| {
+            tried.push(volume);
+            if volume == 3 {
+                (0, Some(volume))
+            } else {
+                (NOT_FOUND, None)
+            }
+        });
+        assert_eq!(found, (0, Some(3)));
+        assert_eq!(tried, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_security_refusal_stops_the_search_and_keeps_its_handle() {
+        let mut tried = Vec::new();
+        let found = load_from_first([1u8, 2], |volume| {
+            tried.push(volume);
+            (SECURITY_VIOLATION, Some(volume))
+        });
+        assert_eq!(found, (SECURITY_VIOLATION, Some(1)));
+        assert_eq!(tried, [1]);
+    }
+
+    #[test]
+    fn without_a_loadable_volume_the_last_failure_is_returned() {
+        const LOAD_ERROR: usize = ERROR_BIT | 1;
+        let codes = [NOT_FOUND, LOAD_ERROR];
+        assert_eq!(
+            load_from_first(0..2, |volume: usize| (codes[volume], None::<u8>)),
+            (LOAD_ERROR, None)
+        );
+        assert_eq!(
+            load_from_first(0..0, |_: usize| (0, Some(1u8))),
+            (NOT_FOUND, None)
+        );
+    }
+
+    #[test]
+    fn the_optional_data_become_the_load_options() {
+        let mut fake = Fake::new((0, Some(7)));
+        assert_eq!(launch(&mut fake, OPTIONS), Launch::Returned);
+        assert_eq!(fake.options, OPTIONS);
+    }
+
+    #[test]
+    fn an_entry_without_optional_data_sets_no_load_options() {
+        // Rien à donner : les options restent celles du micrologiciel
+        // (aucune), et l'image est démarrée.
+        let mut fake = Fake::new((0, Some(7)));
+        fake.options_ok = false;
+        assert_eq!(launch(&mut fake, &[]), Launch::Returned);
+        assert_eq!(fake.calls, [Call::Load, Call::Start(7)]);
+    }
 
     #[test]
     fn a_started_image_is_a_return_and_is_never_unloaded() {
@@ -210,7 +300,7 @@ mod tests {
         // rendu par l'image en quittant : elle a tourné, le micrologiciel
         // l'a déjà déchargée.
         let mut fake = Fake::new((0, Some(7)));
-        assert_eq!(launch(&mut fake), Launch::Returned);
+        assert_eq!(launch(&mut fake, OPTIONS), Launch::Returned);
         assert_eq!(fake.calls, STARTED);
     }
 
@@ -222,7 +312,7 @@ mod tests {
         for warning in [1, 2, 4] {
             assert_eq!(load_image_outcome(warning), LoadImage::Loaded);
             let mut fake = Fake::new((warning, Some(7)));
-            assert_eq!(launch(&mut fake), Launch::Returned, "{warning:#x}");
+            assert_eq!(launch(&mut fake, OPTIONS), Launch::Returned, "{warning:#x}");
             assert_eq!(fake.calls, STARTED, "{warning:#x}");
         }
     }
@@ -231,7 +321,7 @@ mod tests {
     fn a_load_refused_by_security_policy_is_unloaded_and_never_started() {
         assert_eq!(load_image_outcome(SECURITY_VIOLATION), LoadImage::Refused);
         let mut fake = Fake::new((SECURITY_VIOLATION, Some(7)));
-        assert_eq!(launch(&mut fake), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
         assert_eq!(fake.calls, [Call::Load, Call::Unload(7)]);
     }
 
@@ -240,7 +330,7 @@ mod tests {
         // `(Refused, None)` : le code dit « chargée puis refusée » mais le
         // service n'a pas rendu de poignée ; rien à décharger, rien à démarrer.
         let mut fake = Fake::new((SECURITY_VIOLATION, None));
-        assert_eq!(launch(&mut fake), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
         assert_eq!(fake.calls, [Call::Load]);
     }
 
@@ -250,7 +340,11 @@ mod tests {
         for status in [ERROR_BIT | 14, ERROR_BIT | 15, ERROR_BIT | 1, ERROR_BIT | 3] {
             assert_eq!(load_image_outcome(status), LoadImage::Failed, "{status:#x}");
             let mut fake = Fake::new((status, None));
-            assert_eq!(launch(&mut fake), Launch::NotStarted, "{status:#x}");
+            assert_eq!(
+                launch(&mut fake, OPTIONS),
+                Launch::NotStarted,
+                "{status:#x}"
+            );
             assert_eq!(fake.calls, [Call::Load], "{status:#x}");
         }
     }
@@ -258,7 +352,7 @@ mod tests {
     #[test]
     fn a_success_without_a_handle_is_not_started() {
         let mut fake = Fake::new((0, None));
-        assert_eq!(launch(&mut fake), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
         assert_eq!(fake.calls, [Call::Load]);
     }
 
@@ -266,7 +360,7 @@ mod tests {
     fn an_image_whose_options_cannot_be_set_is_unloaded_without_starting() {
         let mut fake = Fake::new((0, Some(7)));
         fake.options_ok = false;
-        assert_eq!(launch(&mut fake), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
         assert_eq!(
             fake.calls,
             [Call::Load, Call::SetOptions(7), Call::Unload(7)]

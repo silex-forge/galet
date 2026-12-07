@@ -401,26 +401,36 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             timeout: None,
         },
+        testos_started(
+            "chainload",
+            "l'autre système (entrée en forme courte, partition MBR) est lancé depuis le menu, avec ses options",
+            &[],
+            testos::STARTED_OK,
+        ),
         Scenario {
-            name: "chainload",
-            purpose: "l'autre système est lancé depuis le menu, avec ses options",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                contains(testos::STARTED_OK),
-            ],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec!["boot: ok"],
-            testos: Some(TESTOS),
-            input: pick_testos(),
-            max_count: &[],
-            slow: false,
-            timeout: None,
+            name: "arrows",
+            purpose: "flèche bas puis Entrée lancent la deuxième ligne du menu",
+            input: vec![Input::on(MENU_TITLE, ARROW_DOWN_THEN_ENTER)],
+            ..testos_started("arrows", "", &[], testos::STARTED_OK)
         },
+        testos_started(
+            "full-path",
+            "une entrée au chemin complet (pas en forme courte) est lancée",
+            &["register-full-path"],
+            testos::STARTED_OK,
+        ),
+        testos_started(
+            "file-only",
+            "une entrée réduite au fichier est lancée depuis le volume qui le porte",
+            &["register-file-only"],
+            testos::STARTED_OK,
+        ),
+        testos_started(
+            "no-options",
+            "une entrée sans données optionnelles est lancée sans options de chargement",
+            &["register-no-options"],
+            testos::STARTED_NO_OPTIONS,
+        ),
         Scenario {
             name: "lowhalf",
             purpose: "la moitié basse n'est plus projetée : lire 0x1000 fait une triple faute",
@@ -653,6 +663,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&TESTOS_ENTRY),
                 // Le fichier de Silex sur une autre partition est proposé…
                 contains(&format!("3. {}", testos::SELF_ELSEWHERE)),
+                // … et, choisi, introuvable (signature forgée) : signalé.
+                contains(&CANNOT_START_ELSEWHERE),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -663,7 +675,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 features: &["register-self-entries"],
                 on_esp: true,
             }),
-            input: vec![],
+            input: vec![
+                Input::on(MENU_TITLE, "3"),
+                Input::on(&CANNOT_START_ELSEWHERE, "1"),
+            ],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -890,6 +905,15 @@ static TESTOS_ENTRY: LazyLock<String> = LazyLock::new(|| format!("2. {}", testos
 static TESTOS_SELECTED: LazyLock<String> = LazyLock::new(|| format!("> {}", *TESTOS_ENTRY));
 /// Ligne du chargeur quand `silex-testos` n'a pas pu être lancé.
 static CANNOT_START_TESTOS: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::NotStarted));
+/// Ligne du chargeur quand l'entrée `Silex on another volume` n'a pas pu
+/// être lancée.
+static CANNOT_START_ELSEWHERE: LazyLock<String> = LazyLock::new(|| {
+    LaunchOutcome {
+        launch: Launch::NotStarted,
+        label: testos::SELF_ELSEWHERE,
+    }
+    .to_string()
+});
 /// Ligne du chargeur quand `silex-testos` a rendu la main.
 static TESTOS_RETURNED: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::Returned));
 
@@ -901,6 +925,46 @@ fn testos_outcome(launch: Launch) -> String {
         label: testos::DESCRIPTION,
     }
     .to_string()
+}
+
+/// Flèche bas (séquence VT100, que le terminal série du micrologiciel
+/// traduit en touche « bas ») puis Entrée.
+const ARROW_DOWN_THEN_ENTER: &str = "\x1b[B\r";
+
+/// Scénario qui inscrit `silex-testos` avec les fonctionnalités
+/// `testos_features`, le choisit dans le menu (touche `2`) et attend la
+/// ligne `started` puis le format de sa partition (MBR : le disque vvfat
+/// de QEMU porte une table MBR) ; Silex ne démarre pas.
+fn testos_started(
+    name: &'static str,
+    purpose: &'static str,
+    testos_features: &'static [&'static str],
+    started: &'static str,
+) -> Scenario {
+    Scenario {
+        name,
+        purpose,
+        kernel_features: &[],
+        boot_features: &[],
+        kernel_image: KernelImage::Built,
+        expects: vec![
+            contains(MENU_TITLE),
+            contains(&TESTOS_ENTRY),
+            contains(started),
+            contains(testos::ON_MBR_PARTITION),
+        ],
+        exit_code: Some(EXIT_SUCCESS),
+        forbids_before_input: &[],
+        forbids: vec!["boot: ok", testos::STARTED_MISSING],
+        testos: Some(Testos {
+            features: testos_features,
+            on_esp: true,
+        }),
+        input: pick_testos(),
+        max_count: &[],
+        slow: false,
+        timeout: None,
+    }
 }
 
 /// Choisit `Silex test OS` dans le menu.
@@ -1088,6 +1152,10 @@ mod tests {
                 "corrupt-kernel",
                 "menu-default",
                 "chainload",
+                "arrows",
+                "full-path",
+                "file-only",
+                "no-options",
                 "lowhalf",
                 "lowhalf-segment",
                 "wx-segment",
@@ -1255,11 +1323,19 @@ mod tests {
                 on_esp: true
             })
         );
-        assert!(s.input.is_empty());
+        assert_eq!(s.input[0], Input::on(MENU_TITLE, "3"));
+        assert_eq!(
+            s.input[1].trigger,
+            "boot: error: cannot start Silex on another volume"
+        );
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         let out = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
-                   \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\nboot: ok\n";
+                   \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\n\
+                   boot: error: cannot start Silex on another volume\nboot: ok\n";
         assert!(verdict(&s, out, &ok, &[]).is_ok());
+        // L'autre volume lancé sans erreur : refusé.
+        let started = out.replace("boot: error: cannot start Silex on another volume\n", "");
+        assert!(verdict(&s, &started, &ok, &[]).is_err());
         // Ancienne règle (fichier seul) : l'autre volume est caché aussi.
         let both_hidden = out.replace("  3. Silex on another volume\n", "");
         let err = verdict(&s, &both_hidden, &ok, &[]).unwrap_err();
@@ -1563,13 +1639,66 @@ mod tests {
         let s = named("chainload");
         assert_eq!(s.testos, Some(TESTOS));
         assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
-        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n";
+        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
+                   testos: on an MBR partition\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        let missing = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n";
-        assert!(verdict(&s, missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let missing = out.replace("options ok", "options MISSING");
+        assert!(verdict(&s, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let gpt = out.replace("an MBR", "a GPT");
+        assert!(verdict(&s, &gpt, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let with_kernel = format!("{out}boot: ok\n");
         let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("boot: ok"), "{err}");
+    }
+
+    #[test]
+    fn entry_form_scenarios_register_testos_differently_and_expect_its_start() {
+        for (name, feature, started) in [
+            (
+                "full-path",
+                "register-full-path",
+                "testos: started (options ok)",
+            ),
+            (
+                "file-only",
+                "register-file-only",
+                "testos: started (options ok)",
+            ),
+            (
+                "no-options",
+                "register-no-options",
+                "testos: started (no options)",
+            ),
+        ] {
+            let s = named(name);
+            assert_eq!(s.testos.map(|t| t.features), Some(&[feature][..]), "{name}");
+            assert_eq!(s.input, [Input::on(MENU_TITLE, "2")], "{name}");
+            let ok = RunEnd::Exited(EXIT_SUCCESS);
+            let out = format!(
+                "Silex boot menu\n  2. Silex test OS\n{started}\ntestos: on an MBR partition\n"
+            );
+            assert!(verdict(&s, &out, &ok, &[]).is_ok(), "{name}");
+            // Lancement manqué : Silex démarre à la place.
+            let failed = "Silex boot menu\n  2. Silex test OS\n\
+                          boot: error: cannot start Silex test OS\nboot: ok\n";
+            assert!(verdict(&s, failed, &ok, &[]).is_err(), "{name}");
+        }
+        // Sans options : la ligne « options MISSING » (options reçues mais
+        // fausses) est refusée.
+        let s = named("no-options");
+        let wrong = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n\
+                     testos: on an MBR partition\n";
+        assert!(verdict(&s, wrong, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
+    fn arrows_scenario_selects_the_second_line_with_the_down_arrow_and_enter() {
+        let s = named("arrows");
+        assert_eq!(s.input, [Input::on(MENU_TITLE, "\x1b[B\r")]);
+        assert_eq!(s.testos, Some(TESTOS));
+        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
+                   testos: on an MBR partition\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
 
     /// Lignes de `output` passées une à une au moniteur de `s` ; renvoie

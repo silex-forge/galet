@@ -39,6 +39,14 @@ register-disconnect = []
 # d'une entrée plus grande que ce que le chargeur lit ; scénario
 # `many-entries`.
 register-many-entries = []
+# `Boot0100` avec le chemin complet de son volume (pas en forme courte) ;
+# scénario `full-path`.
+register-full-path = []
+# `Boot0100` réduite au nœud « fichier », sans support ni partition ;
+# scénario `file-only`.
+register-file-only = []
+# `Boot0100` sans données optionnelles ; scénario `no-options`.
+register-no-options = []
 
 [dependencies]
 silex-arch = { path = "../../lib/arch" }

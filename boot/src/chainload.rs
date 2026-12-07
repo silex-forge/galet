@@ -5,9 +5,10 @@ use core::ptr;
 
 use silex_bootmenu::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, MAX_ENTRY_BYTES,
-    PartitionSearch, expand_short_form, find_partition, is_short_form, launch, matches_partition,
+    PartitionSearch, expand_file_only, expand_with_first, find_partition, is_file_only,
+    is_short_form, launch, load_from_first,
 };
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol, SearchType};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
@@ -35,7 +36,7 @@ pub fn disable_watchdog() {
 /// à son retour. L'enchaînement (et ce qui est déchargé) est décidé par
 /// `silex_bootmenu::launch`.
 pub fn start(option: &LoadOption<'_>, expanded: &mut [u8]) -> Launch {
-    launch(&mut Services { option, expanded })
+    launch(&mut Services { option, expanded }, option.optional_data)
 }
 
 /// Services UEFI de lancement de l'image d'une entrée.
@@ -50,14 +51,17 @@ impl ImageServices for Services<'_, '_> {
     type Image = Handle;
 
     fn load(&mut self) -> (usize, Option<Handle>) {
+        if is_file_only(self.option.device_path) {
+            return load_file_only(self.option.device_path, self.expanded);
+        }
         match image_path(self.option, self.expanded) {
             Ok(path) => load_image(path),
             Err(err) => (err.status().0, None),
         }
     }
 
-    fn set_load_options(&mut self, image: Handle) -> bool {
-        set_load_options(image, self.option.optional_data).is_ok()
+    fn set_load_options(&mut self, image: Handle, options: &[u8]) -> bool {
+        set_load_options(image, options).is_ok()
     }
 
     fn start(&mut self, image: Handle) {
@@ -82,6 +86,31 @@ fn image_path<'p>(option: &LoadOption<'p>, expanded: &'p mut [u8]) -> uefi::Resu
         option.device_path
     };
     <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))
+}
+
+/// `LoadImage` d'une entrée qui ne nomme que son fichier (`file_only`,
+/// premier nœud « File Path ») : le fichier est cherché sur chaque volume,
+/// dans l'ordre des poignées que rend le micrologiciel, et le premier dont
+/// le chargement n'échoue pas gagne (`load_from_first`), comme le fait
+/// EDK2 pour ses propres entrées. Le chemin essayé (volume puis fichier)
+/// est écrit dans `out`, qui garde celui de l'image chargée jusqu'au
+/// retour de `StartImage`.
+fn load_file_only(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
+    let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))
+    else {
+        return (Status::NOT_FOUND.0, None);
+    };
+    let volumes = handles.iter().filter_map(|&handle| volume_path(handle));
+    load_from_first(volumes, |volume| {
+        let path = expand_file_only(volume.as_ref(), file_only, out)
+            .ok()
+            .and_then(|len| out.get(..len))
+            .and_then(|path| <&DevicePath>::try_from(path).ok());
+        match path {
+            Some(path) => load_image(path),
+            None => (Status::INVALID_PARAMETER.0, None),
+        }
+    })
 }
 
 /// `LoadImage` depuis `device_path`, par l'appel brut : `boot::load_image`
@@ -154,38 +183,47 @@ impl PartitionSearch for Partitions<'_> {
         // Aucun volume (`NOT_FOUND`) ou liste illisible : rien de trouvé.
         let handles =
             boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)).ok()?;
-        for &handle in handles.iter() {
-            // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes
-            // qui utilisent ce protocole ne sont pas déconnectés ; il n'est
-            // que lu, pendant que `path` existe.
-            let opened = unsafe {
-                boot::open_protocol::<DevicePath>(
-                    OpenProtocolParams {
-                        handle,
-                        agent: boot::image_handle(),
-                        controller: None,
-                    },
-                    OpenProtocolAttributes::GetProtocol,
-                )
-            };
-            let Ok(path) = opened else {
-                continue;
-            };
-            if matches_partition(self.short_form, path.as_bytes()) {
-                let expanded = expand_short_form(self.short_form, path.as_bytes(), self.out)
-                    .map_err(|err| match err {
-                        LoadOptionError::BufferTooSmall => Status::BUFFER_TOO_SMALL.into(),
-                        _ => Status::INVALID_PARAMETER.into(),
-                    });
-                return Some(expanded);
-            }
-        }
-        None
+        let volumes = handles.iter().filter_map(|&handle| volume_path(handle));
+        // Le premier volume qui convient gagne (`expand_with_first`).
+        expand_with_first(self.short_form, volumes, self.out).map(|expanded| {
+            expanded.map_err(|err| match err {
+                LoadOptionError::BufferTooSmall => Status::BUFFER_TOO_SMALL.into(),
+                _ => Status::INVALID_PARAMETER.into(),
+            })
+        })
     }
 
     fn connect_all(&mut self) {
         connect_all_controllers();
     }
+}
+
+/// Chemin matériel d'un volume, vu comme octets.
+struct VolumePath(ScopedProtocol<DevicePath>);
+
+impl AsRef<[u8]> for VolumePath {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+/// Chemin matériel du volume `handle` ; `None` s'il n'en a pas.
+fn volume_path(handle: Handle) -> Option<VolumePath> {
+    // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes qui
+    // utilisent ce protocole ne sont pas déconnectés ; il n'est que lu,
+    // pendant que le `VolumePath` existe.
+    unsafe {
+        boot::open_protocol::<DevicePath>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()
+    .map(VolumePath)
 }
 
 /// Connecte récursivement les pilotes de chaque poignée, comme le
@@ -202,9 +240,6 @@ fn connect_all_controllers() {
 
 /// Donne `data` comme options de chargement à l'image `image` (non démarrée).
 fn set_load_options(image: Handle, data: &[u8]) -> uefi::Result {
-    if data.is_empty() {
-        return Ok(());
-    }
     let size = u32::try_from(data.len()).map_err(|_| uefi::Error::from(Status::BAD_BUFFER_SIZE))?;
     let mut loaded = boot::open_protocol_exclusive::<LoadedImage>(image)?;
     // SAFETY: `data` emprunte le tampon de l'entrée, que l'appelant de

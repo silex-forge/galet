@@ -5,7 +5,9 @@
 
 use core::ops::Range;
 
-use crate::device_path::{HARD_DRIVE_NODE_SIZE, SIGNATURE_AT, first_node, is_hard_drive};
+use crate::device_path::{
+    HARD_DRIVE_NODE_SIZE, PARTITION_FORMAT_AT, SIGNATURE_AT, first_node, is_hard_drive,
+};
 
 /// Description de l'entrée `Boot0100` que `silex-testos` inscrit.
 pub const DESCRIPTION: &str = "Silex test OS";
@@ -85,6 +87,29 @@ pub const STARTED_DISCONNECTED: &str =
     "testos: started (options ok), volume disconnected, returning";
 /// Démarré sans les options attendues.
 pub const STARTED_MISSING: &str = "testos: started (options MISSING)";
+/// Démarré sans options de chargement (entrée sans données optionnelles).
+pub const STARTED_NO_OPTIONS: &str = "testos: started (no options)";
+/// Ligne écrite au démarrage quand la partition de testos (celle de son
+/// entrée) est une partition MBR.
+pub const ON_MBR_PARTITION: &str = "testos: on an MBR partition";
+/// Même ligne pour une partition GPT.
+pub const ON_GPT_PARTITION: &str = "testos: on a GPT partition";
+/// Même ligne pour un autre format, ou un nœud illisible.
+pub const ON_UNKNOWN_PARTITION: &str = "testos: on a partition of unknown format";
+
+/// Ligne qui nomme le format de la partition du nœud « Hard Drive »
+/// `node` (format 1 MBR, 2 GPT).
+pub fn partition_line(node: &[u8]) -> &'static str {
+    let format = first_node(node)
+        .filter(|&(kind, subkind, _, _)| is_hard_drive(kind, subkind))
+        .and_then(|(_, _, raw, _)| raw.get(PARTITION_FORMAT_AT).copied());
+    match format {
+        Some(1) => ON_MBR_PARTITION,
+        Some(2) => ON_GPT_PARTITION,
+        _ => ON_UNKNOWN_PARTITION,
+    }
+}
+
 /// Début de la ligne qui donne le nombre d'identifiants de `BootOrder`
 /// (suivi du nombre puis de ` ids`).
 pub const BOOT_ORDER_HOLDS: &str = "testos: boot order holds ";
@@ -100,6 +125,7 @@ mod tests {
             STARTED_RETURNING,
             STARTED_DISCONNECTED,
             STARTED_MISSING,
+            STARTED_NO_OPTIONS,
         ] {
             assert!(line.starts_with(STARTED), "{line}");
         }
@@ -115,6 +141,25 @@ mod tests {
         let mut out = [0u8; 42];
         assert_eq!(other_partition(&node, &mut out), Some(42));
         assert!(!crate::same_partition(&node, &out));
+    }
+
+    #[test]
+    fn the_partition_line_names_the_format_of_the_hard_drive_node() {
+        let mut node = [0u8; 42];
+        node[..4].copy_from_slice(&[0x04, 0x01, 42, 0]);
+        for (format, line) in [
+            (1, ON_MBR_PARTITION),
+            (2, ON_GPT_PARTITION),
+            (3, ON_UNKNOWN_PARTITION),
+        ] {
+            node[PARTITION_FORMAT_AT] = format;
+            assert_eq!(partition_line(&node), line);
+        }
+        // Pas un nœud « Hard Drive » : format inconnu.
+        node[1] = 0x04;
+        node[PARTITION_FORMAT_AT] = 1;
+        assert_eq!(partition_line(&node), ON_UNKNOWN_PARTITION);
+        assert_eq!(partition_line(&[]), ON_UNKNOWN_PARTITION);
     }
 
     #[test]

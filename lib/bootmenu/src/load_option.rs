@@ -55,6 +55,8 @@ pub enum LoadOptionError {
     MalformedDevicePath,
     /// Le chemin ne commence pas par un nœud « Hard Drive » (forme courte).
     NotShortForm,
+    /// Le chemin ne commence pas par un nœud « File Path » (fichier seul).
+    NotFileOnly,
     /// La partition candidate n'a pas le nœud « Hard Drive » du chemin court.
     NoMatchingPartition,
     /// Le tampon de sortie est trop petit pour le chemin développé.

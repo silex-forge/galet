@@ -20,6 +20,11 @@
 //! deux de plus que le menu n'en propose, puis `testos::TOO_LARGE_ID`, plus
 //! grande que ce que le chargeur lit.
 //!
+//! Avec `register-full-path`, `Boot0100` porte le chemin complet du volume
+//! (chemin matériel, partition, fichier) ; avec `register-file-only`, le
+//! seul nœud « fichier » ; avec `register-no-options`, aucune donnée
+//! optionnelle.
+//!
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
 //! `silex-testos-return` → écrit `testos: started (options ok), returning`
@@ -27,8 +32,11 @@
 //! (inscrit avec `register-disconnect`) → déconnecte les pilotes de son
 //! volume (sa partition, qui est aussi celle de Silex), vérifie qu'il
 //! n'offre plus de système de fichiers, écrit `testos: started (options
-//! ok), volume disconnected, returning` et rend la main ; autre chose → écrit
-//! `testos: started (options MISSING)` et arrête QEMU (code 33).
+//! ok), volume disconnected, returning` et rend la main ; aucune option →
+//! écrit `testos: started (no options)` et arrête QEMU (code 33) ; autre
+//! chose → écrit `testos: started (options MISSING)` et arrête QEMU. Avant
+//! d'arrêter QEMU, il écrit le format de sa partition
+//! (`testos: on an MBR partition`, ou GPT).
 //!
 //! Description, identifiants de rembourrage et lignes écrites sont définis
 //! dans `silex_bootmenu::testos`, que le banc de test lit aussi.
@@ -41,9 +49,10 @@ use core::panic::PanicInfo;
 
 use silex_arch::qemu;
 use silex_bootmenu::testos::{
-    BOOT_ORDER_HOLDS, DESCRIPTION, EXTRA_DESCRIPTION, EXTRA_IDS, FILE_PATH, PADDING_IDS,
-    REGISTERED, SELF_ELSEWHERE, SELF_HERE, STARTED_DISCONNECTED, STARTED_MISSING, STARTED_OK,
-    STARTED_RETURNING, TOO_LARGE_DATA, TOO_LARGE_DESCRIPTION, TOO_LARGE_ID, other_partition,
+    BOOT_ORDER_HOLDS, DESCRIPTION, EXTRA_DESCRIPTION, EXTRA_IDS, FILE_PATH, ON_UNKNOWN_PARTITION,
+    PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE, STARTED_DISCONNECTED, STARTED_MISSING,
+    STARTED_NO_OPTIONS, STARTED_OK, STARTED_RETURNING, TOO_LARGE_DATA, TOO_LARGE_DESCRIPTION,
+    TOO_LARGE_ID, other_partition, partition_line,
 };
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
@@ -80,6 +89,8 @@ const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {
     OPTIONS_RETURN
 } else if cfg!(feature = "register-disconnect") {
     OPTIONS_DISCONNECT
+} else if cfg!(feature = "register-no-options") {
+    ""
 } else {
     OPTIONS_EXIT
 };
@@ -116,9 +127,12 @@ fn main() -> Status {
         }
         if received_options(OPTIONS_EXIT) {
             println!("{STARTED_OK}");
+        } else if received_no_options() {
+            println!("{STARTED_NO_OPTIONS}");
         } else {
             println!("{STARTED_MISSING}");
         }
+        report_partition_format();
         report_boot_order_size();
         qemu::EXIT_SUCCESS
     } else {
@@ -185,6 +199,21 @@ fn is_utf16_of(bytes: &[u8], text: &str) -> bool {
         .is_some_and(|encoded| encoded == bytes)
 }
 
+/// Vrai si aucune option de chargement n'a été reçue (absentes ou vides).
+fn received_no_options() -> bool {
+    boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).is_ok_and(|image| {
+        image
+            .load_options_as_bytes()
+            .is_none_or(|options| options.is_empty())
+    })
+}
+
+/// Écrit le format (MBR, GPT) de la partition de testos.
+fn report_partition_format() {
+    let line = with_own_volume(|_, partition| Ok(partition_line(partition)));
+    println!("{}", line.unwrap_or(ON_UNKNOWN_PARTITION));
+}
+
 /// Vrai si les options de chargement reçues sont exactement `text` en UTF-16LE.
 fn received_options(text: &str) -> bool {
     boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).is_ok_and(|image| {
@@ -198,8 +227,17 @@ fn received_options(text: &str) -> bool {
 /// manque), précédé de `PADDING_IDS` avec `register-large-bootorder`, suivi
 /// de `SELF_IDS` avec `register-self-entries`.
 fn register() -> uefi::Result {
-    with_own_partition(|partition| {
-        write_entry(BOOT_ID, DESCRIPTION, partition, FILE_PATH, OPTIONAL_DATA)?;
+    with_own_volume(|volume, partition| {
+        // Forme de `Boot0100` : courte (partition puis fichier), comme
+        // Windows et `efibootmgr`, sauf fonctionnalité contraire.
+        let prefix = if cfg!(feature = "register-full-path") {
+            volume
+        } else if cfg!(feature = "register-file-only") {
+            &[]
+        } else {
+            partition
+        };
+        write_entry(BOOT_ID, DESCRIPTION, prefix, FILE_PATH, OPTIONAL_DATA)?;
         if cfg!(feature = "register-self-entries") {
             write_entry(SELF_HERE_ID, SELF_HERE, partition, FALLBACK_LOADER_PATH, "")?;
             let mut forged = [0; PARTITION_MAX];
@@ -259,23 +297,17 @@ fn write_too_large_entry(partition: &[u8]) -> uefi::Result {
 }
 
 /// Écrit dans la variable `Boot####` d'identifiant `id` une entrée active,
-/// en forme courte (`partition` puis `file_path`), de description
-/// `description` et de données optionnelles `optional_data`.
+/// de chemin `prefix` (nœuds sans nœud de fin) puis `file_path`, de
+/// description `description` et de données optionnelles `optional_data`.
 fn write_entry(
     id: u16,
     description: &str,
-    partition: &[u8],
+    prefix: &[u8],
     file_path: &str,
     optional_data: &str,
 ) -> uefi::Result {
     let mut option = [0; OPTION_MAX];
-    let len = build_load_option(
-        &mut option,
-        description,
-        partition,
-        file_path,
-        optional_data,
-    )?;
+    let len = build_load_option(&mut option, description, prefix, file_path, optional_data)?;
     let option = option.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
     with_boot_variable(id, |name| {
         runtime::set_variable(
@@ -467,8 +499,9 @@ fn disconnect_own_volume() -> uefi::Result {
     Ok(())
 }
 
-/// Appelle `f` avec le nœud « Hard Drive » de la partition de testos.
-fn with_own_partition<R>(f: impl FnOnce(&[u8]) -> uefi::Result<R>) -> uefi::Result<R> {
+/// Appelle `f` avec le chemin du volume de testos (nœud de fin exclu) et le
+/// nœud « Hard Drive » de sa partition.
+fn with_own_volume<R>(f: impl FnOnce(&[u8], &[u8]) -> uefi::Result<R>) -> uefi::Result<R> {
     let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?;
     let device = image.device().ok_or(Status::NOT_FOUND)?;
     // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes du disque
@@ -484,24 +517,29 @@ fn with_own_partition<R>(f: impl FnOnce(&[u8]) -> uefi::Result<R>) -> uefi::Resu
             OpenProtocolAttributes::GetProtocol,
         )
     }?;
-    let Some(partition) = hard_drive_node(volume.as_bytes()) else {
+    let path = volume.as_bytes();
+    let Some(partition) = hard_drive_node(path) else {
         println!("testos: error: the volume device path has no Hard Drive node");
         return Err(Status::NOT_FOUND.into());
     };
-    f(partition)
+    let nodes = path
+        .strip_suffix(&END_NODE)
+        .ok_or(Status::INVALID_PARAMETER)?;
+    f(nodes, partition)
 }
 
-/// Construit dans `buf` une `EFI_LOAD_OPTION` active en forme courte
-/// (`partition` puis `file_path`) ; renvoie sa taille.
+/// Construit dans `buf` une `EFI_LOAD_OPTION` active de chemin `prefix`
+/// (nœuds sans nœud de fin : partition seule pour la forme courte) puis
+/// `file_path` ; renvoie sa taille.
 fn build_load_option(
     buf: &mut [u8],
     description: &str,
-    partition: &[u8],
+    prefix: &[u8],
     file_path: &str,
     optional_data: &str,
 ) -> uefi::Result<usize> {
     let file_node_len = FILE_PATH_NODE.len() + 2 + utf16_with_nul_len(file_path);
-    let path_len = partition.len() + file_node_len + END_NODE.len();
+    let path_len = prefix.len() + file_node_len + END_NODE.len();
     let path_len = u16::try_from(path_len).map_err(|_| Status::BUFFER_TOO_SMALL)?;
     let file_node_len = u16::try_from(file_node_len).map_err(|_| Status::BUFFER_TOO_SMALL)?;
 
@@ -510,8 +548,7 @@ fn build_load_option(
     out.bytes(&1u32.to_le_bytes())?;
     out.bytes(&path_len.to_le_bytes())?;
     out.utf16_with_nul(description)?;
-    // Forme courte : la partition seule, sans le chemin matériel.
-    out.bytes(partition)?;
+    out.bytes(prefix)?;
     out.bytes(&FILE_PATH_NODE)?;
     out.bytes(&file_node_len.to_le_bytes())?;
     out.utf16_with_nul(file_path)?;

@@ -28,15 +28,15 @@ pub use boot_order::{
     read_growing,
 };
 pub use device_path::{
-    PartitionSearch, expand_short_form, find_partition, hard_drive_node, is_short_form,
-    matches_partition, same_partition,
+    PartitionSearch, expand_file_only, expand_short_form, expand_with_first, find_partition,
+    hard_drive_node, is_file_only, is_short_form, matches_partition, same_partition,
 };
 pub use entries::{
     EntryCheck, EntryStore, KeptEntries, MAX_ENTRY_BYTES, MoreEntries, SkippedEntry, keep_entries,
 };
 pub use launch::{
-    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, SECURITY_VIOLATION,
-    launch, load_image_outcome,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, NOT_FOUND,
+    SECURITY_VIOLATION, launch, load_from_first, load_image_outcome,
 };
 pub use load_option::{
     END_NODE, FALLBACK_LOADER_PATH, FILE_PATH_MAX, FilePath, LoadOption, LoadOptionError, OwnImage,

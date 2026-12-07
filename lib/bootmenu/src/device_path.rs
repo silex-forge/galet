@@ -4,7 +4,7 @@
 //! ne les résout pas : il faut les développer à partir du chemin complet de
 //! la partition correspondante.
 
-use crate::load_option::{END_NODE, LoadOptionError, TYPE_MEDIA, next_node};
+use crate::load_option::{END_NODE, LoadOptionError, SUBTYPE_FILE_PATH, TYPE_MEDIA, next_node};
 
 /// Sous-type « Hard Drive » des nœuds « Media ».
 const SUBTYPE_HARD_DRIVE: u8 = 0x01;
@@ -54,7 +54,7 @@ pub(crate) const HARD_DRIVE_NODE_SIZE: usize = 42;
 /// (0 aucune, 1 MBR, 2 GUID).
 const PARTITION_NUMBER: core::ops::Range<usize> = 4..8;
 pub(crate) const SIGNATURE_AT: usize = 24;
-const PARTITION_FORMAT_AT: usize = 40;
+pub(crate) const PARTITION_FORMAT_AT: usize = 40;
 const SIGNATURE_TYPE_AT: usize = 41;
 /// Type de signature MBR : seuls les 4 premiers octets sont significatifs.
 const SIGNATURE_TYPE_MBR: u8 = 0x01;
@@ -105,6 +105,51 @@ pub fn matches_partition(short_form: &[u8], candidate: &[u8]) -> bool {
             .is_some_and(|(wanted, found)| same_partition(wanted, found))
 }
 
+/// Développe le chemin court `short_form` dans `out` avec le premier
+/// chemin de `candidates` qui désigne sa partition ([`matches_partition`]),
+/// dans l'ordre donné : le premier gagne, les suivants ne sont pas
+/// examinés (sur des disques clonés, c'est donc le premier volume que donne
+/// le micrologiciel qui démarre). `None` si aucun ne convient ;
+/// `Some(Err(_))` si le développement du premier qui convient échoue.
+pub fn expand_with_first<C: AsRef<[u8]>>(
+    short_form: &[u8],
+    candidates: impl IntoIterator<Item = C>,
+    out: &mut [u8],
+) -> Option<Result<usize, LoadOptionError>> {
+    candidates
+        .into_iter()
+        .find(|candidate| matches_partition(short_form, candidate.as_ref()))
+        .map(|candidate| expand_short_form(short_form, candidate.as_ref(), out))
+}
+
+/// Vrai si `device_path` commence par un nœud « File Path » : une entrée
+/// qui ne nomme que le fichier, sans support ni partition.
+pub fn is_file_only(device_path: &[u8]) -> bool {
+    first_node(device_path)
+        .is_some_and(|(kind, subkind, _, _)| kind == TYPE_MEDIA && subkind == SUBTYPE_FILE_PATH)
+}
+
+/// Écrit dans `out` le chemin du fichier `file_only` sur le volume
+/// `volume` : les nœuds de `volume` (nœud de fin exclu), puis ceux de
+/// `file_only`, puis un nœud de fin. Renvoie la longueur écrite.
+pub fn expand_file_only(
+    volume: &[u8],
+    file_only: &[u8],
+    out: &mut [u8],
+) -> Result<usize, LoadOptionError> {
+    if !is_file_only(file_only) {
+        return Err(LoadOptionError::NotFileOnly);
+    }
+    write_parts(
+        &[
+            nodes_before_end(volume)?,
+            nodes_before_end(file_only)?,
+            &END_NODE,
+        ],
+        out,
+    )
+}
+
 /// Services de recherche de la partition d'un chemin court, injectés dans
 /// [`find_partition`].
 pub trait PartitionSearch {
@@ -135,15 +180,21 @@ pub fn find_partition<S: PartitionSearch>(services: &mut S) -> Option<S::Found> 
 /// (la liste s'arrête au nœud de fin ou, s'il manque, au bout).
 fn nodes_after_first(short_form: &[u8]) -> Result<&[u8], LoadOptionError> {
     let (_, _, _, tail) = first_node(short_form).ok_or(LoadOptionError::NotShortForm)?;
-    let mut list = tail;
-    while let Some(node) = next_node(list)? {
-        list = node.rest;
+    nodes_before_end(tail)
+}
+
+/// Nœuds de `list`, nœud de fin exclu (la liste s'arrête au nœud de fin
+/// ou, s'il manque, au bout).
+fn nodes_before_end(list: &[u8]) -> Result<&[u8], LoadOptionError> {
+    let mut rest = list;
+    while let Some(node) = next_node(rest)? {
+        rest = node.rest;
     }
-    let nodes = tail
+    let nodes = list
         .len()
-        .checked_sub(list.len())
+        .checked_sub(rest.len())
         .ok_or(LoadOptionError::MalformedDevicePath)?;
-    tail.get(..nodes)
+    list.get(..nodes)
         .ok_or(LoadOptionError::MalformedDevicePath)
 }
 
@@ -164,8 +215,13 @@ pub fn expand_short_form(
     }
     let (prefix, _) = up_to_hard_drive(candidate).ok_or(LoadOptionError::NoMatchingPartition)?;
     let tail = nodes_after_first(short_form)?;
+    write_parts(&[prefix, tail, &END_NODE], out)
+}
+
+/// Écrit `parts` bout à bout au début de `out` ; renvoie la longueur écrite.
+fn write_parts(parts: &[&[u8]], out: &mut [u8]) -> Result<usize, LoadOptionError> {
     let mut written: usize = 0;
-    for part in [prefix, tail, &END_NODE] {
+    for part in parts {
         let stop = written
             .checked_add(part.len())
             .ok_or(LoadOptionError::BufferTooSmall)?;
@@ -544,6 +600,123 @@ mod tests {
                 SearchCall::ConnectAll,
                 SearchCall::Search
             ]
+        );
+    }
+
+    fn file_only() -> Vec<u8> {
+        join(&[file("\\EFI\\os\\boot.efi"), end()])
+    }
+
+    #[test]
+    fn a_path_starting_with_a_file_node_is_file_only() {
+        assert!(is_file_only(&file_only()));
+        // Plusieurs nœuds « fichier » de suite : toujours le fichier seul.
+        assert!(is_file_only(&join(&[
+            file("\\EFI"),
+            file("os\\boot.efi"),
+            end()
+        ])));
+        assert!(!is_file_only(&short(1)));
+        assert!(!is_file_only(&join(&[
+            pci_prefix(),
+            hard_drive(1),
+            file("\\a"),
+            end()
+        ])));
+        assert!(!is_file_only(&end()));
+        assert!(!is_file_only(&[]));
+        assert!(!is_file_only(&[0x04, 0x04]));
+    }
+
+    #[test]
+    fn a_file_only_path_is_placed_on_the_volume() {
+        let mut out = [0; 512];
+        let len = expand_file_only(&partition(5), &file_only(), &mut out).unwrap();
+        let expected = join(&[
+            pci_prefix(),
+            hard_drive(5),
+            file("\\EFI\\os\\boot.efi"),
+            end(),
+        ]);
+        assert_eq!(&out[..len], &expected[..]);
+        // Sans nœud de fin à la fin du fichier : ajouté.
+        let unterminated = file("\\EFI\\os\\boot.efi");
+        let len = expand_file_only(&partition(5), &unterminated, &mut out).unwrap();
+        assert_eq!(&out[..len], &expected[..]);
+    }
+
+    #[test]
+    fn a_file_only_expansion_rejects_bad_inputs() {
+        let mut out = [0; 512];
+        assert_eq!(
+            expand_file_only(&partition(5), &short(5), &mut out),
+            Err(LoadOptionError::NotFileOnly)
+        );
+        assert_eq!(
+            expand_file_only(&[0x02, 0x01, 0xFF, 0x00], &file_only(), &mut out),
+            Err(LoadOptionError::MalformedDevicePath)
+        );
+        let mut small = [0; 16];
+        assert_eq!(
+            expand_file_only(&partition(5), &file_only(), &mut small),
+            Err(LoadOptionError::BufferTooSmall)
+        );
+    }
+
+    #[test]
+    fn the_first_matching_candidate_wins() {
+        // Disques clonés : deux partitions aux nœuds identiques ; la
+        // première rencontrée, dans l'ordre donné, est retenue.
+        let other_disk = join(&[node(0x01, 0x01, &[0x03, 0x00]), hard_drive(5), end()]);
+        let candidates = [partition(4), partition(5), other_disk.clone()];
+        let mut out = [0; 512];
+        let len = expand_with_first(&short(5), &candidates, &mut out)
+            .unwrap()
+            .unwrap();
+        let expected = join(&[
+            pci_prefix(),
+            hard_drive(5),
+            file("\\EFI\\os\\boot.efi"),
+            end(),
+        ]);
+        assert_eq!(&out[..len], &expected[..]);
+        // Dans l'autre ordre, l'autre disque.
+        let reversed = [other_disk, partition(5)];
+        let len = expand_with_first(&short(5), &reversed, &mut out)
+            .unwrap()
+            .unwrap();
+        assert!(out[..len].starts_with(&[0x01, 0x01]));
+    }
+
+    #[test]
+    fn candidates_after_the_first_match_are_not_examined() {
+        let mut seen = Vec::new();
+        let candidates = [partition(5), partition(5), partition(6)];
+        let mut out = [0; 512];
+        let found = expand_with_first(
+            &short(5),
+            candidates.iter().inspect(|c| seen.push((*c).clone())),
+            &mut out,
+        );
+        assert!(matches!(found, Some(Ok(_))));
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn no_matching_candidate_is_none_and_a_failed_expansion_is_an_error() {
+        let mut out = [0; 512];
+        assert_eq!(
+            expand_with_first(&short(5), [partition(4), partition(6)], &mut out),
+            None
+        );
+        assert_eq!(
+            expand_with_first(&short(5), Vec::<Vec<u8>>::new(), &mut out),
+            None
+        );
+        let mut small = [0; 8];
+        assert_eq!(
+            expand_with_first(&short(5), [partition(5)], &mut small),
+            Some(Err(LoadOptionError::BufferTooSmall))
         );
     }
 
