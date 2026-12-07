@@ -1,0 +1,459 @@
+//! Lecture de la structure `EFI_LOAD_OPTION` (variables `Boot####`).
+
+/// Bit 0 des attributs : l'entrée est active.
+const ATTR_ACTIVE: u32 = 1;
+/// Bit 3 des attributs : l'entrée est cachée du menu.
+const ATTR_HIDDEN: u32 = 1 << 3;
+/// Taille de l'en-tête : attributs (4 octets) + longueur de la liste (2 octets).
+const HEADER_SIZE: usize = 6;
+/// Taille de l'en-tête d'un nœud de chemin de périphérique.
+const NODE_HEADER_SIZE: usize = 4;
+const TYPE_MEDIA: u8 = 0x04;
+const SUBTYPE_FILE_PATH: u8 = 0x04;
+const TYPE_END: u8 = 0x7F;
+const SUBTYPE_END: u8 = 0xFF;
+
+/// Une entrée de démarrage du micrologiciel, empruntant le tampon lu.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct LoadOption<'a> {
+    /// Entrée active (attribut `LOAD_OPTION_ACTIVE`).
+    pub active: bool,
+    /// Entrée cachée (attribut `LOAD_OPTION_HIDDEN`).
+    pub hidden: bool,
+    /// Description en UTF-16LE, sans le zéro final.
+    pub description: &'a [u8],
+    /// Liste de nœuds de chemin de périphérique, telle que stockée.
+    pub device_path: &'a [u8],
+    /// Données optionnelles restantes (possiblement vides).
+    pub optional_data: &'a [u8],
+}
+
+/// Erreurs de lecture d'une `EFI_LOAD_OPTION`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum LoadOptionError {
+    /// Moins de 6 octets : l'en-tête est tronqué.
+    TooShort,
+    /// Aucun zéro UTF-16 avant la fin du tampon.
+    UnterminatedDescription,
+    /// `FilePathListLength` dépasse ce qui reste après la description.
+    DevicePathOutOfBounds,
+    /// Un nœud a une longueur inférieure à 4 ou déborde de la liste.
+    MalformedDevicePath,
+}
+
+fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let end = at.checked_add(2)?;
+    let raw: [u8; 2] = bytes.get(at..end)?.try_into().ok()?;
+    Some(u16::from_le_bytes(raw))
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let end = at.checked_add(4)?;
+    let raw: [u8; 4] = bytes.get(at..end)?.try_into().ok()?;
+    Some(u32::from_le_bytes(raw))
+}
+
+/// Un nœud de chemin de périphérique et le reste de la liste.
+struct Node<'a> {
+    kind: u8,
+    subkind: u8,
+    data: &'a [u8],
+    rest: &'a [u8],
+}
+
+/// Lit le premier nœud de `list`. `Ok(None)` : liste épuisée ou nœud de fin.
+fn next_node(list: &[u8]) -> Result<Option<Node<'_>>, LoadOptionError> {
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let malformed = LoadOptionError::MalformedDevicePath;
+    let kind = *list.first().ok_or(malformed)?;
+    let subkind = *list.get(1).ok_or(malformed)?;
+    let length = usize::from(read_u16(list, 2).ok_or(malformed)?);
+    if length < NODE_HEADER_SIZE {
+        return Err(malformed);
+    }
+    let data = list.get(NODE_HEADER_SIZE..length).ok_or(malformed)?;
+    let rest = list.get(length..).ok_or(malformed)?;
+    if kind == TYPE_END && subkind == SUBTYPE_END {
+        return Ok(None);
+    }
+    Ok(Some(Node {
+        kind,
+        subkind,
+        data,
+        rest,
+    }))
+}
+
+/// Lit une `EFI_LOAD_OPTION` et vérifie la structure de son chemin.
+///
+/// Une liste vide ou sans nœud de fin est tolérée (micrologiciels peu
+/// rigoureux) : la lecture s'arrête alors à la fin de la liste.
+pub fn parse_load_option(bytes: &[u8]) -> Result<LoadOption<'_>, LoadOptionError> {
+    let too_short = LoadOptionError::TooShort;
+    let attributes = read_u32(bytes, 0).ok_or(too_short)?;
+    let path_len = usize::from(read_u16(bytes, 4).ok_or(too_short)?);
+    let after_header = bytes.get(HEADER_SIZE..).ok_or(too_short)?;
+
+    let units = after_header.chunks_exact(2);
+    let terminator = units
+        .clone()
+        .position(|unit| unit == [0, 0])
+        .ok_or(LoadOptionError::UnterminatedDescription)?;
+    let description_len = terminator * 2;
+    let description = after_header
+        .get(..description_len)
+        .ok_or(LoadOptionError::UnterminatedDescription)?;
+    let after_description = after_header
+        .get(description_len + 2..)
+        .ok_or(LoadOptionError::UnterminatedDescription)?;
+
+    let out_of_bounds = LoadOptionError::DevicePathOutOfBounds;
+    let device_path = after_description.get(..path_len).ok_or(out_of_bounds)?;
+    let optional_data = after_description.get(path_len..).ok_or(out_of_bounds)?;
+
+    let mut list = device_path;
+    while let Some(node) = next_node(list)? {
+        list = node.rest;
+    }
+
+    Ok(LoadOption {
+        active: attributes & ATTR_ACTIVE != 0,
+        hidden: attributes & ATTR_HIDDEN != 0,
+        description,
+        device_path,
+        optional_data,
+    })
+}
+
+/// Chemin (UTF-16LE, sans zéro final) du dernier nœud « Media / File Path »
+/// rencontré avant le nœud de fin, s'il existe.
+///
+/// Ne panique jamais : sur une liste malformée, renvoie ce qui a été trouvé
+/// avant l'anomalie.
+pub fn file_path_of(device_path: &[u8]) -> Option<&[u8]> {
+    let mut found = None;
+    let mut list = device_path;
+    while let Ok(Some(node)) = next_node(list) {
+        if node.kind == TYPE_MEDIA && node.subkind == SUBTYPE_FILE_PATH {
+            found = Some(strip_terminator(node.data));
+        }
+        list = node.rest;
+    }
+    found
+}
+
+fn strip_terminator(path: &[u8]) -> &[u8] {
+    match path.len().checked_sub(2) {
+        Some(split) if path.get(split..) == Some(&[0, 0]) => path.get(..split).unwrap_or(path),
+        _ => path,
+    }
+}
+
+fn fold_ascii(unit: u16) -> u16 {
+    if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+        unit + 0x20
+    } else {
+        unit
+    }
+}
+
+/// Unité UTF-16LE d'une paire d'octets (0 si la paire est incomplète, ce que
+/// `chunks_exact(2)` ne produit jamais).
+fn unit_of(pair: &[u8]) -> u16 {
+    read_u16(pair, 0).unwrap_or(0)
+}
+
+fn utf16_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+        && a.chunks_exact(2)
+            .zip(b.chunks_exact(2))
+            .all(|(x, y)| fold_ascii(unit_of(x)) == fold_ascii(unit_of(y)))
+}
+
+/// Active, non cachée, désigne un fichier, et ce fichier n'est pas
+/// `own_file_path` (UTF-16LE sans zéro final ; comparaison insensible à la
+/// casse pour l'ASCII seulement).
+pub fn is_bootable_entry(option: &LoadOption<'_>, own_file_path: &[u8]) -> bool {
+    option.active
+        && !option.hidden
+        && file_path_of(option.device_path)
+            .is_some_and(|path| !utf16_eq_ignore_ascii_case(path, own_file_path))
+}
+
+/// Copie la description en ASCII (tout autre caractère devient `?`) dans
+/// `out` et renvoie le nombre d'octets écrits. Un octet final isolé est
+/// ignoré ; la sortie est tronquée à `out.len()`.
+pub fn description_to_ascii(description: &[u8], out: &mut [u8]) -> usize {
+    let mut written = 0;
+    for (pair, slot) in description.chunks_exact(2).zip(out.iter_mut()) {
+        *slot = u8::try_from(unit_of(pair))
+            .ok()
+            .filter(|byte| (0x20..=0x7E).contains(byte))
+            .unwrap_or(b'?');
+        written += 1;
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::string::String;
+    use std::vec::Vec;
+
+    /// Nœud de chemin de périphérique : type, sous-type, données.
+    struct Node(u8, u8, Vec<u8>);
+
+    fn utf16(text: &str, terminated: bool) -> Vec<u8> {
+        let mut out: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if terminated {
+            out.extend([0, 0]);
+        }
+        out
+    }
+
+    fn file_node(path: &str) -> Node {
+        Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, utf16(path, true))
+    }
+
+    fn hard_drive_node() -> Node {
+        Node(TYPE_MEDIA, 0x01, std::vec![0xAA; 38])
+    }
+
+    fn end_node() -> Node {
+        Node(TYPE_END, SUBTYPE_END, Vec::new())
+    }
+
+    fn encode_nodes(nodes: &[Node]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for Node(kind, subkind, data) in nodes {
+            out.push(*kind);
+            out.push(*subkind);
+            out.extend(((data.len() + 4) as u16).to_le_bytes());
+            out.extend(data);
+        }
+        out
+    }
+
+    fn load_option(attrs: u32, desc: &str, path_nodes: &[Node], data: &[u8]) -> Vec<u8> {
+        let path = encode_nodes(path_nodes);
+        let mut out = Vec::new();
+        out.extend(attrs.to_le_bytes());
+        out.extend((path.len() as u16).to_le_bytes());
+        out.extend(utf16(desc, true));
+        out.extend(path);
+        out.extend(data);
+        out
+    }
+
+    fn windows_path() -> Vec<Node> {
+        std::vec![
+            hard_drive_node(),
+            file_node("\\EFI\\Microsoft\\Boot\\bootmgfw.efi"),
+            end_node()
+        ]
+    }
+
+    #[test]
+    fn parses_description_path_and_optional_data() {
+        let bytes = load_option(1, "Windows", &windows_path(), b"opt");
+        let parsed = parse_load_option(&bytes).unwrap();
+        assert!(parsed.active);
+        assert!(!parsed.hidden);
+        assert_eq!(parsed.description, utf16("Windows", false));
+        assert_eq!(parsed.device_path, encode_nodes(&windows_path()));
+        assert_eq!(parsed.optional_data, b"opt");
+    }
+
+    #[test]
+    fn reads_attribute_bits() {
+        let bytes = load_option(1 | 1 << 3, "x", &windows_path(), &[]);
+        let parsed = parse_load_option(&bytes).unwrap();
+        assert!(parsed.active && parsed.hidden);
+        assert!(parsed.optional_data.is_empty());
+    }
+
+    #[test]
+    fn rejects_truncated_header() {
+        assert_eq!(
+            parse_load_option(&[1, 0, 0, 0, 0]),
+            Err(LoadOptionError::TooShort)
+        );
+        assert_eq!(parse_load_option(&[]), Err(LoadOptionError::TooShort));
+    }
+
+    #[test]
+    fn rejects_unterminated_description() {
+        let mut bytes = std::vec![1, 0, 0, 0, 0, 0];
+        bytes.extend(utf16("abc", false));
+        assert_eq!(
+            parse_load_option(&bytes),
+            Err(LoadOptionError::UnterminatedDescription)
+        );
+        // Header seul : aucune description du tout.
+        assert_eq!(
+            parse_load_option(&[1, 0, 0, 0, 0, 0]),
+            Err(LoadOptionError::UnterminatedDescription)
+        );
+    }
+
+    #[test]
+    fn terminator_must_be_on_a_two_byte_boundary() {
+        // 'a' (0x61 0x00) puis 0x00 0x00 désaligné : "00 61 | 00 00" ne compte pas.
+        let bytes = std::vec![0, 0, 0, 0, 0, 0, 0x61, 0x00, 0x62];
+        assert_eq!(
+            parse_load_option(&bytes),
+            Err(LoadOptionError::UnterminatedDescription)
+        );
+    }
+
+    #[test]
+    fn rejects_path_longer_than_buffer() {
+        let mut bytes = load_option(1, "x", &windows_path(), &[]);
+        bytes[4] = 0xFF;
+        bytes[5] = 0xFF;
+        assert_eq!(
+            parse_load_option(&bytes),
+            Err(LoadOptionError::DevicePathOutOfBounds)
+        );
+    }
+
+    /// Option dont la liste de chemin est exactement `path`.
+    fn with_raw_path(path: Vec<u8>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend((path.len() as u16).to_le_bytes());
+        bytes.extend(utf16("x", true));
+        bytes.extend(path);
+        bytes
+    }
+
+    #[test]
+    fn rejects_node_with_length_below_4() {
+        let mut path = encode_nodes(&[hard_drive_node()]);
+        path[2] = 3;
+        path[3] = 0;
+        assert_eq!(
+            parse_load_option(&with_raw_path(path)),
+            Err(LoadOptionError::MalformedDevicePath)
+        );
+    }
+
+    #[test]
+    fn rejects_node_running_past_the_list() {
+        let mut path = encode_nodes(&[hard_drive_node()]);
+        path[2] = 0xFF;
+        assert_eq!(
+            parse_load_option(&with_raw_path(path)),
+            Err(LoadOptionError::MalformedDevicePath)
+        );
+    }
+
+    #[test]
+    fn accepts_empty_or_unterminated_path_list() {
+        let empty = load_option(1, "x", &[], &[]);
+        assert!(parse_load_option(&empty).is_ok());
+        let no_end = load_option(1, "x", &[file_node("\\a")], &[]);
+        let parsed = parse_load_option(&no_end).unwrap();
+        assert_eq!(
+            file_path_of(parsed.device_path),
+            Some(utf16("\\a", false).as_slice())
+        );
+    }
+
+    #[test]
+    fn file_path_of_finds_the_file_node() {
+        let path = encode_nodes(&windows_path());
+        let expected = utf16("\\EFI\\Microsoft\\Boot\\bootmgfw.efi", false);
+        assert_eq!(file_path_of(&path), Some(expected.as_slice()));
+    }
+
+    #[test]
+    fn file_path_of_returns_the_last_file_node() {
+        let path = encode_nodes(&[file_node("\\one"), file_node("\\two"), end_node()]);
+        assert_eq!(file_path_of(&path), Some(utf16("\\two", false).as_slice()));
+    }
+
+    #[test]
+    fn file_path_of_ignores_nodes_after_the_end_node() {
+        let path = encode_nodes(&[file_node("\\one"), end_node(), file_node("\\ghost")]);
+        assert_eq!(file_path_of(&path), Some(utf16("\\one", false).as_slice()));
+    }
+
+    #[test]
+    fn file_path_of_is_none_for_firmware_volume_or_bare_disk() {
+        let fv = encode_nodes(&[Node(0x04, 0x07, std::vec![0; 16]), end_node()]);
+        assert_eq!(file_path_of(&fv), None);
+        let disk = encode_nodes(&[hard_drive_node(), end_node()]);
+        assert_eq!(file_path_of(&disk), None);
+        assert_eq!(file_path_of(&[]), None);
+    }
+
+    #[test]
+    fn file_path_of_never_panics_on_malformed_input() {
+        let mut path = encode_nodes(&[file_node("\\one"), hard_drive_node()]);
+        path.extend([0x04, 0x04, 0x02, 0x00]);
+        assert_eq!(file_path_of(&path), Some(utf16("\\one", false).as_slice()));
+        assert_eq!(file_path_of(&[0x04]), None);
+        assert_eq!(file_path_of(&[0x04, 0x04, 0xFF, 0xFF, 0]), None);
+    }
+
+    #[test]
+    fn bootable_requires_active_visible_and_a_file() {
+        let own = utf16("\\EFI\\BOOT\\BOOTX64.EFI", false);
+        let build = |attrs, nodes: &[Node]| load_option(attrs, "x", nodes, &[]);
+        let entry = |bytes: &Vec<u8>| is_bootable_entry(&parse_load_option(bytes).unwrap(), &own);
+        assert!(entry(&build(1, &windows_path())));
+        assert!(!entry(&build(0, &windows_path())));
+        assert!(!entry(&build(1 | 1 << 3, &windows_path())));
+        assert!(!entry(&build(1, &[hard_drive_node(), end_node()])));
+    }
+
+    #[test]
+    fn own_entry_is_filtered_case_insensitively() {
+        let bytes = load_option(
+            1,
+            "Silex",
+            &[file_node("\\EFI\\BOOT\\BOOTX64.EFI"), end_node()],
+            &[],
+        );
+        let parsed = parse_load_option(&bytes).unwrap();
+        assert!(!is_bootable_entry(
+            &parsed,
+            &utf16("\\efi\\boot\\bootx64.efi", false)
+        ));
+        assert!(is_bootable_entry(
+            &parsed,
+            &utf16("\\efi\\boot\\other.efi", false)
+        ));
+        assert!(is_bootable_entry(&parsed, &utf16("\\efi\\boot", false)));
+    }
+
+    fn ascii(desc: &[u8], capacity: usize) -> String {
+        let mut out = std::vec![0u8; capacity];
+        let n = description_to_ascii(desc, &mut out);
+        String::from_utf8(out[..n].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn description_to_ascii_replaces_non_ascii() {
+        assert_eq!(ascii(&utf16("Ubuntu é", false), 32), "Ubuntu ?");
+        assert_eq!(ascii(&utf16("a\u{1F600}b", false), 32), "a??b");
+        assert_eq!(ascii(&[b'a', 0, 0x07, 0], 32), "a?");
+    }
+
+    #[test]
+    fn description_to_ascii_truncates_to_buffer() {
+        assert_eq!(ascii(&utf16("Windows Boot Manager", false), 7), "Windows");
+        assert_eq!(ascii(&utf16("abc", false), 0), "");
+    }
+
+    #[test]
+    fn description_to_ascii_ignores_an_odd_trailing_byte() {
+        assert_eq!(ascii(&[b'a', 0, b'b'], 32), "a");
+    }
+}

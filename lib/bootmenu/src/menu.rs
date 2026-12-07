@@ -1,0 +1,198 @@
+//! Machine à états du menu de démarrage.
+
+/// Durée d'un tick, en millisecondes.
+pub const TICK_MS: u64 = 100;
+/// Délai avant le démarrage automatique : 3 s.
+pub const MENU_TIMEOUT_TICKS: u32 = 30;
+/// Nombre maximal d'entrées : une touche chiffre par entrée.
+pub const MAX_ENTRIES: usize = 9;
+
+/// Touche reconnue par le menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Up,
+    Down,
+    Enter,
+    /// Touche chiffre `1..=9`.
+    Digit(u8),
+    Other,
+}
+
+/// Événement injecté dans le menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event {
+    Key(Key),
+    /// Écoulement de [`TICK_MS`] millisecondes.
+    Tick,
+}
+
+/// Résultat du traitement d'un événement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Pending,
+    /// Démarrer l'entrée d'indice donné (0 = Silex).
+    Boot(usize),
+}
+
+/// État du menu : entrée sélectionnée et compte à rebours éventuel.
+#[derive(Clone, Copy, Debug)]
+pub struct Menu {
+    entries: usize,
+    selected: usize,
+    ticks_left: Option<u32>,
+}
+
+impl Menu {
+    /// Menu de `entries` entrées (bornées à `1..=MAX_ENTRIES`), l'entrée 0
+    /// (Silex) étant sélectionnée, avec un compte à rebours de
+    /// `timeout_ticks` ticks.
+    pub fn new(entries: usize, timeout_ticks: u32) -> Self {
+        Self {
+            entries: entries.clamp(1, MAX_ENTRIES),
+            selected: 0,
+            ticks_left: Some(timeout_ticks),
+        }
+    }
+
+    /// Indice de l'entrée sélectionnée.
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Secondes restantes, arrondies au supérieur ; `None` une fois le compte
+    /// à rebours arrêté.
+    pub fn seconds_left(&self) -> Option<u32> {
+        self.ticks_left.map(|ticks| {
+            let seconds = (u64::from(ticks) * TICK_MS).div_ceil(1000);
+            u32::try_from(seconds).unwrap_or(u32::MAX)
+        })
+    }
+
+    /// Applique un événement.
+    pub fn handle(&mut self, event: Event) -> Outcome {
+        match event {
+            Event::Tick => self.tick(),
+            Event::Key(key) => {
+                self.ticks_left = None;
+                self.key(key)
+            }
+        }
+    }
+
+    fn tick(&mut self) -> Outcome {
+        let Some(ticks) = self.ticks_left else {
+            return Outcome::Pending;
+        };
+        let remaining = ticks.saturating_sub(1);
+        self.ticks_left = Some(remaining);
+        if remaining == 0 {
+            Outcome::Boot(self.selected)
+        } else {
+            Outcome::Pending
+        }
+    }
+
+    fn key(&mut self, key: Key) -> Outcome {
+        match key {
+            Key::Enter => return Outcome::Boot(self.selected),
+            Key::Digit(d) if (1..=self.entries).contains(&usize::from(d)) => {
+                return Outcome::Boot(usize::from(d) - 1);
+            }
+            Key::Up => self.selected = self.selected.saturating_sub(1),
+            Key::Down if self.selected + 1 < self.entries => self.selected += 1,
+            _ => {}
+        }
+        Outcome::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: Key) -> Event {
+        Event::Key(k)
+    }
+
+    #[test]
+    fn timeout_boots_the_default_entry() {
+        let mut m = Menu::new(3, 30);
+        for _ in 0..29 {
+            assert_eq!(m.handle(Event::Tick), Outcome::Pending);
+        }
+        assert_eq!(m.handle(Event::Tick), Outcome::Boot(0));
+    }
+
+    #[test]
+    fn zero_timeout_boots_on_the_first_tick() {
+        let mut m = Menu::new(3, 0);
+        assert_eq!(m.handle(Event::Tick), Outcome::Boot(0));
+    }
+
+    #[test]
+    fn seconds_left_rounds_up() {
+        let mut m = Menu::new(3, MENU_TIMEOUT_TICKS);
+        assert_eq!(m.seconds_left(), Some(3));
+        m.handle(Event::Tick);
+        assert_eq!(m.seconds_left(), Some(3));
+        for _ in 0..9 {
+            m.handle(Event::Tick);
+        }
+        assert_eq!(m.seconds_left(), Some(2));
+        for _ in 0..19 {
+            m.handle(Event::Tick);
+        }
+        assert_eq!(m.seconds_left(), Some(1));
+    }
+
+    #[test]
+    fn any_key_stops_the_countdown() {
+        let mut m = Menu::new(3, 30);
+        assert_eq!(m.handle(key(Key::Other)), Outcome::Pending);
+        for _ in 0..100 {
+            assert_eq!(m.handle(Event::Tick), Outcome::Pending);
+        }
+        assert_eq!(m.seconds_left(), None);
+    }
+
+    #[test]
+    fn digit_boots_that_entry() {
+        let mut m = Menu::new(3, 30);
+        assert_eq!(m.handle(key(Key::Digit(2))), Outcome::Boot(1));
+    }
+
+    #[test]
+    fn digit_out_of_range_is_ignored() {
+        let mut m = Menu::new(3, 30);
+        assert_eq!(m.handle(key(Key::Digit(0))), Outcome::Pending);
+        assert_eq!(m.handle(key(Key::Digit(4))), Outcome::Pending);
+        assert_eq!(m.selected(), 0);
+    }
+
+    #[test]
+    fn arrows_move_within_bounds_then_enter_boots() {
+        let mut m = Menu::new(3, 30);
+        m.handle(key(Key::Up));
+        assert_eq!(m.selected(), 0);
+        m.handle(key(Key::Down));
+        m.handle(key(Key::Down));
+        m.handle(key(Key::Down));
+        assert_eq!(m.selected(), 2);
+        m.handle(key(Key::Up));
+        assert_eq!(m.selected(), 1);
+        assert_eq!(m.handle(key(Key::Enter)), Outcome::Boot(1));
+    }
+
+    #[test]
+    fn entries_are_clamped_to_one_through_max() {
+        let mut m = Menu::new(0, 30);
+        m.handle(key(Key::Down));
+        assert_eq!(m.selected(), 0);
+        let mut m = Menu::new(50, 30);
+        for _ in 0..20 {
+            m.handle(key(Key::Down));
+        }
+        assert_eq!(m.selected(), MAX_ENTRIES - 1);
+        assert_eq!(m.handle(key(Key::Digit(9))), Outcome::Boot(8));
+    }
+}
