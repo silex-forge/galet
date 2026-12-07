@@ -682,7 +682,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }),
             input: vec![
                 Input::on(MENU_TITLE, "3"),
-                Input::on(&CANNOT_START_ELSEWHERE, "1"),
+                // Sur le menu réaffiché, entrée essayée sélectionnée : une
+                // touche envoyée dès la ligne d'erreur arriverait avant le
+                // vidage des touches en attente qui précède ce dessin.
+                Input::on(&SELF_ELSEWHERE_SELECTED, "1"),
             ],
             max_count: &[],
             slow: false,
@@ -942,6 +945,10 @@ static CANNOT_START_ELSEWHERE: LazyLock<String> = LazyLock::new(|| {
     }
     .to_string()
 });
+/// Ligne `Silex on another volume` sélectionnée : le menu réaffiché après
+/// son lancement manqué, une fois les touches en attente jetées.
+static SELF_ELSEWHERE_SELECTED: LazyLock<String> =
+    LazyLock::new(|| format!("> 3. {}", testos::SELF_ELSEWHERE));
 /// Ligne du chargeur quand `silex-testos` a rendu la main.
 static TESTOS_RETURNED: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::Returned));
 
@@ -1353,10 +1360,9 @@ mod tests {
             })
         );
         assert_eq!(s.input[0], Input::on(MENU_TITLE, "3"));
-        assert_eq!(
-            s.input[1].trigger,
-            "boot: error: cannot start Silex on another volume"
-        );
+        // `1` part sur le menu réaffiché, entrée essayée sélectionnée :
+        // après le vidage des touches en attente qui précède ce dessin.
+        assert_eq!(s.input[1], Input::on("> 3. Silex on another volume", "1"));
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         let out = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
                    \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\n\
@@ -1376,6 +1382,47 @@ mod tests {
         );
         let err = verdict(&s, &shown, &ok, &[]).unwrap_err();
         assert!(err.contains("Silex on this volume"), "{err}");
+    }
+
+    /// Vrai si `trigger` est une ligne qu'écrit le chargeur après un
+    /// lancement (`LaunchOutcome`) : juste avant le vidage des touches en
+    /// attente qui précède le menu réaffiché.
+    fn is_launch_outcome_line(trigger: &str) -> bool {
+        let launches = [Launch::NotStarted, Launch::Returned];
+        let generic = launches.map(|launch| {
+            LaunchOutcome {
+                launch,
+                label: "\u{1}",
+            }
+            .to_string()
+        });
+        generic.iter().any(|line| {
+            let (before, after) = line.split_once('\u{1}').unwrap();
+            trigger.starts_with(before) && trigger.ends_with(after)
+        })
+    }
+
+    #[test]
+    fn no_input_races_the_key_flush_after_a_launch() {
+        // Une touche envoyée dès la ligne du lancement arrive avant le
+        // vidage des touches en attente et peut être jetée : elle doit
+        // attendre que le menu soit réaffiché (au-delà du compte à
+        // rebours), ou être déclenchée par une ligne de ce menu.
+        assert!(is_launch_outcome_line(&CANNOT_START_ELSEWHERE));
+        assert!(is_launch_outcome_line(&TESTOS_RETURNED));
+        assert!(!is_launch_outcome_line(&TESTOS_SELECTED));
+        for s in scenarios("1.2.3") {
+            for input in &s.input {
+                if is_launch_outcome_line(input.trigger) {
+                    assert!(
+                        input.wait >= PAST_COUNTDOWN,
+                        "{} : « {} » envoyé sans attente",
+                        s.name,
+                        input.text
+                    );
+                }
+            }
+        }
     }
 
     #[test]
