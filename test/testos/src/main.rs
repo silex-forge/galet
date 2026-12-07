@@ -35,12 +35,12 @@ use core::panic::PanicInfo;
 use silex_boot_info::{QEMU_EXIT_FAILURE, QEMU_EXIT_PORT, QEMU_EXIT_SUCCESS};
 use silex_bootmenu::testos::{
     BOOT_ORDER_HOLDS, DESCRIPTION, FILE_PATH, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
-    STARTED_MISSING, STARTED_OK, STARTED_RETURNING,
+    STARTED_MISSING, STARTED_OK, STARTED_RETURNING, other_partition,
 };
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
     VariableRead, ascii_to_utf16le, boot_order_ids, boot_variable_name, hard_drive_node,
-    other_partition, read_growing,
+    read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;

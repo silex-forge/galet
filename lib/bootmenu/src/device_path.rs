@@ -11,13 +11,13 @@ const SUBTYPE_HARD_DRIVE: u8 = 0x01;
 
 /// Octets bruts (en-tête compris) du premier nœud de `list` et le reste ;
 /// `None` en fin de liste, au nœud de fin ou sur un nœud malformé.
-fn first_node(list: &[u8]) -> Option<(u8, u8, &[u8], &[u8])> {
+pub(crate) fn first_node(list: &[u8]) -> Option<(u8, u8, &[u8], &[u8])> {
     let node = next_node(list).ok()??;
     let raw = list.get(..list.len().checked_sub(node.rest.len())?)?;
     Some((node.kind, node.subkind, raw, node.rest))
 }
 
-fn is_hard_drive(kind: u8, subkind: u8) -> bool {
+pub(crate) fn is_hard_drive(kind: u8, subkind: u8) -> bool {
     kind == TYPE_MEDIA && subkind == SUBTYPE_HARD_DRIVE
 }
 
@@ -47,33 +47,16 @@ pub fn hard_drive_node(device_path: &[u8]) -> Option<&[u8]> {
 }
 
 /// Taille d'un nœud « Hard Drive » (en-tête compris).
-const HARD_DRIVE_NODE_SIZE: usize = 42;
+pub(crate) const HARD_DRIVE_NODE_SIZE: usize = 42;
 /// Champs d'un nœud « Hard Drive » (décalages depuis l'en-tête) : numéro de
 /// partition, début et taille (en blocs), signature sur 16 octets, format de
 /// partition (1 MBR, 2 GPT), type de signature (1 MBR, 2 GUID).
 const PARTITION_FIELDS: core::ops::Range<usize> = 4..24;
-const SIGNATURE_AT: usize = 24;
+pub(crate) const SIGNATURE_AT: usize = 24;
 const FORMAT_AND_KIND: core::ops::Range<usize> = 40..42;
 const SIGNATURE_TYPE_AT: usize = 41;
 /// Type de signature MBR : seuls les 4 premiers octets sont significatifs.
 const SIGNATURE_TYPE_MBR: u8 = 0x01;
-
-/// Copie dans `out` le nœud « Hard Drive » `node` en changeant le premier
-/// octet de sa signature (significatif pour MBR comme pour GPT) : le nœud
-/// obtenu désigne une autre partition ([`same_partition`] faux), aux mêmes
-/// numéro, début, taille et format. Renvoie sa taille ; `None` si `node`
-/// n'est pas un nœud « Hard Drive » complet ou si `out` est trop petit.
-pub fn other_partition(node: &[u8], out: &mut [u8]) -> Option<usize> {
-    let (kind, subkind, raw, _) = first_node(node)?;
-    if !is_hard_drive(kind, subkind) || raw.len() < HARD_DRIVE_NODE_SIZE {
-        return None;
-    }
-    let node = raw;
-    let copy = out.get_mut(..node.len())?;
-    copy.copy_from_slice(node);
-    *copy.get_mut(SIGNATURE_AT)? ^= 0xFF;
-    Some(node.len())
-}
 
 /// Vrai si les nœuds « Hard Drive » `a` et `b` (octets bruts, en-tête
 /// compris) désignent la même partition selon la règle UEFI : mêmes numéro,
@@ -282,7 +265,7 @@ mod tests {
         sig[..4].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
         for node in [mbr(sig), gpt(sig), gpt([0; 16])] {
             let mut out = [0u8; 64];
-            let len = other_partition(&node, &mut out).unwrap();
+            let len = crate::testos::other_partition(&node, &mut out).unwrap();
             assert_eq!(len, node.len());
             let other = &out[..len];
             assert!(same_partition(&node, &node));
@@ -296,10 +279,13 @@ mod tests {
     #[test]
     fn another_partition_needs_a_hard_drive_node_and_room() {
         let node = gpt([7; 16]);
-        assert_eq!(other_partition(&node, &mut [0u8; 41]), None);
-        assert_eq!(other_partition(&node[..41], &mut [0u8; 64]), None);
+        assert_eq!(crate::testos::other_partition(&node, &mut [0u8; 41]), None);
+        assert_eq!(
+            crate::testos::other_partition(&node[..41], &mut [0u8; 64]),
+            None
+        );
         let file = file("\\EFI\\BOOT\\BOOTX64.EFI");
-        assert_eq!(other_partition(&file, &mut [0u8; 64]), None);
+        assert_eq!(crate::testos::other_partition(&file, &mut [0u8; 64]), None);
     }
 
     #[test]

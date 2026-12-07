@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use silex_boot_info::{QEMU_EXIT_FAILURE, QEMU_EXIT_SUCCESS, qemu_exit_status};
 use silex_bootmenu::{
-    COUNTDOWN_PREFIX, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MENU_TIMEOUT_TICKS,
-    MENU_TITLE, TICK_MS, testos,
+    COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MENU_TIMEOUT_TICKS,
+    MENU_TITLE, Menu, TICK_MS, render_countdown, testos,
 };
 
 use crate::build::KernelImage;
@@ -284,9 +284,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
                 // Chaque seconde du compte à rebours, dans l'ordre.
-                contains("Booting 1 in 3 s"),
-                contains("Booting 1 in 2 s"),
-                contains("Booting 1 in 1 s"),
+                contains(&countdown_line(3)),
+                contains(&countdown_line(2)),
+                contains(&countdown_line(1)),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -560,6 +560,25 @@ const WATCHDOG_WAIT: Duration = Duration::from_secs(330);
 /// Début de la ligne du compte à rebours du menu, quelle que soit l'entrée
 /// sélectionnée.
 const COUNTDOWN: &str = COUNTDOWN_PREFIX;
+/// Ligne du compte à rebours (sans fin de ligne) que le chargeur écrit
+/// quand il reste `seconds` secondes à un menu neuf, Silex sélectionné :
+/// rendue par `silex_bootmenu::render_countdown`, la seule définition de ce
+/// texte. Panique si le compte à rebours ne passe jamais par `seconds`.
+fn countdown_line(seconds: u32) -> String {
+    let mut menu = Menu::new(2, MENU_TIMEOUT_TICKS);
+    while menu.seconds_left().is_some_and(|left| left > seconds) {
+        let _ = menu.handle(Event::Tick);
+    }
+    assert_eq!(
+        menu.seconds_left(),
+        Some(seconds),
+        "le compte à rebours ne passe pas par {seconds} s"
+    );
+    let mut line = String::new();
+    render_countdown(&mut line, &menu).expect("écriture dans une String");
+    line.trim_end().to_string()
+}
+
 /// Attente au-delà du compte à rebours du menu (3 s) : un menu qui l'aurait
 /// relancé aurait déjà démarré Silex.
 const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64 * TICK_MS + 1000);
@@ -1041,6 +1060,33 @@ mod tests {
         let with_kernel = format!("{out}boot: ok\n");
         let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("boot: ok"), "{err}");
+    }
+
+    #[test]
+    fn countdown_texts_are_the_loader_rendering() {
+        // Chaque seconde attendue par `menu-default` est la ligne que
+        // `render_countdown` écrit pour un menu neuf (Silex sélectionné).
+        let mut menu = silex_bootmenu::Menu::new(2, MENU_TIMEOUT_TICKS);
+        let mut rendered = Vec::new();
+        while menu.seconds_left().is_some_and(|s| s > 0) {
+            let mut line = String::new();
+            silex_bootmenu::render_countdown(&mut line, &menu).unwrap();
+            if rendered.last() != Some(&line) {
+                rendered.push(line);
+            }
+            let _ = menu.handle(silex_bootmenu::Event::Tick);
+        }
+        let expected: Vec<String> = (1..=3)
+            .rev()
+            .map(|s| format!("{}\n", countdown_line(s)))
+            .collect();
+        assert_eq!(rendered, expected);
+        let s = named("menu-default");
+        for line in &expected {
+            assert!(s.expects.contains(&contains(line.trim_end())), "{line}");
+        }
+        // `max_count` des scénarios de retour compte ces lignes-là.
+        assert!(expected.iter().all(|l| l.starts_with(COUNTDOWN)));
     }
 
     #[test]

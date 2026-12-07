@@ -227,6 +227,15 @@ mod tests {
     }
 
     #[test]
+    fn a_security_refusal_without_a_handle_leaves_nothing_to_unload() {
+        // `(Refused, None)` : le code dit « chargée puis refusée » mais le
+        // service n'a pas rendu de poignée ; rien à décharger, rien à démarrer.
+        let mut fake = Fake::new((SECURITY_VIOLATION, None));
+        assert_eq!(launch(&mut fake), Launch::NotStarted);
+        assert_eq!(fake.calls, [Call::Load]);
+    }
+
+    #[test]
     fn a_failed_load_leaves_nothing_to_unload() {
         // NOT_FOUND, ACCESS_DENIED, LOAD_ERROR, UNSUPPORTED : pas d'image.
         for status in [ERROR_BIT | 14, ERROR_BIT | 15, ERROR_BIT | 1, ERROR_BIT | 3] {

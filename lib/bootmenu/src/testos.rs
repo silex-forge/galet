@@ -5,6 +5,8 @@
 
 use core::ops::Range;
 
+use crate::device_path::{HARD_DRIVE_NODE_SIZE, SIGNATURE_AT, first_node, is_hard_drive};
+
 /// Description de l'entrée `Boot0100` que `silex-testos` inscrit.
 pub const DESCRIPTION: &str = "Silex test OS";
 
@@ -29,9 +31,27 @@ pub const PADDING_IDS: Range<u16> = 0x2000..0x2000 + 300;
 pub const SELF_HERE: &str = "Silex on this volume";
 /// Description de l'entrée inscrite avec `register-self-entries` qui
 /// désigne le même fichier sur une autre partition (signature forgée,
-/// `other_partition`) : le chargeur de secours d'un autre volume, que le
+/// [`other_partition`]) : le chargeur de secours d'un autre volume, que le
 /// menu doit proposer.
 pub const SELF_ELSEWHERE: &str = "Silex on another volume";
+
+/// Aide aux tests, sans usage dans le chargeur : copie dans `out` le nœud
+/// « Hard Drive » `node` en changeant le premier octet de sa signature
+/// (significatif pour MBR comme pour GPT). Le nœud obtenu désigne une autre
+/// partition ([`crate::same_partition`] faux), aux mêmes numéro, début,
+/// taille et format ; `silex-testos` s'en sert pour forger l'entrée
+/// [`SELF_ELSEWHERE`]. Renvoie sa taille ; `None` si `node` n'est pas un
+/// nœud « Hard Drive » complet ou si `out` est trop petit.
+pub fn other_partition(node: &[u8], out: &mut [u8]) -> Option<usize> {
+    let (kind, subkind, raw, _) = first_node(node)?;
+    if !is_hard_drive(kind, subkind) || raw.len() < HARD_DRIVE_NODE_SIZE {
+        return None;
+    }
+    let copy = out.get_mut(..raw.len())?;
+    copy.copy_from_slice(raw);
+    *copy.get_mut(SIGNATURE_AT)? ^= 0xFF;
+    Some(raw.len())
+}
 
 /// Inscription réussie.
 pub const REGISTERED: &str = "testos: registered";
@@ -57,6 +77,16 @@ mod tests {
             assert!(line.starts_with(STARTED), "{line}");
         }
         assert!(STARTED_RETURNING.starts_with(STARTED_OK));
+    }
+
+    #[test]
+    fn other_partition_is_a_test_aid_of_this_module() {
+        // Nœud « Hard Drive » GPT minimal : en-tête (4 octets) puis 38 octets.
+        let mut node = [0u8; 42];
+        node[..4].copy_from_slice(&[0x04, 0x01, 42, 0]);
+        let mut out = [0u8; 42];
+        assert_eq!(other_partition(&node, &mut out), Some(42));
+        assert!(!crate::same_partition(&node, &out));
     }
 
     #[test]

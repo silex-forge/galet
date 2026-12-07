@@ -23,8 +23,7 @@ pub use boot_order::{
     read_growing,
 };
 pub use device_path::{
-    expand_short_form, hard_drive_node, is_short_form, matches_partition, other_partition,
-    same_partition,
+    expand_short_form, hard_drive_node, is_short_form, matches_partition, same_partition,
 };
 pub use launch::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, SECURITY_VIOLATION,
