@@ -127,4 +127,20 @@ mod tests {
         );
         fs::remove_dir_all(root).unwrap();
     }
+
+    /// Compile le noyau : lent la première fois.
+    #[test]
+    fn kernel_elf_is_well_formed() {
+        let bytes = build_kernel(&[]).unwrap();
+        // `parse` n'accepte qu'un ELF64 `ET_EXEC` pour x86_64.
+        let elf = silex_elf::ElfFile::parse(&bytes).unwrap();
+        assert!(elf.entry() >= silex_boot_info::KERNEL_BASE);
+        let segs: Vec<_> = elf.segments().collect();
+        assert!(segs.len() >= 2);
+        assert!(
+            segs.iter()
+                .all(|s| s.virt_addr >= silex_boot_info::KERNEL_BASE)
+        );
+        assert!(segs.iter().all(|s| !(s.flags.write && s.flags.execute)));
+    }
 }

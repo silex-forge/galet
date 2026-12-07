@@ -1,2 +1,6 @@
 [alias]
 xtask = "run -p xtask --"
+
+# Noyau : code non relogeable, lié à une adresse fixe (ELF `ET_EXEC`).
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]

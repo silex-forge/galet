@@ -5,5 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[dev-dependencies]
+silex-boot-info = { path = "../lib/boot-info" }
+silex-elf = { path = "../lib/elf" }
+
 [lints]
 workspace = true
