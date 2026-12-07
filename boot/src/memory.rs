@@ -332,14 +332,24 @@ pub struct HandoffArea {
 const REGIONS_OFFSET: u64 = size_of::<BootInfo>() as u64;
 const _: () = assert!(REGIONS_OFFSET.is_multiple_of(align_of::<MemoryRegion>() as u64));
 
+/// Capacité du tableau des régions avec `selftest-truncate` : bien moins
+/// que les entrées d'une carte OVMF, pour que le noyau reçoive une carte
+/// tronquée (scénario `truncate`).
+const SELFTEST_REGION_CAPACITY: usize = 4;
+
 /// Réserve, avant la sortie des services de démarrage, la place du
 /// `BootInfo` et de `region_capacity(entrées de la carte actuelle)`
-/// régions ; les pages sont inscrites dans `guard`.
+/// régions (`SELFTEST_REGION_CAPACITY` avec `selftest-truncate`) ; les
+/// pages sont inscrites dans `guard`.
 pub fn allocate_handoff_area(guard: &mut LoadGuard) -> Result<HandoffArea, BootError> {
     let entries = boot::memory_map(MemoryType::LOADER_DATA)
         .map_err(|_| BootError::OutOfMemory)?
         .len();
-    let capacity = region_capacity(entries);
+    let capacity = if cfg!(feature = "selftest-truncate") {
+        SELFTEST_REGION_CAPACITY
+    } else {
+        region_capacity(entries)
+    };
     let bytes = REGIONS_OFFSET + (capacity * size_of::<MemoryRegion>()) as u64;
     let pages = page_count(bytes);
     let base = allocate_pages(MemoryType::LOADER_DATA, pages)?;

@@ -499,6 +499,32 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "truncate",
+            kernel_features: &[],
+            // Tableau des régions réduit à quelques entrées par le chargeur :
+            // le noyau reçoit une carte tronquée, l'annonce, et démarre.
+            boot_features: &["selftest-truncate"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                // Seules les premières régions (mémoire basse) sont décrites.
+                Expect::UsableMib { min: 1, max: 32 },
+                contains("memory: map truncated"),
+                contains("paging: lower half unmapped"),
+                contains("paging: physmap aliases checked"),
+                contains(NON_RAM_UNMAPPED),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![MENU_TITLE],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "watchdog",
             kernel_features: &[],
             boot_features: &[],
@@ -667,6 +693,7 @@ mod tests {
                 "returns",
                 "large-bootorder",
                 "self-entries",
+                "truncate",
                 "watchdog"
             ]
         );
@@ -941,10 +968,32 @@ mod tests {
             let expected: &[&str] = match s.name {
                 "lowhalf-segment" => &["selftest"],
                 "la57" => &["selftest-la57"],
+                "truncate" => &["selftest-truncate"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
         }
+    }
+
+    #[test]
+    fn truncate_scenario_expects_the_truncation_then_a_normal_boot() {
+        let s = named("truncate");
+        assert_eq!(s.kernel_image, KernelImage::Built);
+        assert!(s.kernel_features.is_empty());
+        assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
+        let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
+                   paging: lower half unmapped\npaging: physmap aliases checked\n\
+                   paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Sans troncature, le scénario échoue : la ligne est ce qu'il prouve.
+        let whole = out.replace("memory: map truncated\n", "");
+        assert!(verdict(&s, &whole, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // La troncature ne doit pas empêcher le démarrage.
+        let stopped = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n";
+        assert!(verdict(&s, stopped, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        // Bornes propres : la mémoire décrite est réduite aux premières régions.
+        let normal = out.replace("3 MiB", "249 MiB");
+        assert!(verdict(&s, &normal, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
