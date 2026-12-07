@@ -49,21 +49,27 @@ pub fn hard_drive_node(device_path: &[u8]) -> Option<&[u8]> {
 /// Taille d'un nœud « Hard Drive » (en-tête compris).
 pub(crate) const HARD_DRIVE_NODE_SIZE: usize = 42;
 /// Champs d'un nœud « Hard Drive » (décalages depuis l'en-tête) : numéro de
-/// partition, début et taille (en blocs), signature sur 16 octets, format de
-/// partition (1 MBR, 2 GPT), type de signature (1 MBR, 2 GUID).
-const PARTITION_FIELDS: core::ops::Range<usize> = 4..24;
+/// partition (4 octets), début et taille en blocs (ignorés ici), signature
+/// sur 16 octets, format de partition (1 MBR, 2 GPT), type de signature
+/// (0 aucune, 1 MBR, 2 GUID).
+const PARTITION_NUMBER: core::ops::Range<usize> = 4..8;
 pub(crate) const SIGNATURE_AT: usize = 24;
-const FORMAT_AND_KIND: core::ops::Range<usize> = 40..42;
+const PARTITION_FORMAT_AT: usize = 40;
 const SIGNATURE_TYPE_AT: usize = 41;
 /// Type de signature MBR : seuls les 4 premiers octets sont significatifs.
 const SIGNATURE_TYPE_MBR: u8 = 0x01;
+/// Type de signature GUID : les 16 octets.
+const SIGNATURE_TYPE_GUID: u8 = 0x02;
 
 /// Vrai si les nœuds « Hard Drive » `a` et `b` (octets bruts, en-tête
-/// compris) désignent la même partition selon la règle UEFI : mêmes numéro,
-/// début, taille, format de partition et type de signature, et même
-/// signature — ses 16 octets (GUID) en général, ses 4 premiers seulement
-/// pour une signature MBR (les 12 autres sont inutilisés). Un nœud qui
-/// n'est pas « Hard Drive » ou qui est tronqué ne correspond à rien.
+/// compris) désignent la même partition selon la règle du micrologiciel de
+/// référence (EDK2) : mêmes numéro de partition, format de partition et
+/// type de signature, puis même signature — ses 4 premiers octets pour une
+/// signature MBR, ses 16 octets pour un GUID. Le début et la taille de la
+/// partition ne comptent pas : une partition déplacée ou agrandie qui garde
+/// sa signature reste la même. Un type de signature autre que MBR ou GUID
+/// (0, « aucune », notamment) ne correspond à rien, pas même à lui-même ;
+/// un nœud qui n'est pas « Hard Drive » ou qui est tronqué non plus.
 pub fn same_partition(a: &[u8], b: &[u8]) -> bool {
     let well_formed = |node: &[u8]| {
         first_node(node).is_some_and(|(kind, subkind, raw, _)| {
@@ -75,10 +81,13 @@ pub fn same_partition(a: &[u8], b: &[u8]) -> bool {
     }
     let signature_len = match a.get(SIGNATURE_TYPE_AT) {
         Some(&SIGNATURE_TYPE_MBR) => 4,
-        _ => 16,
+        Some(&SIGNATURE_TYPE_GUID) => 16,
+        _ => return false,
     };
     let signature = SIGNATURE_AT..SIGNATURE_AT + signature_len;
-    [PARTITION_FIELDS, FORMAT_AND_KIND, signature]
+    let format = PARTITION_FORMAT_AT..PARTITION_FORMAT_AT + 1;
+    let signature_type = SIGNATURE_TYPE_AT..SIGNATURE_TYPE_AT + 1;
+    [PARTITION_NUMBER, format, signature_type, signature]
         .into_iter()
         .all(|range| {
             a.get(range.clone())
@@ -314,17 +323,49 @@ mod tests {
     }
 
     #[test]
-    fn partitions_differing_in_number_start_size_format_or_kind_differ() {
+    fn partitions_differing_in_number_format_or_signature_type_differ() {
         let sig = [0x11; 16];
         let base = hard_drive_with(1, 2048, 4096, sig, 2, 2);
         for other in [
             hard_drive_with(2, 2048, 4096, sig, 2, 2),
-            hard_drive_with(1, 2049, 4096, sig, 2, 2),
-            hard_drive_with(1, 2048, 4097, sig, 2, 2),
             hard_drive_with(1, 2048, 4096, sig, 1, 2),
             hard_drive_with(1, 2048, 4096, sig, 2, 1),
         ] {
             assert!(!same_partition(&base, &other));
+        }
+    }
+
+    #[test]
+    fn a_partition_moved_or_resized_with_its_signature_kept_still_matches() {
+        // Règle du micrologiciel (EDK2) : ni le début ni la taille ne
+        // comptent. Une partition déplacée ou agrandie qui garde son GUID
+        // (ou sa signature MBR et son numéro) est toujours la même.
+        let sig = [0x11; 16];
+        for (format, kind) in [GPT, MBR] {
+            let base = hard_drive_with(1, 2048, 4096, sig, format, kind);
+            for other in [
+                hard_drive_with(1, 4096, 4096, sig, format, kind),
+                hard_drive_with(1, 2048, 8192, sig, format, kind),
+                hard_drive_with(1, 1, 1, sig, format, kind),
+            ] {
+                assert!(same_partition(&base, &other), "{format}/{kind}");
+            }
+        }
+        let short_form = join(&[gpt(sig), file("\\EFI\\os\\boot.efi"), end()]);
+        let moved = join(&[
+            pci_prefix(),
+            hard_drive_with(1, 999_999, 12, sig, GPT.0, GPT.1),
+            end(),
+        ]);
+        assert!(matches_partition(&short_form, &moved));
+    }
+
+    #[test]
+    fn a_node_without_a_known_signature_type_never_matches() {
+        // Type de signature 0 (aucune) : pas même un nœud identique.
+        for kind in [0, 3, 0xFF] {
+            let node = hard_drive_with(1, 2048, 4096, [0x11; 16], 2, kind);
+            assert!(!same_partition(&node, &node), "type {kind}");
         }
     }
 

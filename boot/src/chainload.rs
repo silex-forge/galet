@@ -128,9 +128,9 @@ fn load_image(device_path: &DevicePath) -> (usize, Option<Handle>) {
 
 /// Développe le chemin court `short_form` dans `out` avec la première
 /// partition (porteuse d'un système de fichiers) dont le nœud « Hard Drive »
-/// désigne la même partition (`matches_partition` : numéro, début, taille,
-/// format, type et signature) ; renvoie la longueur écrite. `NOT_FOUND` sans
-/// partition.
+/// désigne la même partition (`matches_partition` : numéro, format, type de
+/// signature et signature, règle d'EDK2) ; renvoie la longueur écrite.
+/// `NOT_FOUND` sans partition.
 ///
 /// Disques clonés : deux disques copiés bloc à bloc portent des partitions
 /// aux nœuds identiques (même GUID ou même signature MBR) ; c'est alors la
