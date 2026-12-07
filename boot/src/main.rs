@@ -102,12 +102,30 @@ impl fmt::Display for MapFailure {
 #[entry]
 fn main() -> Status {
     menu::run(env!("CARGO_PKG_VERSION"));
+    let held_before = cfg!(feature = "selftest").then(memory::held_pages);
     match boot() {
         Ok(never) => match never {},
         Err(err) => {
             println!("boot: error: {err}");
+            if let Some(before) = held_before {
+                report_freed(before, memory::held_pages());
+            }
             Status::LOAD_ERROR
         }
+    }
+}
+
+/// Fonctionnalité `selftest` : compare les pages tenues avant `boot()` et
+/// après son échec (voir `silex_boot_info::held_pages`) ; égalité : tout ce
+/// que le chargement avait alloué a été rendu.
+fn report_freed(before: Option<u64>, after: Option<u64>) {
+    match (before, after) {
+        (Some(before), Some(after)) if before == after => println!("boot: freed"),
+        (Some(before), Some(after)) => println!(
+            "boot: LEAKED {} pages",
+            i128::from(after) - i128::from(before)
+        ),
+        _ => println!("boot: LEAKED ? pages (memory map unavailable)"),
     }
 }
 

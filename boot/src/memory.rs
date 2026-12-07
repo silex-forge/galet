@@ -268,6 +268,17 @@ pub fn physical_memory_end() -> Result<u64, BootError> {
         .ok_or(BootError::CannotMap(MapFailure::BadAddress))
 }
 
+/// Pages tenues d'après la carte UEFI actuelle (voir
+/// `silex_boot_info::held_pages`) ; `None` si la carte est illisible. La
+/// carte est lue dans un tampon `BOOT_SERVICES_DATA`, type que le compte
+/// ignore : la mesure ne se compte pas elle-même.
+pub fn held_pages() -> Option<u64> {
+    let map = boot::memory_map(MemoryType::BOOT_SERVICES_DATA).ok()?;
+    Some(silex_boot_info::held_pages(
+        map.entries().map(|d| (d.ty.0, d.page_count)),
+    ))
+}
+
 fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
     MemoryRegion {
         start: desc.phys_start,

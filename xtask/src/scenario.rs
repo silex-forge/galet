@@ -72,6 +72,9 @@ fn number_after(line: &str, text: &str) -> Option<u64> {
 pub struct Scenario {
     pub name: &'static str,
     pub kernel_features: &'static [&'static str],
+    /// Fonctionnalités du chargeur ; vide : le chargeur commun à tous les
+    /// scénarios (`selftest` : bilan des pages après un échec du chargement).
+    pub boot_features: &'static [&'static str],
     pub kernel_image: KernelImage,
     pub expects: Vec<Expect>,
     /// Code de sortie QEMU attendu ; `None` : QEMU est tué dès la sortie validée.
@@ -192,6 +195,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "boot",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(&format!("silex {version}")),
@@ -211,6 +215,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "panic",
             kernel_features: &["selftest-panic"],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![contains("panic: selftest")],
             exit_code: Some(EXIT_FAILURE),
@@ -224,6 +229,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "corrupt-kernel",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Garbage,
             expects: vec![contains("boot: error: bad ELF magic")],
             exit_code: None,
@@ -237,6 +243,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "menu-default",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
@@ -254,6 +261,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "chainload",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
@@ -271,6 +279,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "lowhalf",
             kernel_features: &["selftest-lowhalf"],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains("paging: lower half unmapped"),
@@ -287,12 +296,14 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "lowhalf-segment",
             kernel_features: &[],
+            boot_features: &["selftest"],
             kernel_image: KernelImage::LowerHalfSegment,
-            expects: vec![contains(
-                "boot: error: cannot map kernel: segment below kernel base",
-            )],
+            expects: vec![
+                contains("boot: error: cannot map kernel: segment below kernel base"),
+                contains("boot: freed"),
+            ],
             exit_code: None,
-            forbids: &["boot: ok"],
+            forbids: &["boot: ok", "boot: LEAKED"],
             testos: None,
             input: &[],
             max_count: &[],
@@ -302,6 +313,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "chainload-fail",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
@@ -323,6 +335,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "returns",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
@@ -345,6 +358,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "large-bootorder",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
@@ -372,6 +386,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "watchdog",
             kernel_features: &[],
+            boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
@@ -657,6 +672,32 @@ mod tests {
     }
 
     #[test]
+    fn lowhalf_segment_scenario_proves_the_loader_frees_its_pages() {
+        let s = named("lowhalf-segment");
+        assert_eq!(s.boot_features, ["selftest"]);
+        let refused = "boot: error: cannot map kernel: segment below kernel base\n";
+        let freed = format!("{refused}boot: freed\n");
+        assert!(verdict(&s, &freed, &RunEnd::Matched).is_ok());
+        // Le refus seul ne suffit plus : la libération doit être constatée.
+        assert!(verdict(&s, refused, &RunEnd::Matched).is_err());
+        let leaked = format!("{refused}boot: LEAKED 3 pages\nboot: freed\n");
+        let err = verdict(&s, &leaked, &RunEnd::Matched).unwrap_err();
+        assert!(err.contains("boot: LEAKED"), "{err}");
+    }
+
+    #[test]
+    fn only_the_lowhalf_segment_scenario_uses_a_loader_feature() {
+        for s in scenarios("1.2.3") {
+            let expected: &[&str] = if s.name == "lowhalf-segment" {
+                &["selftest"]
+            } else {
+                &[]
+            };
+            assert_eq!(s.boot_features, expected, "{}", s.name);
+        }
+    }
+
+    #[test]
     fn lowhalf_scenario_expects_a_triple_fault_after_the_probe() {
         let s = named("lowhalf");
         assert_eq!(s.kernel_features, ["selftest-lowhalf"]);
@@ -739,9 +780,9 @@ mod tests {
     fn lowhalf_segment_scenario_requires_the_reason() {
         let s = named("lowhalf-segment");
         assert_eq!(s.kernel_image, KernelImage::LowerHalfSegment);
-        let out = "boot: error: cannot map kernel: segment below kernel base\n";
+        let out = "boot: error: cannot map kernel: segment below kernel base\nboot: freed\n";
         assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
-        let bare = "boot: error: cannot map kernel\n";
+        let bare = "boot: error: cannot map kernel\nboot: freed\n";
         assert!(verdict(&s, bare, &RunEnd::Matched).is_err());
     }
 

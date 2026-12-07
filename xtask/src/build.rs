@@ -78,9 +78,15 @@ pub fn build_testos(features: &[&str]) -> io::Result<Vec<u8>> {
     )
 }
 
-/// Compile `silex-boot` et renvoie l'application EFI.
-pub fn build_boot() -> io::Result<Vec<u8>> {
-    cargo_build("boot", "silex-boot", BOOT_TARGET, &[], "silex-boot.efi")
+/// Compile `silex-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
+pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
+    cargo_build(
+        "boot",
+        "silex-boot",
+        BOOT_TARGET,
+        features,
+        "silex-boot.efi",
+    )
 }
 
 /// Dossier racine des ESP : `target/esp`.

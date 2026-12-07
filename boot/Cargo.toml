@@ -13,6 +13,11 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# Bilan des pages après un échec du chargement (scénario `lowhalf-segment`) :
+# `boot: freed` si le chargeur a tout rendu, `boot: LEAKED <n> pages` sinon.
+selftest = []
+
 [dependencies]
 silex-boot-info = { path = "../lib/boot-info" }
 silex-bootmenu = { path = "../lib/bootmenu" }

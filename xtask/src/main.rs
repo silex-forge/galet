@@ -148,7 +148,7 @@ fn failure_report(reason: &str, end: RunEnd, output: &str, timeout: Duration) ->
 }
 
 fn build_esp() -> io::Result<()> {
-    let boot = build::build_boot()?;
+    let boot = build::build_boot(&[])?;
     let esp = build_scenario_esp(&boot_scenario(), &boot, None)?;
     println!("ESP assemblée : {}", esp.display());
     Ok(())
@@ -156,7 +156,7 @@ fn build_esp() -> io::Result<()> {
 
 /// `run` : scénario `boot` avec fenêtre, sortie série sur le terminal.
 fn run_window() -> io::Result<()> {
-    let boot = build::build_boot()?;
+    let boot = build::build_boot(&[])?;
     let scenario = boot_scenario();
     let esp = build_scenario_esp(&scenario, &boot, None)?;
     let status = qemu_command(&firmware(&scenario)?, &esp, false)?.status()?;
@@ -222,6 +222,14 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
         }
         None => None,
     };
+    let own_boot;
+    let boot = if scenario.boot_features.is_empty() {
+        boot
+    } else {
+        own_boot = build::build_boot(scenario.boot_features)
+            .map_err(|e| format!("chargeur indisponible : {e}"))?;
+        own_boot.as_slice()
+    };
     let esp = build_scenario_esp(scenario, boot, testos.as_deref()).map_err(|e| e.to_string())?;
     let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
     let stop_early = scenario.exit_code.is_none();
@@ -237,7 +245,7 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
 /// `test` : tous les scénarios (les lents seuls si `slow`), sans s'arrêter
 /// au premier échec.
 fn test_all(slow: bool) -> ExitCode {
-    let boot = match build::build_boot() {
+    let boot = match build::build_boot(&[]) {
         Ok(boot) => boot,
         Err(err) => {
             eprintln!("erreur : {err}");
