@@ -42,6 +42,11 @@ selftest-truncate = []
 # `BOOT_INFO_UNMAPPED_RESERVED` et l'annonce (`memory: unmapped regions
 # reserved`, scénario `unmapped`).
 selftest-unmapped = []
+# Table racine du noyau donnée pour hors de la projection physique au
+# contrôle final avant le passage de relais : le chargement est refusé
+# (`kernel memory outside the physical mapping`, scénario
+# `outside-physmap`). Seule l'entrée du contrôle change, pas le refus.
+selftest-outside-physmap = []
 
 [dependencies]
 silex-arch = { path = "../lib/arch" }

@@ -6,9 +6,9 @@ use core::ptr::NonNull;
 
 use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
-    BootInfo, FilledRegions, KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind,
-    MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, clip_usable, fill_regions, memory_kind_from_uefi,
-    normalize, region_capacity, reserve_unmapped,
+    BootInfo, FilledRegions, KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP,
+    LOADER_ALLOCATION_MAX, MemoryKind, MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, clip_usable,
+    fill_regions, memory_kind_from_uefi, normalize, region_capacity, reserve_unmapped,
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
@@ -30,9 +30,14 @@ pub fn page_count(bytes: u64) -> usize {
     bytes.div_ceil(PAGE_SIZE) as usize
 }
 
-/// Alloue `pages` pages contiguës de type `ty`, n'importe où.
+/// Alloue `pages` pages contiguës de type `ty`, toutes sous
+/// `LOADER_ALLOCATION_MAX` (allocation `MaxAddress`) : ce que le chargeur
+/// alloue pour le noyau (tables de pages, segments, pile, zone du
+/// `BootInfo`) reste dans la projection physique, même quand le
+/// micrologiciel sert les allocations libres du haut de la mémoire.
 pub fn allocate_pages(ty: MemoryType, pages: usize) -> Result<NonNull<u8>, BootError> {
-    boot::allocate_pages(AllocateType::AnyPages, ty, pages).map_err(|_| BootError::OutOfMemory)
+    boot::allocate_pages(AllocateType::MaxAddress(LOADER_ALLOCATION_MAX), ty, pages)
+        .map_err(|_| BootError::OutOfMemory)
 }
 
 /// Trames des tables de pages : pages UEFI `LOADER_DATA`, qui restent
@@ -169,6 +174,30 @@ pub fn check_stack_guard_unmapped<A: FrameAllocator, T: TableAccess>(
 ) -> Result<(), BootError> {
     let guard = VirtAddr::new(KERNEL_STACK_GUARD).map_err(|_| MapFailure::BadAddress)?;
     check_stack_guard(mapper, guard)?;
+    Ok(())
+}
+
+/// Contrôle de défense, avant la sortie des services de démarrage : la
+/// racine du noyau, chacune de ses tables de la moitié haute et chaque
+/// plage de `kernel` (segments et pile) sont couvertes par la projection
+/// physique `memory`, que le noyau utilise pour les lire ; sinon
+/// `kernel memory outside the physical mapping` (voir
+/// `silex_paging::check_reachable_by_kernel`).
+///
+/// Avec la fonctionnalité `selftest-outside-physmap`, la racine est donnée
+/// pour non couverte : seule cette entrée du contrôle change, le refus et
+/// la libération des pages sont ceux de toute exécution (scénario
+/// `outside-physmap`).
+pub fn check_reachable_by_kernel(
+    tables: &mut IdentityTables,
+    root: PhysAddr,
+    memory: &PhysicalMemory,
+    kernel: &[KernelRange],
+) -> Result<(), BootError> {
+    let pretend_outside = cfg!(feature = "selftest-outside-physmap").then_some(root.as_u64());
+    silex_paging::check_reachable_by_kernel(tables, root, kernel, &mut |start, len| {
+        Some(start) != pretend_outside && memory.covers(start, len)
+    })?;
     Ok(())
 }
 
@@ -309,8 +338,11 @@ const DATA: PageFlags = PageFlags {
 /// `PHYSMAP_LIMIT` (au-delà, rien n'est projeté ; le noyau en reçoit les
 /// régions `Reserved`, voir `HandoffArea::reserve_unmapped`). Tout ce que
 /// le chargeur alloue ensuite (tables de pages de la projection, zone du
-/// `BootInfo`) vient de la mémoire libre de cette carte, donc de mémoire
-/// vive qu'elle projette. Une carte sans mémoire vive sous la limite est
+/// `BootInfo`) vient de la mémoire libre de cette carte et, par
+/// `allocate_pages`, de sous la limite : de mémoire vive qu'elle projette.
+/// `check_reachable_by_kernel` le vérifie avant le passage de relais, pour
+/// les tables comme pour les segments et la pile. Une carte sans mémoire
+/// vive sous la limite est
 /// refusée (`no usable memory`) : le noyau n'aurait aucune projection. La
 /// carte est triée par adresse avant d'être parcourue : les plages
 /// retenues ne sont ainsi jamais plus nombreuses que les morceaux de la
@@ -396,7 +428,7 @@ pub fn allocate_handoff_area(guard: &mut LoadGuard) -> Result<HandoffArea, BootE
 impl HandoffArea {
     /// Vérifie que chaque page de la zone est projetée, inscriptible, dans
     /// la projection physique de `mapper` (elle vient de la mémoire libre
-    /// relevée par `physical_memory`, donc de mémoire vive projetée) :
+    /// relevée par `physical_memory`, sous `LOADER_ALLOCATION_MAX`) :
     /// sinon `HandoffUnmapped`, avant tout passage de relais.
     pub fn check_mapped<A: FrameAllocator, T: TableAccess>(
         &self,

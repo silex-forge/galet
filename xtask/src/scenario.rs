@@ -231,6 +231,11 @@ pub const FIRMWARE_LOAD_FAILED: &str = "BdsDxe: failed to start";
 /// Refus d'un segment à la fois inscriptible et exécutable.
 const WX_REFUSAL: &str = "boot: error: cannot map kernel: writable and executable segment";
 
+/// Refus d'une table de pages, d'un segment ou de la pile du noyau hors de
+/// la projection physique.
+const OUTSIDE_PHYSMAP_REFUSAL: &str =
+    "boot: error: cannot map kernel: kernel memory outside the physical mapping";
+
 /// Suit la sortie d'une exécution vérifiée ligne par ligne, sans jamais la
 /// relire en entier, et décide quand l'arrêter : tout de suite si une ligne
 /// contient un texte interdit (`forbids`), quel que soit le scénario ;
@@ -820,6 +825,29 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "outside-physmap",
+            purpose: "une table du noyau hors de la projection physique est refusée, la mémoire rendue",
+            kernel_features: &[],
+            // Table racine du noyau donnée pour non couverte au contrôle
+            // final : seule l'entrée du contrôle change, le refus et la
+            // libération des pages sont les vrais.
+            boot_features: &["selftest", "selftest-outside-physmap"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(OUTSIDE_PHYSMAP_REFUSAL),
+                contains("boot: freed"),
+                contains(FIRMWARE_LOAD_FAILED),
+            ],
+            exit_code: None,
+            forbids_before_input: &[],
+            forbids: vec!["boot: ok", "boot: LEAKED", "boot: OVERFREED"],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
             kernel_features: &[],
@@ -1170,6 +1198,7 @@ mod tests {
                 "early-keys",
                 "truncate",
                 "unmapped",
+                "outside-physmap",
                 "watchdog"
             ]
         );
@@ -1546,10 +1575,28 @@ mod tests {
                 "early-keys" => &["selftest-early-keys"],
                 "truncate" => &["selftest-truncate"],
                 "unmapped" => &["selftest-unmapped"],
+                "outside-physmap" => &["selftest", "selftest-outside-physmap"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
         }
+    }
+
+    #[test]
+    fn outside_physmap_scenario_expects_the_refusal_and_the_pages_freed() {
+        let s = named("outside-physmap");
+        assert_eq!(s.kernel_image, KernelImage::Built);
+        let refused =
+            "boot: error: cannot map kernel: kernel memory outside the physical mapping\n";
+        let freed = format!("{refused}boot: freed\n{FAILED}");
+        assert!(verdict(&s, &freed, &RunEnd::Matched, &[]).is_ok());
+        // Sans le refus, ou avec des pages perdues, ou un noyau démarré : échec.
+        let silent = format!("boot: freed\n{FAILED}");
+        assert!(verdict(&s, &silent, &RunEnd::Matched, &[]).is_err());
+        let leaked = format!("{refused}boot: LEAKED 1 pages\n{FAILED}");
+        assert!(verdict(&s, &leaked, &RunEnd::Matched, &[]).is_err());
+        let booted = format!("{freed}boot: ok\n");
+        assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
     }
 
     #[test]
