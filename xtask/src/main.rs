@@ -28,14 +28,22 @@ fn main() -> ExitCode {
         Some("check") => return check::run(),
         Some("build") => build_esp(),
         Some("run") => run_window(),
-        Some("test") => return test_all(),
+        Some("test") => {
+            return match slow_flag(&args[1..]) {
+                Ok(slow) => test_all(slow),
+                Err(err) => {
+                    eprintln!("erreur : {err}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("dist") => dist(),
         Some(other) => {
             eprintln!("commande inconnue : {other}");
             return ExitCode::FAILURE;
         }
         None => {
-            eprintln!("usage : cargo xtask <check|build|run|test|dist>");
+            eprintln!("usage : cargo xtask <check|build|run|test [--slow]|dist>");
             return ExitCode::FAILURE;
         }
     };
@@ -181,7 +189,28 @@ fn register_testos(
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
+/// Arguments de `test` : rien, ou `--slow` pour les seuls scénarios lents.
+fn slow_flag(args: &[String]) -> Result<bool, String> {
+    match args {
+        [] => Ok(false),
+        [flag] if flag == "--slow" => Ok(true),
+        _ => Err(format!(
+            "arguments de test inconnus : {args:?} (seul --slow est admis)"
+        )),
+    }
+}
+
+/// Scénarios lancés par `test` (`slow` faux) ou `test --slow` (vrai).
+fn selected_scenarios(slow: bool) -> Vec<Scenario> {
+    scenarios(VERSION)
+        .into_iter()
+        .filter(|s| s.slow == slow)
+        .collect()
+}
+
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
+/// L'exécution vérifiée a le délai propre du scénario s'il est plus long
+/// que `timeout`.
 fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(), String> {
     let firmware = firmware(scenario).map_err(|e| e.to_string())?;
     let testos = match scenario.testos {
@@ -196,6 +225,7 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
     let esp = build_scenario_esp(scenario, boot, testos.as_deref()).map_err(|e| e.to_string())?;
     let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
     let stop_early = scenario.exit_code.is_none();
+    let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
     let (end, output) = run_with_timeout(cmd, timeout, scenario.input, &mut |out| {
         stop_early && scenario::check_output(out, &scenario.expects).is_ok()
     })
@@ -204,8 +234,9 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
-/// `test` : tous les scénarios, sans s'arrêter au premier échec.
-fn test_all() -> ExitCode {
+/// `test` : tous les scénarios (les lents seuls si `slow`), sans s'arrêter
+/// au premier échec.
+fn test_all(slow: bool) -> ExitCode {
     let boot = match build::build_boot() {
         Ok(boot) => boot,
         Err(err) => {
@@ -215,7 +246,7 @@ fn test_all() -> ExitCode {
     };
     let timeout = timeout();
     let mut failed = 0;
-    for scenario in scenarios(VERSION) {
+    for scenario in selected_scenarios(slow) {
         match run_scenario(&scenario, &boot, timeout) {
             Ok(()) => println!("scénario {} ... ok", scenario.name),
             Err(reason) => {
@@ -258,6 +289,35 @@ fn dist() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(slow: bool) -> Vec<&'static str> {
+        selected_scenarios(slow).iter().map(|s| s.name).collect()
+    }
+
+    #[test]
+    fn test_runs_every_scenario_but_the_slow_ones() {
+        let normal = names(false);
+        assert!(normal.contains(&"boot") && normal.contains(&"chainload"));
+        assert!(!normal.contains(&"watchdog"));
+    }
+
+    #[test]
+    fn test_slow_runs_only_the_slow_scenarios() {
+        assert_eq!(names(true), ["watchdog"]);
+    }
+
+    #[test]
+    fn test_arguments_select_the_slow_scenarios_or_fail() {
+        assert_eq!(slow_flag(&[]), Ok(false));
+        assert_eq!(slow_flag(&["--slow".to_string()]), Ok(true));
+        for bad in [
+            vec!["--fast".to_string()],
+            vec!["--slow".into(), "x".into()],
+        ] {
+            let err = slow_flag(&bad).unwrap_err();
+            assert!(err.contains("--slow"), "{err}");
+        }
+    }
 
     #[test]
     fn vars_copy_is_fresh_and_writable_even_from_a_read_only_source() {

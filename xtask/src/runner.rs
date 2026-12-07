@@ -45,19 +45,46 @@ fn kill_and_drain(
     Ok(())
 }
 
+/// Texte écrit une fois sur l'entrée standard du processus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Input {
+    /// Doit apparaître dans la sortie reçue après l'envoi du texte précédent
+    /// (depuis le début pour le premier) ; vide : aussitôt.
+    pub trigger: &'static str,
+    /// Attente entre l'apparition du déclencheur et l'envoi.
+    pub wait: Duration,
+    /// Texte envoyé.
+    pub text: &'static str,
+}
+
+impl Input {
+    /// `text`, envoyé dès que `trigger` apparaît.
+    pub const fn on(trigger: &'static str, text: &'static str) -> Self {
+        Self {
+            trigger,
+            wait: Duration::ZERO,
+            text,
+        }
+    }
+
+    /// Même envoi, `wait` après l'apparition du déclencheur.
+    pub const fn after_waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
+    }
+}
+
 /// Lance `cmd` (erreur héritée, sortie capturée ligne à ligne). `done` reçoit
 /// la sortie cumulée après chaque ligne ; renvoyer vrai arrête et tue le
-/// processus. `input` est une liste ordonnée de paires (déclencheur, texte) :
-/// chaque texte est écrit une fois sur l'entrée standard, dès que son
-/// déclencheur apparaît dans la sortie reçue après l'envoi du texte
-/// précédent (depuis le début pour la première paire) ; sans `input`,
-/// l'entrée standard est nulle. Si une écriture échoue, le processus est tué
-/// et l'erreur contient la sortie recueillie. Renvoie la raison de l'arrêt et
+/// processus. Les textes de `input` sont écrits dans l'ordre sur l'entrée
+/// standard, chacun une fois, `wait` après l'apparition de son déclencheur
+/// dans la sortie reçue depuis l'envoi du précédent ; sans `input`, l'entrée
+/// standard est nulle. Si une écriture échoue, le processus est tué et
+/// l'erreur contient la sortie recueillie. Renvoie la raison de l'arrêt et
 /// la sortie capturée.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
-    input: &[(&str, &str)],
+    input: &[Input],
     done: &mut dyn FnMut(&str) -> bool,
 ) -> io::Result<(RunEnd, String)> {
     let stdin = if !input.is_empty() {
@@ -75,8 +102,10 @@ pub fn run_with_timeout(
     // la lecture de la console série de QEMU.
     let mut child_stdin = child.stdin.take();
     let mut pending_input = input.iter();
-    // Début de la sortie où chercher le déclencheur de la paire suivante.
+    // Début de la sortie où chercher le déclencheur du texte suivant.
     let mut search_from = 0;
+    // Instant où ce déclencheur est apparu.
+    let mut triggered_at: Option<Instant> = None;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     // Fil détaché : il s'arrête à la fermeture du tube (mort du processus).
     thread::spawn(move || {
@@ -102,29 +131,38 @@ pub fn run_with_timeout(
             kill_and_drain(&mut child, &rx, &mut output)?;
             return Ok((RunEnd::TimedOut, output));
         }
-        match rx.recv_timeout(remaining.min(POLL)) {
-            Ok(line) => {
-                output.push_str(&String::from_utf8_lossy(&line));
-                if let Some((trigger, text)) = pending_input.clone().next()
-                    && output[search_from..].contains(trigger)
-                {
-                    pending_input.next();
-                    search_from = output.len();
-                    let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
-                        pipe.write_all(text.as_bytes())?;
-                        pipe.flush()
-                    });
-                    if let Err(err) = written {
-                        kill_and_drain(&mut child, &rx, &mut output)?;
-                        return Err(io::Error::new(
-                            err.kind(),
-                            format!(
-                                "écriture sur l'entrée standard impossible ({err})\n\
-                                 --- sortie ---\n{output}--- fin ---"
-                            ),
-                        ));
-                    }
+        let received = rx.recv_timeout(remaining.min(POLL));
+        if let Ok(line) = &received {
+            output.push_str(&String::from_utf8_lossy(line));
+        }
+        // Après chaque ligne comme à chaque attente vide : un envoi différé
+        // part même si le processus n'écrit plus rien.
+        if let Some(next) = pending_input.clone().next() {
+            if triggered_at.is_none() && output[search_from..].contains(next.trigger) {
+                triggered_at = Some(Instant::now());
+            }
+            if triggered_at.is_some_and(|at| at.elapsed() >= next.wait) {
+                pending_input.next();
+                search_from = output.len();
+                triggered_at = None;
+                let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
+                    pipe.write_all(next.text.as_bytes())?;
+                    pipe.flush()
+                });
+                if let Err(err) = written {
+                    kill_and_drain(&mut child, &rx, &mut output)?;
+                    return Err(io::Error::new(
+                        err.kind(),
+                        format!(
+                            "écriture sur l'entrée standard impossible ({err})\n\
+                             --- sortie ---\n{output}--- fin ---"
+                        ),
+                    ));
                 }
+            }
+        }
+        match received {
+            Ok(_) => {
                 if done(&output) {
                     kill_and_wait(&mut child)?;
                     return Ok((RunEnd::Matched, output));
@@ -189,7 +227,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo ready; read x; echo got $x"),
             Duration::from_secs(30),
-            &[("ready", "2\n")],
+            &[Input::on("ready", "2\n")],
             &mut |_| false,
         )
         .unwrap();
@@ -202,12 +240,43 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo ready; read a; echo first $a; read b; echo second $b"),
             Duration::from_secs(30),
-            &[("ready", "1\n"), ("first", "2\n")],
+            &[Input::on("ready", "1\n"), Input::on("first", "2\n")],
             &mut |_| false,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
         assert!(out.contains("first 1") && out.contains("second 2"), "{out}");
+    }
+
+    #[test]
+    fn an_input_waits_its_delay_after_the_trigger_even_without_new_output() {
+        let start = Instant::now();
+        let (end, out) = run_with_timeout(
+            sh("echo ready; read a; echo got $a"),
+            Duration::from_secs(30),
+            &[Input::on("ready", "1\n").after_waiting(Duration::from_millis(600))],
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(matches!(end, RunEnd::Exited(0)));
+        assert!(out.contains("got 1"), "{out}");
+        assert!(start.elapsed() >= Duration::from_millis(600));
+    }
+
+    #[test]
+    fn an_empty_trigger_is_met_as_soon_as_the_previous_input_is_sent() {
+        let (end, out) = run_with_timeout(
+            sh("echo ready; read a; read b; echo got $a $b"),
+            Duration::from_secs(30),
+            &[
+                Input::on("ready", "1\n"),
+                Input::on("", "2\n").after_waiting(Duration::from_millis(100)),
+            ],
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(matches!(end, RunEnd::Exited(0)));
+        assert!(out.contains("got 1 2"), "{out}");
     }
 
     #[test]
@@ -217,7 +286,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo alpha; echo ready; read a; echo first $a; read b; echo second $b"),
             Duration::from_secs(2),
-            &[("ready", "1\n"), ("alpha", "2\n")],
+            &[Input::on("ready", "1\n"), Input::on("alpha", "2\n")],
             &mut |_| false,
         )
         .unwrap();
@@ -231,7 +300,7 @@ mod tests {
         let err = run_with_timeout(
             sh("exec 0<&-; echo ready; exec sleep 60"),
             Duration::from_secs(30),
-            &[("ready", "2")],
+            &[Input::on("ready", "2")],
             &mut |_| false,
         )
         .unwrap_err();

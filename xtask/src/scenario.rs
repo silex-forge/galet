@@ -1,7 +1,9 @@
 //! Scénarios de test QEMU et vérification de la sortie série.
 
+use std::time::Duration;
+
 use crate::build::KernelImage;
-use crate::runner::RunEnd;
+use crate::runner::{Input, RunEnd};
 
 /// Code de sortie QEMU après une écriture de `0x10` sur `isa-debug-exit`.
 pub const EXIT_SUCCESS: i32 = 33;
@@ -80,10 +82,16 @@ pub struct Scenario {
     /// inscrit l'entrée `Boot0100` dans les variables partagées avec
     /// l'exécution vérifiée.
     pub testos: Option<Testos>,
-    /// Paires (déclencheur, texte) envoyées dans l'ordre sur l'entrée de
-    /// QEMU : chaque texte dès que son déclencheur apparaît après l'envoi du
-    /// précédent.
-    pub input: &'static [(&'static str, &'static str)],
+    /// Textes envoyés dans l'ordre sur l'entrée de QEMU, chacun quand son
+    /// déclencheur apparaît après l'envoi du précédent (et son attente
+    /// écoulée).
+    pub input: &'static [Input],
+    /// (texte, n) : le scénario échoue si `texte` apparaît plus de `n` fois.
+    pub max_count: &'static [(&'static str, usize)],
+    /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
+    pub slow: bool,
+    /// Délai propre au scénario ; `None` : le délai commun.
+    pub timeout: Option<Duration>,
 }
 
 /// Mise en place de `silex-testos` pour un scénario.
@@ -142,6 +150,13 @@ pub fn verdict(scenario: &Scenario, output: &str, end: &RunEnd) -> Result<(), St
     if let Some(text) = scenario.forbids.iter().find(|t| output.contains(*t)) {
         return Err(format!("texte interdit présent : « {text} »"));
     }
+    if let Some((text, max)) = scenario
+        .max_count
+        .iter()
+        .find(|(text, max)| output.matches(text).count() > *max)
+    {
+        return Err(format!("« {text} » apparaît plus de {max} fois"));
+    }
     check_output(output, &scenario.expects)?;
     if let Some(expected) = scenario.exit_code
         && *end != RunEnd::Exited(expected)
@@ -188,6 +203,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &[MENU_TITLE, "memory: map truncated"],
             testos: None,
             input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "panic",
@@ -198,6 +216,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &[],
             testos: None,
             input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "corrupt-kernel",
@@ -208,6 +229,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &[],
             testos: None,
             input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "menu-default",
@@ -222,6 +246,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &[],
             testos: Some(TESTOS),
             input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "chainload",
@@ -235,7 +262,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids: &["boot: ok"],
             testos: Some(TESTOS),
-            input: &[(MENU_TITLE, "2")],
+            input: PICK_TESTOS,
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "lowhalf",
@@ -249,6 +279,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &["lowhalf: STILL MAPPED", "boot: ok"],
             testos: None,
             input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "lowhalf-segment",
@@ -261,6 +294,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &["boot: ok"],
             testos: None,
             input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "chainload-fail",
@@ -278,7 +314,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 features: &[],
                 on_esp: false,
             }),
-            input: &[(MENU_TITLE, "2"), (CANNOT_START_TESTOS, "1")],
+            input: PICK_TESTOS_THEN_SILEX_AFTER_ERROR,
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "returns",
@@ -297,7 +336,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 features: &["register-return"],
                 on_esp: true,
             }),
-            input: &[(MENU_TITLE, "2"), (TESTOS_RETURNED, "1")],
+            input: PICK_TESTOS_THEN_SILEX_AFTER_RETURN,
+            max_count: &[],
+            slow: false,
+            timeout: None,
         },
         Scenario {
             name: "large-bootorder",
@@ -321,15 +363,63 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 features: &["register-large-bootorder"],
                 on_esp: true,
             }),
-            input: &[(MENU_TITLE, "2")],
+            input: PICK_TESTOS,
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
+            name: "watchdog",
+            kernel_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains("2. Silex test OS"),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids: &["testos: started"],
+            testos: Some(TESTOS),
+            input: STOP_THEN_SILEX_AFTER_WATCHDOG,
+            // Un seul démarrage du firmware ; le menu, et son seul
+            // réaffichage complet à l'arrêt du compte à rebours.
+            max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
+            slow: true,
+            timeout: Some(Duration::from_secs(
+                WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
+            )),
         },
     ]
 }
+
+/// Bannière écrite par le firmware à chaque démarrage d'une entrée.
+const FIRMWARE_BANNER: &str = "BdsDxe: starting";
+/// Délai du chien de garde armé par le firmware avant de lancer une entrée.
+const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(300);
+/// Attente du scénario `watchdog`, menu arrêté : au-delà du chien de garde.
+const WATCHDOG_WAIT: Duration = Duration::from_secs(330);
 
 /// Identifiants d'entrées inactives que `silex-testos` ajoute à `BootOrder`
 /// avec `register-large-bootorder`, avant le sien (OVMF retire au démarrage
 /// suivant tout identifiant sans variable `Boot####`).
 const BOOT_ORDER_PADDING: u64 = 300;
+
+/// Choisit `Silex test OS` dans le menu.
+const PICK_TESTOS: &[Input] = &[Input::on(MENU_TITLE, "2")];
+/// Choisit `Silex test OS`, puis Silex une fois l'échec affiché.
+const PICK_TESTOS_THEN_SILEX_AFTER_ERROR: &[Input] = &[
+    Input::on(MENU_TITLE, "2"),
+    Input::on(CANNOT_START_TESTOS, "1"),
+];
+/// Choisit `Silex test OS`, puis Silex une fois son retour affiché.
+const PICK_TESTOS_THEN_SILEX_AFTER_RETURN: &[Input] =
+    &[Input::on(MENU_TITLE, "2"), Input::on(TESTOS_RETURNED, "1")];
+/// Une touche ignorée arrête le compte à rebours ; `1` (Silex) part après
+/// l'échéance du chien de garde du firmware.
+const STOP_THEN_SILEX_AFTER_WATCHDOG: &[Input] = &[
+    Input::on(MENU_TITLE, "x"),
+    Input::on("", "1").after_waiting(WATCHDOG_WAIT),
+];
 
 /// Message du chargeur quand `silex-testos` n'a pas pu être lancé.
 const CANNOT_START_TESTOS: &str = "boot: error: cannot start Silex test OS";
@@ -420,9 +510,54 @@ mod tests {
                 "lowhalf-segment",
                 "chainload-fail",
                 "returns",
-                "large-bootorder"
+                "large-bootorder",
+                "watchdog"
             ]
         );
+    }
+
+    #[test]
+    fn only_the_watchdog_scenario_is_slow_and_has_its_own_timeout() {
+        for s in scenarios("1.2.3") {
+            assert_eq!(s.slow, s.name == "watchdog", "{}", s.name);
+            assert_eq!(s.timeout.is_some(), s.slow, "{}", s.name);
+        }
+    }
+
+    #[test]
+    fn watchdog_scenario_waits_past_the_firmware_watchdog_before_booting() {
+        let s = named("watchdog");
+        assert_eq!(s.testos, Some(TESTOS));
+        let [stop, boot] = s.input else {
+            panic!("deux envois attendus : {:?}", s.input)
+        };
+        assert_eq!(*stop, Input::on(MENU_TITLE, "x"));
+        assert_eq!((boot.trigger, boot.text), ("", "1"));
+        // Le chien de garde du firmware est de 5 minutes.
+        assert!(boot.wait >= Duration::from_secs(330));
+        assert!(s.timeout.unwrap() > boot.wait + Duration::from_secs(60));
+        let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
+                   Silex boot menu\nboot: ok\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        // Réinitialisation pendant l'attente : QEMU (`-no-reboot`) s'arrête.
+        let reset = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n";
+        assert!(verdict(&s, reset, &RunEnd::Exited(0)).is_err());
+        // Redémarrage complet : nouvelle bannière du firmware, nouveau menu.
+        let rebooted = format!("{out}BdsDxe: starting Boot0002\nSilex boot menu\nboot: ok\n");
+        let err = verdict(&s, &rebooted, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        assert!(err.contains("BdsDxe: starting"), "{err}");
+    }
+
+    #[test]
+    fn max_count_limits_how_often_a_text_appears() {
+        let mut s = named("boot");
+        s.max_count = &[("zz", 2)];
+        let ok =
+            "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nzz\nzz\nboot: ok\n";
+        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        let three = ok.replace("zz\n", "zz\nzz\n");
+        let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        assert!(err.contains("« zz »") && err.contains('2'), "{err}");
     }
 
     #[test]
@@ -449,7 +584,7 @@ mod tests {
                 on_esp: true
             })
         );
-        assert_eq!(s.input, [(MENU_TITLE, "2")]);
+        assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
         let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
                    testos: boot order holds 306 ids\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
@@ -467,7 +602,7 @@ mod tests {
         assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
         assert!(testos.features.is_empty());
         let error = "boot: error: cannot start Silex test OS";
-        assert_eq!(s.input, [(MENU_TITLE, "2"), (error, "1")]);
+        assert_eq!(s.input, [Input::on(MENU_TITLE, "2"), Input::on(error, "1")]);
         let out =
             format!("Silex boot menu\n  2. Silex test OS\n{error}\nSilex boot menu\nboot: ok\n");
         assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
@@ -488,7 +623,10 @@ mod tests {
             })
         );
         let returned = "boot: Silex test OS returned";
-        assert_eq!(s.input, [(MENU_TITLE, "2"), (returned, "1")]);
+        assert_eq!(
+            s.input,
+            [Input::on(MENU_TITLE, "2"), Input::on(returned, "1")]
+        );
         let out = format!(
             "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok), returning\n\
              {returned}\nSilex boot menu\nboot: ok\n"
@@ -541,7 +679,7 @@ mod tests {
     fn chainload_scenario_forbids_boot_ok() {
         let s = named("chainload");
         assert_eq!(s.testos, Some(TESTOS));
-        assert_eq!(s.input, [(MENU_TITLE, "2")]);
+        assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
         let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         let missing = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n";
