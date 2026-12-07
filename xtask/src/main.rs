@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+use env::QemuSettings;
 use qemu::QemuCommand;
 use runner::{Run, RunEnd, Watch, run_with_timeout};
 use scenario::{Monitor, Scenario, scenarios, verdict};
@@ -130,29 +131,31 @@ struct Firmware {
     vars: PathBuf,
 }
 
-fn firmware(scenario: &Scenario) -> io::Result<Firmware> {
-    let ovmf = ovmf::locate_ovmf(&|k| std::env::var_os(k), &|p| p.exists())
-        .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
+/// Micrologiciel d'un scénario d'après les réglages validés `settings`.
+fn firmware(settings: &QemuSettings, scenario: &Scenario) -> io::Result<Firmware> {
     let vars = build::target_dir().join(format!("ovmf-vars-{}.fd", scenario.name));
-    fresh_vars_copy(&ovmf.vars, &vars)?;
+    fresh_vars_copy(&settings.ovmf.vars, &vars)?;
     Ok(Firmware {
-        code: ovmf.code,
+        code: settings.ovmf.code.clone(),
         vars,
     })
 }
 
 /// Commande QEMU démarrant `esp` avec `firmware` ; KVM s'il est utilisable
-/// et que `SILEX_NO_KVM` ne l'écarte pas.
-fn qemu_command(firmware: &Firmware, esp: &Path, headless: bool) -> io::Result<Command> {
+/// et que `SILEX_NO_KVM` (déjà validée dans `settings`) ne l'écarte pas.
+fn qemu_command(
+    settings: &QemuSettings,
+    firmware: &Firmware,
+    esp: &Path,
+    headless: bool,
+) -> Command {
     let kvm_usable = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
-    let no_kvm = env::var(qemu::ENV_NO_KVM).map_err(io::Error::other)?;
-    let kvm = qemu::use_kvm(no_kvm.as_deref(), kvm_usable).map_err(io::Error::other)?;
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
-        .kvm(kvm);
+        .kvm(qemu::use_kvm(settings.tcg_forced, kvm_usable));
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
-    Ok(cmd)
+    cmd
 }
 
 /// Rapport d'échec : raison, délai éventuel et sortie série complète.
@@ -173,24 +176,26 @@ fn build_esp() -> io::Result<()> {
 }
 
 /// `run` : scénario `boot` avec fenêtre, sortie série sur le terminal.
+/// Les variables `SILEX_*` sont validées avant toute compilation.
 fn run_window() -> io::Result<()> {
+    let settings = env::process_qemu_settings(false).map_err(io::Error::other)?;
     let boot = build::build_boot(&[])?;
     let scenario = boot_scenario();
     let esp = build_scenario_esp(&scenario, &boot, None)?;
-    let status = qemu_command(&firmware(&scenario)?, &esp, false)?.status()?;
+    let status = qemu_command(&settings, &firmware(&settings, &scenario)?, &esp, false).status()?;
     println!("QEMU terminé ({status})");
     Ok(())
 }
 
 /// Variable d'environnement du délai de chaque exécution de QEMU.
-const ENV_TEST_TIMEOUT: &str = "SILEX_TEST_TIMEOUT";
+pub const ENV_TEST_TIMEOUT: &str = "SILEX_TEST_TIMEOUT";
 
 /// Délai de chaque exécution de QEMU d'après `raw`, valeur de
 /// `SILEX_TEST_TIMEOUT` : absente ou vide, 60 s ; sinon un nombre entier de
 /// secondes supérieur à zéro. Toute autre valeur (`0`, texte, nombre négatif
 /// ou décimal, blancs) est une erreur qui la cite, jamais remplacée en
 /// silence par le défaut.
-fn parse_timeout(raw: Option<&str>) -> Result<Duration, String> {
+pub fn parse_timeout(raw: Option<&str>) -> Result<Duration, String> {
     let secs = match raw {
         None | Some("") => DEFAULT_TIMEOUT_SECS,
         Some(value) => match value.parse::<u64>() {
@@ -207,14 +212,10 @@ fn parse_timeout(raw: Option<&str>) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
-/// [`parse_timeout`] appliqué à l'environnement du processus.
-fn timeout() -> Result<Duration, String> {
-    parse_timeout(env::var(ENV_TEST_TIMEOUT)?.as_deref())
-}
-
 /// Exécution d'inscription : `silex-testos` en `BOOTX64.EFI` écrit
 /// `Boot0100` dans les variables du scénario.
 fn register_testos(
+    settings: &QemuSettings,
     scenario: &Scenario,
     firmware: &Firmware,
     testos: &[u8],
@@ -222,7 +223,7 @@ fn register_testos(
 ) -> Result<(), String> {
     let esp_dir = build::esp_root().join(scenario.name).join("register");
     let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
-    let cmd = qemu_command(firmware, &esp, true).map_err(|e| e.to_string())?;
+    let cmd = qemu_command(settings, firmware, &esp, true);
     let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| Watch::Continue)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     scenario::registration_verdict(&output, &end)
@@ -297,13 +298,18 @@ fn list_lines(all: &[Scenario]) -> Vec<String> {
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
 /// L'exécution vérifiée a le délai propre du scénario s'il est plus long
 /// que `timeout`.
-fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(), String> {
-    let firmware = firmware(scenario).map_err(|e| e.to_string())?;
+fn run_scenario(
+    settings: &QemuSettings,
+    scenario: &Scenario,
+    boot: &[u8],
+    timeout: Duration,
+) -> Result<(), String> {
+    let firmware = firmware(settings, scenario).map_err(|e| e.to_string())?;
     let testos = match scenario.testos {
         Some(setup) => {
             let testos = build::build_testos(setup.features)
                 .map_err(|e| format!("silex-testos indisponible : {e}"))?;
-            register_testos(scenario, &firmware, &testos, timeout)?;
+            register_testos(settings, scenario, &firmware, &testos, timeout)?;
             setup.on_esp.then_some(testos)
         }
         None => None,
@@ -317,7 +323,7 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
         own_boot.as_slice()
     };
     let esp = build_scenario_esp(scenario, boot, testos.as_deref()).map_err(|e| e.to_string())?;
-    let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
+    let cmd = qemu_command(settings, &firmware, &esp, true);
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
     let mut monitor = Monitor::new(scenario);
     let Run {
@@ -349,14 +355,18 @@ fn test(args: &[String]) -> ExitCode {
 
 /// Exécute `selected` sans s'arrêter au premier échec.
 fn test_scenarios(selected: &[Scenario]) -> ExitCode {
-    // Le délai d'abord : une valeur refusée arrête tout avant de compiler.
-    let timeout = match timeout() {
-        Ok(timeout) => timeout,
+    // Toutes les variables `SILEX_*` d'abord : une valeur refusée arrête
+    // tout avant de compiler.
+    let settings = match env::process_qemu_settings(true) {
+        Ok(settings) => settings,
         Err(err) => {
             eprintln!("erreur : {err}");
             return ExitCode::FAILURE;
         }
     };
+    let timeout = settings
+        .timeout
+        .unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS));
     let boot = match build::build_boot(&[]) {
         Ok(boot) => boot,
         Err(err) => {
@@ -366,7 +376,7 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
     };
     let mut failed = 0;
     for scenario in selected {
-        match run_scenario(scenario, &boot, timeout) {
+        match run_scenario(&settings, scenario, &boot, timeout) {
             Ok(()) => println!("scénario {} ... ok", scenario.name),
             Err(reason) => {
                 failed += 1;
@@ -601,7 +611,16 @@ mod tests {
             code: PathBuf::from("/c.fd"),
             vars: PathBuf::from("/v.fd"),
         };
-        let cmd = qemu_command(&firmware, Path::new("/esp"), true).unwrap();
+        let settings = QemuSettings {
+            ovmf: ovmf::Ovmf {
+                code: PathBuf::from("/c.fd"),
+                vars: PathBuf::from("/v.fd"),
+            },
+            tcg_forced: true,
+            timeout: None,
+        };
+        let cmd = qemu_command(&settings, &firmware, Path::new("/esp"), true);
+        assert!(cmd.get_args().any(|a| a == "max,la57=off"), "{cmd:?}");
         assert_eq!(
             cmd.get_current_dir(),
             Some(check::workspace_root().as_path())

@@ -7,13 +7,19 @@ use silex_arch::qemu;
 /// Variable d'environnement qui, à `1`, impose TCG même si KVM est utilisable.
 pub const ENV_NO_KVM: &str = "SILEX_NO_KVM";
 
-/// Faut-il accélérer par KVM ? `no_kvm` est la valeur de `SILEX_NO_KVM` :
-/// absente, vide ou `0` laisse KVM s'il est utilisable (`kvm_usable`), `1`
-/// impose TCG ; toute autre valeur est une erreur (jamais ignorée en silence).
-pub fn use_kvm(no_kvm: Option<&str>, kvm_usable: bool) -> Result<bool, String> {
+/// Faut-il accélérer par KVM ? Oui s'il est utilisable (`kvm_usable`) et
+/// que l'émulation n'est pas imposée (`tcg_forced`, voir [`tcg_forced`]).
+pub const fn use_kvm(tcg_forced: bool, kvm_usable: bool) -> bool {
+    kvm_usable && !tcg_forced
+}
+
+/// Vrai si `no_kvm`, valeur de `SILEX_NO_KVM`, impose l'émulation (`1`) ;
+/// faux si elle est absente, vide ou `0` ; toute autre valeur est une
+/// erreur qui la cite (jamais ignorée en silence).
+pub fn tcg_forced(no_kvm: Option<&str>) -> Result<bool, String> {
     match no_kvm {
-        None | Some("" | "0") => Ok(kvm_usable),
-        Some("1") => Ok(false),
+        None | Some("" | "0") => Ok(false),
+        Some("1") => Ok(true),
         Some(other) => Err(format!(
             "{ENV_NO_KVM} vaut « {other} » : seules les valeurs 1 (TCG imposé) \
              et 0 ou vide (KVM si disponible) sont admises"
@@ -147,18 +153,20 @@ mod tests {
 
     #[test]
     fn silex_no_kvm_forces_tcg() {
-        assert_eq!(use_kvm(None, true), Ok(true));
-        assert_eq!(use_kvm(None, false), Ok(false));
-        assert_eq!(use_kvm(Some("1"), true), Ok(false));
-        assert_eq!(use_kvm(Some("1"), false), Ok(false));
-        assert_eq!(use_kvm(Some("0"), true), Ok(true));
-        assert_eq!(use_kvm(Some(""), true), Ok(true));
+        assert_eq!(tcg_forced(None), Ok(false));
+        assert_eq!(tcg_forced(Some("0")), Ok(false));
+        assert_eq!(tcg_forced(Some("")), Ok(false));
+        assert_eq!(tcg_forced(Some("1")), Ok(true));
+        assert!(use_kvm(false, true));
+        assert!(!use_kvm(false, false));
+        assert!(!use_kvm(true, true));
+        assert!(!use_kvm(true, false));
     }
 
     #[test]
     fn silex_no_kvm_rejects_other_values() {
         for value in ["yes", "2", " 1"] {
-            let err = use_kvm(Some(value), true).unwrap_err();
+            let err = tcg_forced(Some(value)).unwrap_err();
             assert!(err.contains("SILEX_NO_KVM") && err.contains(value), "{err}");
         }
     }

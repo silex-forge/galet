@@ -379,8 +379,22 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Exécute les étapes, s'arrête à la première qui échoue.
+/// Vrai si `steps` lance QEMU (étape `qemu-test`) : les variables
+/// `SILEX_*` sont alors validées avant la première étape, pas après des
+/// minutes de compilation.
+pub fn launches_qemu(steps: &[Step]) -> bool {
+    steps.iter().any(|step| step.name == "qemu-test")
+}
+
+/// Exécute les étapes, s'arrête à la première qui échoue ; si l'une lance
+/// QEMU, les variables `SILEX_*` sont validées avant toute étape.
 fn run_steps(steps: &[Step], present: Present) -> ExitCode {
+    if launches_qemu(steps)
+        && let Err(err) = crate::env::process_qemu_settings(true)
+    {
+        eprintln!("erreur : {err}");
+        return ExitCode::FAILURE;
+    }
     for step in steps {
         if let Some(reason) = skip_reason(step, present) {
             println!("==> {} : sautée ({reason})", step.name);
@@ -426,6 +440,14 @@ mod tests {
             .iter()
             .map(|s| s.name)
             .collect()
+    }
+
+    #[test]
+    fn only_a_plan_with_the_qemu_step_validates_the_qemu_settings() {
+        let target = Path::new("/w/target");
+        assert!(launches_qemu(&steps(&[], ALL, target)));
+        assert!(!launches_qemu(&steps(&[], NONE, target)));
+        assert!(!launches_qemu(&[fmt_step()]));
     }
 
     #[test]

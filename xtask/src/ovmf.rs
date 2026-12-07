@@ -26,39 +26,92 @@ pub struct Ovmf {
     pub vars: PathBuf,
 }
 
-/// Aucun couple OVMF trouvé ; `searched` liste tous les chemins essayés.
+/// OVMF introuvable, ou désigné à tort par l'environnement.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OvmfNotFound {
-    pub searched: Vec<PathBuf>,
+pub enum OvmfError {
+    /// Aucun couple connu trouvé ; `searched` liste tous les chemins essayés.
+    NotFound { searched: Vec<PathBuf> },
+    /// Une seule des deux variables est définie.
+    Incomplete {
+        set: &'static str,
+        unset: &'static str,
+    },
+    /// Les variables désignent des fichiers absents : (variable, chemin).
+    Missing(Vec<(&'static str, PathBuf)>),
 }
 
-impl fmt::Display for OvmfNotFound {
+impl fmt::Display for OvmfError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "micrologiciel OVMF introuvable ; chemins essayés :")?;
-        for path in &self.searched {
-            writeln!(f, "  {}", path.display())?;
+        match self {
+            Self::NotFound { searched } => {
+                writeln!(f, "micrologiciel OVMF introuvable ; chemins essayés :")?;
+                for path in searched {
+                    writeln!(f, "  {}", path.display())?;
+                }
+                write!(
+                    f,
+                    "définir {ENV_CODE} et {ENV_VARS} pour indiquer un autre emplacement"
+                )
+            }
+            Self::Incomplete { set, unset } => write!(
+                f,
+                "{set} est définie mais pas {unset} : définir les deux, ou aucune"
+            ),
+            Self::Missing(missing) => {
+                for (i, (name, path)) in missing.iter().enumerate() {
+                    if i > 0 {
+                        writeln!(f)?;
+                    }
+                    write!(f, "{name} désigne un fichier absent : {}", path.display())?;
+                }
+                Ok(())
+            }
         }
-        write!(
-            f,
-            "définir {ENV_CODE} et {ENV_VARS} pour indiquer un autre emplacement"
-        )
     }
 }
 
-impl std::error::Error for OvmfNotFound {}
+impl std::error::Error for OvmfError {}
 
-/// Cherche OVMF : variables d'environnement d'abord, chemins connus ensuite.
-/// L'environnement (valeurs brutes, comme `std::env::var_os` : un chemin
-/// qui n'est pas de l'Unicode valide reste un chemin) et le système de
-/// fichiers sont injectés pour les tests.
+/// Cherche OVMF. Si `SILEX_OVMF_CODE` et `SILEX_OVMF_VARS` sont définies,
+/// elles seules comptent : un fichier absent est une erreur qui le nomme,
+/// jamais remplacé en silence par un chemin connu ; une seule des deux
+/// définie est une erreur aussi. Sinon, le premier couple connu dont les
+/// deux fichiers existent. L'environnement (valeurs brutes, comme
+/// `std::env::var_os` : un chemin qui n'est pas de l'Unicode valide reste
+/// un chemin) et le système de fichiers sont injectés pour les tests.
 pub fn locate_ovmf(
     env: &dyn Fn(&str) -> Option<OsString>,
     exists: &dyn Fn(&Path) -> bool,
-) -> Result<Ovmf, OvmfNotFound> {
-    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if let (Some(code), Some(vars)) = (env(ENV_CODE), env(ENV_VARS)) {
-        candidates.push((PathBuf::from(code), PathBuf::from(vars)));
+) -> Result<Ovmf, OvmfError> {
+    match (env(ENV_CODE), env(ENV_VARS)) {
+        (Some(code), Some(vars)) => {
+            let (code, vars) = (PathBuf::from(code), PathBuf::from(vars));
+            let missing: Vec<_> = [(ENV_CODE, &code), (ENV_VARS, &vars)]
+                .into_iter()
+                .filter(|(_, path)| !exists(path))
+                .map(|(name, path)| (name, path.clone()))
+                .collect();
+            return if missing.is_empty() {
+                Ok(Ovmf { code, vars })
+            } else {
+                Err(OvmfError::Missing(missing))
+            };
+        }
+        (Some(_), None) => {
+            return Err(OvmfError::Incomplete {
+                set: ENV_CODE,
+                unset: ENV_VARS,
+            });
+        }
+        (None, Some(_)) => {
+            return Err(OvmfError::Incomplete {
+                set: ENV_VARS,
+                unset: ENV_CODE,
+            });
+        }
+        (None, None) => {}
     }
+    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
     candidates.extend(
         KNOWN_PATHS
             .iter()
@@ -73,7 +126,7 @@ pub fn locate_ovmf(
             vars: vars.clone(),
         });
     }
-    Err(OvmfNotFound {
+    Err(OvmfError::NotFound {
         searched: candidates
             .into_iter()
             .flat_map(|(code, vars)| [code, vars])
@@ -115,15 +168,43 @@ mod tests {
         assert_eq!(ovmf.vars, Path::new("/x/vars.fd"));
     }
 
+    /// Seuls les chemins connus d'Arch existent.
+    fn only_arch(p: &Path) -> bool {
+        p == Path::new("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
+            || p == Path::new("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
+    }
+
     #[test]
-    fn locate_ovmf_ignores_environment_when_files_are_missing() {
+    fn a_missing_file_named_by_the_environment_is_an_error() {
+        // Les chemins connus existent : ils ne remplacent jamais en silence
+        // ceux que l'environnement impose.
+        let env = env_with("/x/code.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd");
+        let err = locate_ovmf(&env, &only_arch).unwrap_err().to_string();
+        assert!(
+            err.contains("SILEX_OVMF_CODE") && err.contains("/x/code.fd"),
+            "{err}"
+        );
+        assert!(!err.contains("SILEX_OVMF_VARS"), "{err}");
         let env = env_with("/x/code.fd", "/x/vars.fd");
-        let exists = |p: &Path| {
-            p == Path::new("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
-                || p == Path::new("/usr/share/edk2/x64/OVMF_VARS.4m.fd")
-        };
-        let ovmf = locate_ovmf(&env, &exists).unwrap();
-        assert_eq!(ovmf.code, Path::new("/usr/share/edk2/x64/OVMF_CODE.4m.fd"));
+        let err = locate_ovmf(&env, &only_arch).unwrap_err().to_string();
+        assert!(
+            err.contains("/x/code.fd") && err.contains("/x/vars.fd"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_single_ovmf_variable_is_an_error() {
+        for (set, unset) in [
+            ("SILEX_OVMF_CODE", "SILEX_OVMF_VARS"),
+            ("SILEX_OVMF_VARS", "SILEX_OVMF_CODE"),
+        ] {
+            let env = move |k: &str| {
+                (k == set).then(|| OsString::from("/usr/share/edk2/x64/OVMF_CODE.4m.fd"))
+            };
+            let err = locate_ovmf(&env, &only_arch).unwrap_err().to_string();
+            assert!(err.contains(set) && err.contains(unset), "{err}");
+        }
     }
 
     #[test]
