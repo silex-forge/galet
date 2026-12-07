@@ -16,6 +16,7 @@ mod load_option;
 mod menu;
 mod render;
 pub mod testos;
+mod wait;
 
 pub use boot_order::{
     BOOT_ORDER_MAX_BYTES, BootOrderIds, VARIABLE_READ_ATTEMPTS, VariableRead, boot_order_ids,
@@ -38,3 +39,4 @@ pub use menu::{
     Redraw, TICK_MS, key_from_uefi, redraw,
 };
 pub use render::{MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown, render_menu};
+pub use wait::{TickSource, Wake, wait_key_or_tick};

@@ -9,10 +9,10 @@ use core::time::Duration;
 
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, Event, FALLBACK_LOADER_PATH, Key, Launch, LoadOption, MAX_OTHER_ENTRIES,
-    MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, VariableRead, ascii_to_utf16le,
-    boot_order_ids, boot_variable_name, description_to_ascii, file_path_of, hard_drive_node,
-    is_bootable_entry, key_from_uefi, parse_load_option, read_growing, redraw, render_countdown,
-    render_menu, write_launch_outcome,
+    MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource, VariableRead, Wake,
+    ascii_to_utf16le, boot_order_ids, boot_variable_name, description_to_ascii, file_path_of,
+    hard_drive_node, is_bootable_entry, key_from_uefi, parse_load_option, read_growing, redraw,
+    render_countdown, render_menu, write_launch_outcome,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -284,39 +284,51 @@ fn next_event() -> Event {
     })
 }
 
-/// Attend une touche lisible ou l'échéance d'une minuterie de durée `tick`.
-/// Un événement clavier sans touche à lire (parasite) ne compte pas pour un
-/// tick : l'attente reprend, sur la même minuterie, jusqu'à son échéance.
+/// Attend une touche lisible ou l'échéance d'une minuterie de durée `tick`,
+/// selon la boucle de `silex_bootmenu::wait_key_or_tick` (un événement
+/// clavier parasite ne compte pas pour un tick).
 fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event> {
     let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event())?;
     // SAFETY: événement minuterie sans fonction de notification : aucun
     // rappel ne s'exécute, ni avant ni après la sortie des services.
     let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::CALLBACK, None, None) }?;
-    let events = [key_event, timer];
-    let [_, timer] = &events;
-    let waited = boot::set_timer(timer, TimerTrigger::Relative(tick)).and_then(|()| {
-        loop {
-            match boot::wait_for_event(&events) {
-                // Événement clavier (indice 0) : une touche, ou rien à lire.
-                Ok(0) => {
-                    if let Some(key) = read_key() {
-                        break Ok(Event::Key(key));
-                    }
-                    // Parasite : le tick n'est fini que si la minuterie a sonné
-                    // (sinon `WaitForEvent` reprendrait sans fin sur le clavier
-                    // s'il restait signalé).
-                    if boot::check_event(timer).unwrap_or(true) {
-                        break Ok(Event::Tick);
-                    }
-                }
-                Ok(_) => break Ok(read_key().map_or(Event::Tick, Event::Key)),
-                Err(err) => break Err(uefi::Error::from(err.status())),
-            }
-        }
-    });
-    let [_, timer] = events;
+    let mut source = UefiTick {
+        events: [key_event, timer],
+    };
+    let [_, timer] = &source.events;
+    let waited = boot::set_timer(timer, TimerTrigger::Relative(tick))
+        .and_then(|()| silex_bootmenu::wait_key_or_tick(&mut source));
+    let [_, timer] = source.events;
     let _ = boot::close_event(timer);
     waited
+}
+
+/// Événement clavier et minuterie d'un tick (dans cet ordre).
+struct UefiTick {
+    events: [uefi::Event; 2],
+}
+
+impl TickSource for UefiTick {
+    type Error = uefi::Error;
+
+    fn wait(&mut self) -> uefi::Result<Wake> {
+        match boot::wait_for_event(&self.events) {
+            Ok(0) => Ok(Wake::Keyboard),
+            Ok(_) => Ok(Wake::Timer),
+            Err(err) => Err(uefi::Error::from(err.status())),
+        }
+    }
+
+    fn read_key(&mut self) -> Option<Key> {
+        read_key()
+    }
+
+    fn timer_fired(&mut self) -> bool {
+        let [_, timer] = &self.events;
+        // Un échec de la vérification termine le tick : jamais d'attente
+        // sans fin.
+        boot::check_event(timer).unwrap_or(true)
+    }
 }
 
 /// Touche en attente, traduite pour le menu.
