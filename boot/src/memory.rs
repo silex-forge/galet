@@ -9,8 +9,8 @@ use silex_boot_info::{
     PHYS_OFFSET, normalize,
 };
 use silex_paging::{
-    FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess, VirtAddr,
-    uses_five_level_paging,
+    FrameAllocator, KernelRange, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess,
+    VirtAddr, physmap_page, uses_five_level_paging,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
@@ -88,37 +88,87 @@ pub fn new_root(
 }
 
 /// Pile du noyau : `KERNEL_STACK_PAGES` pages RW non exécutables finissant à
-/// `KERNEL_STACK_TOP` ; la page juste en dessous reste non projetée.
+/// `KERNEL_STACK_TOP` ; la page juste en dessous reste non projetée. Renvoie
+/// la plage physique de la pile.
 pub fn map_stack<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
-) -> Result<(), BootError> {
+) -> Result<KernelRange, BootError> {
     let len = KERNEL_STACK_PAGES * PAGE_SIZE;
-    let phys = allocate_pages(KERNEL_MEMORY, page_count(len))?;
+    let phys = PhysAddr::new(allocate_pages(KERNEL_MEMORY, page_count(len))?.as_ptr() as u64);
     let virt = VirtAddr::new(KERNEL_STACK_TOP - len).map_err(|_| BootError::CannotMap)?;
     mapper
-        .map_range(
-            virt,
-            PhysAddr::new(phys.as_ptr() as u64),
-            len,
-            PageSize::Size4K,
-            DATA,
-        )
-        .map_err(|_| BootError::CannotMap)
+        .map_range(virt, phys, len, PageSize::Size4K, DATA)
+        .map_err(|_| BootError::CannotMap)?;
+    Ok(KernelRange {
+        start: phys,
+        len,
+        writable: true,
+    })
+}
+
+/// Plus grand nombre de plages du noyau (segments non vides et pile).
+const MAX_KERNEL_RANGES: usize = 16;
+
+/// Plages physiques des segments et de la pile du noyau.
+pub struct KernelRanges {
+    ranges: [KernelRange; MAX_KERNEL_RANGES],
+    len: usize,
+}
+
+impl KernelRanges {
+    pub const fn new() -> Self {
+        Self {
+            ranges: [KernelRange {
+                start: PhysAddr::new(0),
+                len: 0,
+                writable: false,
+            }; MAX_KERNEL_RANGES],
+            len: 0,
+        }
+    }
+
+    /// Ajoute une plage ; refuse au-delà de `MAX_KERNEL_RANGES`.
+    pub fn push(&mut self, range: KernelRange) -> Result<(), BootError> {
+        let slot = self.ranges.get_mut(self.len).ok_or(BootError::CannotMap)?;
+        *slot = range;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn as_slice(&self) -> &[KernelRange] {
+        &self.ranges[..self.len]
+    }
 }
 
 /// Toute la mémoire physique de 0 à `highest` (arrondi à 2 Mio), à
-/// `PHYS_OFFSET`, en pages de 2 Mio RW non exécutables.
+/// `PHYS_OFFSET`, jamais exécutable. Les blocs de 2 Mio qui contiennent une
+/// trame du noyau sont découpés en pages de 4 Kio, pour que l'alias d'un
+/// segment en lecture seule le reste (voir `physmap_page`).
 pub fn map_physical_memory<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
     highest: u64,
+    kernel: &KernelRanges,
 ) -> Result<(), BootError> {
-    let len = highest
+    let end = highest
         .checked_next_multiple_of(SIZE_2M)
         .ok_or(BootError::CannotMap)?;
-    let virt = VirtAddr::new(PHYS_OFFSET).map_err(|_| BootError::CannotMap)?;
-    mapper
-        .map_range(virt, PhysAddr::new(0), len, PageSize::Size2M, DATA)
-        .map_err(|_| BootError::CannotMap)
+    let mut phys = 0;
+    while phys < end {
+        let page = physmap_page(kernel.as_slice(), PhysAddr::new(phys));
+        let virt = PHYS_OFFSET
+            .checked_add(phys)
+            .and_then(|v| VirtAddr::new(v).ok())
+            .ok_or(BootError::CannotMap)?;
+        let flags = PageFlags {
+            writable: page.writable,
+            ..DATA
+        };
+        mapper
+            .map(virt, PhysAddr::new(phys), page.size, flags)
+            .map_err(|_| BootError::CannotMap)?;
+        phys += page.size.bytes();
+    }
+    Ok(())
 }
 
 /// Données du noyau : lecture et écriture, jamais d'exécution.

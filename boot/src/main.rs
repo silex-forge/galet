@@ -26,7 +26,7 @@ use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{Status, entry, println};
 
-use memory::{IdentityTables, UefiFrames};
+use memory::{IdentityTables, KernelRanges, UefiFrames};
 
 /// Échec du chargement ; affiché `boot: error: <texte>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,13 +79,16 @@ fn boot() -> Result<Infallible, BootError> {
     let mut tables = IdentityTables;
     let root = memory::new_root(&mut frames, &mut tables)?;
     let mut mapper = Mapper::new(root, &mut frames, &mut tables);
+    let mut kernel = KernelRanges::new();
     for segment in elf.segments() {
-        load::load_and_map_segment(&mut mapper, &segment)?;
+        if let Some(range) = load::load_and_map_segment(&mut mapper, &segment)? {
+            kernel.push(range)?;
+        }
     }
     let entry = elf.entry();
     drop(file);
-    memory::map_stack(&mut mapper)?;
-    memory::map_physical_memory(&mut mapper, memory::highest_physical_address()?)?;
+    kernel.push(memory::map_stack(&mut mapper)?)?;
+    memory::map_physical_memory(&mut mapper, memory::highest_physical_address()?, &kernel)?;
 
     let framebuffer = framebuffer();
     let rsdp = rsdp();

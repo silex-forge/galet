@@ -4,7 +4,9 @@ use core::ptr::NonNull;
 
 use silex_boot_info::PAGE_SIZE;
 use silex_elf::Segment;
-use silex_paging::{FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, VirtAddr};
+use silex_paging::{
+    FrameAllocator, KernelRange, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, VirtAddr,
+};
 use uefi::boot::{self, MemoryType};
 use uefi::cstr16;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
@@ -91,13 +93,14 @@ fn file_len(file: &mut RegularFile) -> Result<usize, BootError> {
 }
 
 /// Copie un segment dans des pages du noyau (reste mis à zéro jusqu'à la fin
-/// de la dernière page) et le projette avec ses permissions.
+/// de la dernière page) et le projette avec ses permissions. Renvoie la
+/// plage physique occupée (`None` pour un segment vide).
 pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
     segment: &Segment<'_>,
-) -> Result<(), BootError> {
+) -> Result<Option<KernelRange>, BootError> {
     if segment.mem_size == 0 {
-        return Ok(());
+        return Ok(None);
     }
     // `silex-elf` ne vérifie pas la fin du segment : arithmétique contrôlée.
     let len = segment
@@ -125,5 +128,10 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     let phys = PhysAddr::new(start.as_ptr() as u64);
     mapper
         .map_range(virt, phys, len, PageSize::Size4K, flags)
-        .map_err(|_| BootError::CannotMap)
+        .map_err(|_| BootError::CannotMap)?;
+    Ok(Some(KernelRange {
+        start: phys,
+        len,
+        writable: flags.writable,
+    }))
 }
