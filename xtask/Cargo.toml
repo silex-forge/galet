@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 # Bibliothèques de l'espace de travail (pas des dépendances tierces) :
 # constantes partagées avec le chargeur, le noyau et silex-testos.
+silex-arch = { path = "../lib/arch" }
 silex-boot-info = { path = "../lib/boot-info" }
 silex-bootmenu = { path = "../lib/bootmenu" }
 

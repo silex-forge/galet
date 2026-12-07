@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use silex_boot_info::{QEMU_EXIT_FAILURE, QEMU_EXIT_SUCCESS, qemu_exit_status};
+use silex_arch::qemu;
 use silex_bootmenu::{
     COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MENU_TIMEOUT_TICKS,
     MENU_TITLE, Menu, TICK_MS, render_countdown, testos,
@@ -13,12 +13,12 @@ use crate::build::KernelImage;
 use crate::qemu::MEMORY_MIB;
 use crate::runner::{Input, RunEnd, Watch};
 
-/// Code de sortie QEMU après l'écriture de `QEMU_EXIT_SUCCESS` sur
+/// Code de sortie QEMU après l'écriture de `qemu::EXIT_SUCCESS` sur
 /// `isa-debug-exit` (33).
-pub const EXIT_SUCCESS: i32 = qemu_exit_status(QEMU_EXIT_SUCCESS);
-/// Code de sortie QEMU après l'écriture de `QEMU_EXIT_FAILURE` sur
+pub const EXIT_SUCCESS: i32 = qemu::exit_status(qemu::EXIT_SUCCESS);
+/// Code de sortie QEMU après l'écriture de `qemu::EXIT_FAILURE` sur
 /// `isa-debug-exit` (35).
-pub const EXIT_FAILURE: i32 = qemu_exit_status(QEMU_EXIT_FAILURE);
+pub const EXIT_FAILURE: i32 = qemu::exit_status(qemu::EXIT_FAILURE);
 /// Code de sortie QEMU après une triple faute, avec `-no-reboot` : la
 /// demande de redémarrage devient un arrêt ordinaire.
 pub const EXIT_TRIPLE_FAULT: i32 = 0;

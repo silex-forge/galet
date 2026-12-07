@@ -27,6 +27,7 @@ selftest-la57 = []
 selftest-truncate = []
 
 [dependencies]
+silex-arch = { path = "../lib/arch" }
 silex-boot-info = { path = "../lib/boot-info" }
 silex-bootmenu = { path = "../lib/bootmenu" }
 silex-elf = { path = "../lib/elf" }

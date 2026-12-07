@@ -4,15 +4,16 @@
 use core::mem::size_of;
 use core::ptr::NonNull;
 
+use silex_arch::{LARGE_PAGE_SIZE, PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
     BootInfo, FilledRegions, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion,
-    PAGE_SIZE, PHYS_OFFSET, PhysmapEndError, fill_regions, memory_kind_from_uefi, physmap_end,
+    PHYS_OFFSET, PhysmapEndError, fill_regions, memory_kind_from_uefi, physmap_end,
     region_capacity,
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, PhysmapPage, RamRange, RamRanges, TABLE_ENTRIES, Table,
-    TableAccess, VirtAddr, physmap_page, uses_five_level_paging, visit_tables,
+    PageFlags, PageSize, PhysAddr, PhysmapPage, RamRange, RamRanges, Table, TableAccess, VirtAddr,
+    physmap_page, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
@@ -22,8 +23,6 @@ use crate::handoff;
 
 /// Type de mémoire UEFI propre au noyau (segments et pile), signalé `Kernel`.
 pub const KERNEL_MEMORY: MemoryType = MemoryType::custom(0x8000_0000);
-
-const SIZE_2M: u64 = PageSize::Size2M.bytes();
 
 /// Nombre de pages pour `bytes` octets.
 pub fn page_count(bytes: u64) -> usize {
@@ -284,7 +283,7 @@ pub struct PhysicalMemory {
 /// (`no usable memory`) : le noyau n'aurait aucune projection.
 pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
     let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
-    let end = physmap_end(map.entries().map(region_of), SIZE_2M).map_err(|err| {
+    let end = physmap_end(map.entries().map(region_of), LARGE_PAGE_SIZE).map_err(|err| {
         BootError::CannotMap(match err {
             PhysmapEndError::NoRam => MapFailure::NoUsableMemory,
             PhysmapEndError::Overflow => MapFailure::BadAddress,

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use silex_boot_info::QEMU_EXIT_PORT;
+use silex_arch::qemu;
 
 /// Variable d'environnement qui, à `1`, impose TCG même si KVM est utilisable.
 pub const ENV_NO_KVM: &str = "SILEX_NO_KVM";
@@ -81,7 +81,7 @@ impl QemuCommand {
             "-serial".to_string(),
             "stdio".to_string(),
             "-device".to_string(),
-            format!("isa-debug-exit,iobase={QEMU_EXIT_PORT:#x},iosize=0x04"),
+            format!("isa-debug-exit,iobase={:#x},iosize=0x04", qemu::EXIT_PORT),
             "-no-reboot".to_string(),
         ]);
         if self.headless {

@@ -32,7 +32,7 @@ use core::arch::asm;
 use core::ops::Range;
 use core::panic::PanicInfo;
 
-use silex_boot_info::{QEMU_EXIT_FAILURE, QEMU_EXIT_PORT, QEMU_EXIT_SUCCESS};
+use silex_arch::qemu;
 use silex_bootmenu::testos::{
     BOOT_ORDER_HOLDS, DESCRIPTION, FILE_PATH, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
     STARTED_MISSING, STARTED_OK, STARTED_RETURNING, other_partition,
@@ -92,17 +92,17 @@ fn main() -> Status {
             println!("{STARTED_MISSING}");
         }
         report_boot_order_size();
-        QEMU_EXIT_SUCCESS
+        qemu::EXIT_SUCCESS
     } else {
         match register() {
             Ok(()) => {
                 println!("{REGISTERED}");
                 report_boot_order_size();
-                QEMU_EXIT_SUCCESS
+                qemu::EXIT_SUCCESS
             }
             Err(err) => {
                 println!("testos: error: cannot register ({:?})", err.status());
-                QEMU_EXIT_FAILURE
+                qemu::EXIT_FAILURE
             }
         }
     };
@@ -444,7 +444,7 @@ fn exit_qemu(code: u32) -> ! {
     // SAFETY: écriture 32 bits sur un port d'E/S, sans accès mémoire ni pile ;
     // une application UEFI s'exécute en anneau 0.
     unsafe {
-        asm!("out dx, eax", in("dx") QEMU_EXIT_PORT, in("eax") code, options(nomem, nostack, preserves_flags));
+        asm!("out dx, eax", in("dx") qemu::EXIT_PORT, in("eax") code, options(nomem, nostack, preserves_flags));
     }
     halt()
 }
