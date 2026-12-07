@@ -345,7 +345,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok", "boot: LEAKED"],
+            forbids: vec!["boot: ok", "boot: LEAKED", "boot: OVERFREED"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -929,6 +929,9 @@ mod tests {
         let leaked = format!("{refused}boot: LEAKED 3 pages\nboot: freed\n");
         let err = verdict(&s, &leaked, &RunEnd::Matched, &[]).unwrap_err();
         assert!(err.contains("boot: LEAKED"), "{err}");
+        let overfreed = format!("{refused}boot: OVERFREED 2 pages\nboot: freed\n");
+        let err = verdict(&s, &overfreed, &RunEnd::Matched, &[]).unwrap_err();
+        assert!(err.contains("boot: OVERFREED"), "{err}");
     }
 
     #[test]

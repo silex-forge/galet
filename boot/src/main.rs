@@ -17,7 +17,7 @@ use core::panic::PanicInfo;
 
 use silex_boot_info::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, FramebufferInfo, PHYS_OFFSET, PixelFormat,
-    boot_flags,
+    boot_flags, freed_verdict,
 };
 use silex_elf::{ElfError, ElfFile};
 use silex_paging::{MapError, MapFailure, Mapper};
@@ -89,16 +89,11 @@ fn main() -> Status {
 
 /// Fonctionnalité `selftest` : compare les pages tenues avant `boot()` et
 /// après son échec (voir `silex_boot_info::held_pages`) ; égalité : tout ce
-/// que le chargement avait alloué a été rendu.
+/// que le chargement avait alloué a été rendu (`boot: freed`), sinon
+/// `boot: LEAKED <n> pages` ou `boot: OVERFREED <n> pages` (voir
+/// `silex_boot_info::freed_verdict`).
 fn report_freed(before: Option<u64>, after: Option<u64>) {
-    match (before, after) {
-        (Some(before), Some(after)) if before == after => println!("boot: freed"),
-        (Some(before), Some(after)) => println!(
-            "boot: LEAKED {} pages",
-            i128::from(after) - i128::from(before)
-        ),
-        _ => println!("boot: LEAKED ? pages (memory map unavailable)"),
-    }
+    println!("{}", freed_verdict(before, after));
 }
 
 /// Séquence complète ; ne revient qu'en cas d'échec.
