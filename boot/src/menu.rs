@@ -19,7 +19,7 @@ use silex_bootmenu::{
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
 };
-use uefi::proto::console::text::Key as UefiKey;
+use uefi::proto::console::text::{Color, Key as UefiKey};
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, VariableVendor};
@@ -151,9 +151,14 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
         let launch = chainload::start(&option, expanded);
         system::with_stdout(|out| {
             if launch.resets_console() {
-                // Couleurs, mode, curseur laissés par l'image : état par
-                // défaut, écran effacé. Un échec est sans conséquence.
+                // Mode, curseur laissés par l'image : état par défaut,
+                // écran effacé. La réinitialisation d'EDK2 ne remet que le
+                // fond à noir et garde la couleur du texte choisie par
+                // l'image (noir sur noir : menu invisible) : gris clair sur
+                // noir, les couleurs du micrologiciel, explicitement. Un
+                // échec est sans conséquence.
                 let _ = out.reset(false);
+                let _ = out.set_color(Color::LightGray, Color::Black);
             }
             let _ = writeln!(out, "{}", LaunchOutcome { launch, label });
         });

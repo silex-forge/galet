@@ -28,7 +28,8 @@
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
 //! `silex-testos-return` → écrit `testos: started (options ok), returning`
-//! et rend la main à l'image qui l'a lancé ; `silex-testos-disconnect`
+//! et rend la main à l'image qui l'a lancé, console laissée en jaune sur
+//! bleu ; `silex-testos-disconnect`
 //! (inscrit avec `register-disconnect`) → déconnecte les pilotes de son
 //! volume (sa partition, qui est aussi celle de Silex), vérifie qu'il
 //! n'offre plus de système de fichiers, écrit `testos: started (options
@@ -60,11 +61,12 @@ use silex_bootmenu::{
     read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::proto::console::text::Color;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
-use uefi::{CStr16, Status, cstr16, entry, println};
+use uefi::{CStr16, Status, cstr16, entry, println, system};
 
 /// Identifiant de l'entrée inscrite (variable `Boot0100`).
 const BOOT_ID: u16 = 0x0100;
@@ -82,6 +84,10 @@ const OPTIONS_EXIT: &str = "silex-testos";
 /// Options de chargement qui font rendre la main au lanceur.
 const OPTIONS_RETURN: &str = "silex-testos-return";
 /// Options de chargement qui font déconnecter son volume puis rendre la main.
+/// Couleurs (texte, fond) dans lesquelles testos laisse la console quand
+/// il rend la main : ni le texte ni le fond par défaut (gris clair sur noir).
+const RETURN_FOREGROUND: Color = Color::Yellow;
+const RETURN_BACKGROUND: Color = Color::Blue;
 const OPTIONS_DISCONNECT: &str = "silex-testos-disconnect";
 /// Données optionnelles inscrites dans `Boot0100` : le chargeur doit les
 /// transmettre comme options de chargement.
@@ -108,6 +114,12 @@ fn main() -> Status {
     let code = if variable_exists(BOOT_ID) {
         if received_options(OPTIONS_RETURN) {
             println!("{STARTED_RETURNING}");
+            // Console laissée dans d'autres couleurs, comme le ferait un
+            // vrai système : le chargeur doit les rétablir (scénario
+            // `returns`).
+            system::with_stdout(|out| {
+                let _ = out.set_color(RETURN_FOREGROUND, RETURN_BACKGROUND);
+            });
             return Status::SUCCESS;
         }
         if received_options(OPTIONS_DISCONNECT) {

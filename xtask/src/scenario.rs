@@ -572,10 +572,15 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
                 contains(testos::STARTED_RETURNING),
-                // Console réinitialisée (écran effacé) avant la ligne qui
-                // suit le retour : testos a pu la laisser dans un autre
-                // état.
-                Expect::AllOf(vec![CLEAR_SCREEN.to_string(), TESTOS_RETURNED.clone()]),
+                // Console réinitialisée (écran effacé) et rendue au gris
+                // clair sur noir avant la ligne qui suit le retour : testos
+                // l'a laissée en jaune sur bleu, et la réinitialisation
+                // d'OVMF garde la couleur du texte.
+                Expect::AllOf(vec![
+                    CLEAR_SCREEN.to_string(),
+                    LIGHT_GRAY_ON_BLACK.to_string(),
+                    TESTOS_RETURNED.clone(),
+                ]),
                 // Menu réaffiché, sélection sur l'entrée essayée.
                 contains(&format!("> {}", *TESTOS_ENTRY)),
                 contains("boot: ok"),
@@ -880,6 +885,11 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
 /// Effacement de l'écran (séquence ANSI) que le terminal série d'OVMF
 /// écrit quand la console est réinitialisée (`Reset` de la sortie texte).
 const CLEAR_SCREEN: &str = "\x1b[2J";
+/// Séquence ANSI que le terminal série d'OVMF écrit quand la console passe
+/// au gris clair sur noir (attribut par défaut, `SetAttribute(0x07)`) :
+/// attributs remis à zéro, texte gris clair, fond noir. OVMF ne l'écrit
+/// que si l'attribut change.
+const LIGHT_GRAY_ON_BLACK: &str = "\x1b[0m\x1b[37m\x1b[40m";
 
 /// Bannière écrite par le firmware à chaque démarrage d'une entrée.
 const FIRMWARE_BANNER: &str = "BdsDxe: starting";
@@ -1490,7 +1500,18 @@ mod tests {
         );
         let returned = "boot: Silex test OS returned";
         let ran = "testos: started (options ok), returning\n";
-        check_back_to_the_menu_then_silex(&s, ran, CLEAR_SCREEN, returned);
+        // Sortie réelle d'OVMF : la réinitialisation garde le jaune de
+        // testos, puis le chargeur rétablit le gris clair sur noir.
+        let repaired = "\x1b[1m\x1b[33m\x1b[40m\x1b[2J\x1b[001;001H\x1b[0m\x1b[37m\x1b[40m";
+        check_back_to_the_menu_then_silex(&s, ran, repaired, returned);
+        // Écran effacé, mais couleur de testos gardée : échec.
+        let first = "Silex boot menu\n  2. Silex test OS\n";
+        let yellow = format!(
+            "{first}{ran}\x1b[1m\x1b[33m\x1b[40m\x1b[2J{returned}\n> 2. Silex test OS\nboot: ok\n"
+        );
+        let sent = [first.len(), yellow.len() - 9];
+        let err = verdict(&s, &yellow, &RunEnd::Exited(EXIT_SUCCESS), &sent).unwrap_err();
+        assert!(err.contains("returned"), "{err}");
         // Sans console réinitialisée avant la ligne du retour : échec.
         let first = "Silex boot menu\n  2. Silex test OS\n";
         let uncleared = format!("{first}{ran}{returned}\n> 2. Silex test OS\nboot: ok\n");

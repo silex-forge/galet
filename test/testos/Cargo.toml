@@ -17,8 +17,8 @@ bench = false
 
 [features]
 # Inscription avec les données optionnelles `silex-testos-return` : lancé
-# par le menu, testos rend alors la main au lieu d'arrêter QEMU (scénario
-# `returns`).
+# par le menu, testos rend alors la main au lieu d'arrêter QEMU, en
+# laissant la console en jaune sur bleu (scénario `returns`).
 register-return = []
 # Inscription précédée de 300 entrées `Boot####` inactives ajoutées à
 # `BootOrder` ; testos écrit ensuite le nombre d'identifiants de `BootOrder`
