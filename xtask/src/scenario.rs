@@ -35,6 +35,8 @@ pub enum Expect {
     AtLeast { text: &'static str, min: u64 },
     /// Une ligne contenant chacun de ces textes.
     AllOf(Vec<String>),
+    /// Une ligne `frames: <n> free of <m>` avec `min <= n <= m`.
+    Frames { min: u64 },
 }
 
 impl Expect {
@@ -46,6 +48,9 @@ impl Expect {
             }
             Self::AtLeast { text, min } => number_after(line, text).is_some_and(|n| n >= *min),
             Self::AllOf(texts) => texts.iter().all(|text| line.contains(text)),
+            Self::Frames { min } => {
+                frame_counts(line).is_some_and(|(free, total)| *min <= free && free <= total)
+            }
         }
     }
 
@@ -59,6 +64,9 @@ impl Expect {
             Self::AllOf(texts) => {
                 let texts: Vec<String> = texts.iter().map(|t| format!("« {t} »")).collect();
                 format!("une ligne avec {}", texts.join(" et "))
+            }
+            Self::Frames { min } => {
+                format!("« {FRAMES}<n> free of <m> » avec {min} <= n <= m")
             }
         }
     }
@@ -74,6 +82,17 @@ fn usable_mib(line: &str) -> Option<u64> {
         .starts_with(" MiB usable")
         .then(|| rest[..digits].parse().ok())
         .flatten()
+}
+
+/// Début de la ligne du noyau qui compte les trames de l'allocateur :
+/// `frames: <n> free of <m>`.
+pub const FRAMES: &str = "frames: ";
+
+/// `(n, m)` d'une ligne contenant `frames: <n> free of <m>`.
+fn frame_counts(line: &str) -> Option<(u64, u64)> {
+    let free = number_after(line, FRAMES)?;
+    let marker = format!("{FRAMES}{free} free of ");
+    Some((free, number_after(line, &marker)?))
 }
 
 /// Nombre écrit juste après la première occurrence de `text` dans `line`.
@@ -309,6 +328,15 @@ pub const ALIASES_CHECKED: &str = "paging: physmap aliases checked (";
 /// constantes, données) et chacune de la pile.
 pub const MIN_ALIAS_PAGES: u64 = 3 + silex_boot_info::KERNEL_STACK_PAGES;
 
+/// Trames libres au moins dans le scénario `boot` : les 128 Mio de son
+/// minimum de mémoire utilisable, moins 1 % pour les métadonnées de
+/// l'allocateur (12 octets par trame de 4 Kio, 0,3 %).
+pub const MIN_BOOT_FRAMES: u64 = 128 * 1024 * 1024 / silex_arch::PAGE_SIZE * 99 / 100;
+
+/// Trames libres au moins dans un scénario à mémoire réduite (`truncate`,
+/// `unmapped`, au moins 1 Mio utilisable) : de quoi amorcer le tas.
+pub const MIN_FRAMES: u64 = 64;
+
 fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
 }
@@ -336,6 +364,11 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
+                // Au moins le minimum de mémoire utilisable, moins les
+                // métadonnées de l'allocateur (12 octets par trame).
+                Expect::Frames {
+                    min: MIN_BOOT_FRAMES,
+                },
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -768,6 +801,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_SKIPPED_TRUNCATED),
                 contains(USABLE_MAPPED),
+                Expect::Frames { min: MIN_FRAMES },
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -804,6 +838,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
+                Expect::Frames { min: MIN_FRAMES },
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1094,6 +1129,31 @@ mod tests {
                           from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Load Error\n";
 
     #[test]
+    fn frames_expectation_reads_the_free_and_total_counts() {
+        let e = [Expect::Frames { min: 100 }];
+        assert!(check_output("frames: 150 free of 200\n", &e).is_ok());
+        assert!(check_output("frames: 200 free of 200\n", &e).is_ok());
+        assert!(check_output("frames: 99 free of 200\n", &e).is_err());
+        // Plus de trames libres que de trames : incohérent.
+        assert!(check_output("frames: 201 free of 200\n", &e).is_err());
+        assert!(check_output("frames: 150 free\n", &e).is_err());
+        assert!(check_output("frames: 150 free of x\n", &e).is_err());
+        let err = check_output("rien\n", &e).unwrap_err();
+        assert!(err.contains("frames: <n> free of <m>"), "{err}");
+    }
+
+    #[test]
+    fn boot_scenario_requires_the_frame_count() {
+        let boot = named("boot");
+        let missing = BOOT_OUT.replace("frames: 61000 free of 61000\n", "");
+        let err = verdict(&boot, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains("frames:"), "{err}");
+        // Moins de trames que la moitié de la machine : refusé.
+        let few = BOOT_OUT.replace("61000 free of 61000", "100 free of 100");
+        assert!(verdict(&boot, &few, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
     fn check_output_requires_order() {
         let e = [contains("a"), contains("b")];
         assert!(check_output("a\nb\n", &e).is_ok());
@@ -1141,7 +1201,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -1285,7 +1345,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -1591,7 +1651,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -1720,7 +1780,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -2063,13 +2123,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -2087,7 +2147,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
