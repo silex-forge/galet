@@ -11,10 +11,10 @@ use core::time::Duration;
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries, Key,
     LaunchOutcome, LoadOption, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
-    Outcome, OwnImage, Redraw, SkippedEntry, TICK_MS, TickSource, VariableRead, Wake,
-    boot_order_ids, boot_variable_name, discards_pending_keys, entry_label, hard_drive_node,
-    is_bootable_entry, keep_entries, key_from_uefi, own_file_path, parse_load_option, read_growing,
-    redraw, render_countdown, render_menu,
+    Outcome, OwnImage, Redraw, TICK_MS, TickSource, VariableRead, Wake, boot_order_ids,
+    boot_variable_name, discards_pending_keys, entry_label, hard_drive_node, is_bootable_entry,
+    keep_entries, key_from_uefi, own_file_path, parse_load_option, read_growing, redraw,
+    render_countdown, render_menu,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -132,6 +132,16 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
     if entries.kept.shown == 0 {
         return;
     }
+    // Entrées trop grandes : signalées avec le menu seulement, juste avant
+    // lui (`KeptEntries::skipped_reports`).
+    system::with_stdout(|out| {
+        for entry in entries.kept.skipped_reports() {
+            let _ = writeln!(out, "{entry}");
+        }
+        if let Some(more) = entries.kept.more_skipped() {
+            let _ = writeln!(out, "{more}");
+        }
+    });
     // Le menu peut attendre indéfiniment une touche : pas de réinitialisation
     // de la machine par le chien de garde armé par le micrologiciel.
     chainload::disable_watchdog();
@@ -307,12 +317,6 @@ impl EntryStore for Reader<'_, '_> {
             *item = entry;
         }
         EntryCheck::Bootable
-    }
-
-    fn skipped(&mut self, entry: SkippedEntry) {
-        system::with_stdout(|out| {
-            let _ = writeln!(out, "{entry}");
-        });
     }
 }
 

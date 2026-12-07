@@ -33,7 +33,8 @@ pub use device_path::{
     matches_partition, same_partition,
 };
 pub use entries::{
-    EntryCheck, EntryStore, KeptEntries, MAX_ENTRY_BYTES, MoreEntries, SkippedEntry, keep_entries,
+    EntryCheck, EntryStore, KeptEntries, MAX_ENTRY_BYTES, MAX_SKIPPED_NAMED, MoreEntries,
+    MoreSkipped, SkippedEntry, keep_entries,
 };
 pub use launch::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, NOT_FOUND,
