@@ -7,8 +7,8 @@ use core::ptr::NonNull;
 use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
     BootInfo, FilledRegions, KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind,
-    MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, fill_regions, memory_kind_from_uefi, normalize,
-    region_capacity, reserve_unmapped,
+    MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, clip_usable, fill_regions, memory_kind_from_uefi,
+    normalize, region_capacity, reserve_unmapped,
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
@@ -414,6 +414,24 @@ impl HandoffArea {
         // ils ne sont empruntés que par cette tranche, le temps de l'appel.
         let regions = unsafe { core::slice::from_raw_parts_mut(self.regions_ptr(), self.capacity) };
         fill_regions(regions, map.entries().map(region_of))
+    }
+
+    /// Rogne les régions `Usable` des `filled.len` premières (carte finale,
+    /// normalisée par `fill_regions`) contre toute région qu'elles
+    /// chevauchent, en place dans les `capacity` emplacements (voir
+    /// `silex_boot_info::clip_usable`) ; la carte est dite tronquée si elle
+    /// l'était déjà ou si une coupe n'a pas trouvé de place. Aucun service
+    /// de démarrage, aucune allocation : appelé après leur sortie.
+    pub fn clip_usable(&self, filled: FilledRegions) -> FilledRegions {
+        // SAFETY: les `capacity` emplacements ont été initialisés par
+        // `fill_regions` (`filled.len <= capacity`) ; ils ne sont empruntés
+        // que par cette tranche, le temps de l'appel.
+        let regions = unsafe { core::slice::from_raw_parts_mut(self.regions_ptr(), self.capacity) };
+        let clipped = clip_usable(regions, filled.len);
+        FilledRegions {
+            len: clipped.len,
+            truncated: filled.truncated || clipped.truncated,
+        }
     }
 
     /// Rend `Reserved` les régions de mémoire vive des `len` premières

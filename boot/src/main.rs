@@ -141,7 +141,10 @@ fn boot() -> Result<Infallible, BootError> {
     // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
     // (ni affichage, ni allocation) ; la carte rendue est lue tout de suite.
     let map = unsafe { boot::exit_boot_services(None) };
-    let regions = handoff.fill_regions(&map);
+    // Une région `Usable` qui en chevauche une autre est rognée : la
+    // région non utilisable gagne (le noyau vérifie l'absence de
+    // chevauchement à son entrée).
+    let regions = handoff.clip_usable(handoff.fill_regions(&map));
     // La projection a été décidée sur une carte antérieure : une région
     // devenue mémoire vive depuis (mémoire « non acceptée » acceptée à la
     // sortie, par exemple) n'y est pas ; le noyau la reçoit `Reserved`.
