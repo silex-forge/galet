@@ -18,6 +18,8 @@ pub enum Expect {
     Contains(String),
     /// Une ligne `memory: <n> MiB usable` avec `min <= n <= max`.
     UsableMib { min: u64, max: u64 },
+    /// Une ligne où `text` est suivi immédiatement d'un nombre `>= min`.
+    AtLeast { text: &'static str, min: u64 },
 }
 
 impl Expect {
@@ -27,6 +29,7 @@ impl Expect {
             Self::UsableMib { min, max } => {
                 usable_mib(line).is_some_and(|n| (*min..=*max).contains(&n))
             }
+            Self::AtLeast { text, min } => number_after(line, text).is_some_and(|n| n >= *min),
         }
     }
 
@@ -36,6 +39,7 @@ impl Expect {
             Self::UsableMib { min, max } => {
                 format!("« memory: <n> MiB usable » avec {min} <= n <= {max}")
             }
+            Self::AtLeast { text, min } => format!("« {text}<n> » avec n >= {min}"),
         }
     }
 }
@@ -50,6 +54,15 @@ fn usable_mib(line: &str) -> Option<u64> {
         .starts_with(" MiB usable")
         .then(|| rest[..digits].parse().ok())
         .flatten()
+}
+
+/// Nombre écrit juste après la première occurrence de `text` dans `line`.
+fn number_after(line: &str, text: &str) -> Option<u64> {
+    let rest = &line[line.find(text)? + text.len()..];
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..digits].parse().ok()
 }
 
 /// Un scénario : comment construire l'ESP et ce qu'on attend de la sortie.
@@ -286,8 +299,37 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }),
             input: &[(MENU_TITLE, "2"), (TESTOS_RETURNED, "1")],
         },
+        Scenario {
+            name: "large-bootorder",
+            kernel_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains("2. Silex test OS"),
+                contains("testos: started (options ok)"),
+                // `BootOrder` dépassait bien le tampon de 128 identifiants
+                // du chargeur (et les 512 octets de l'ancienne lecture de
+                // testos) quand le menu l'a lu.
+                Expect::AtLeast {
+                    text: "testos: boot order holds ",
+                    min: BOOT_ORDER_PADDING + 1,
+                },
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids: &["boot: ok"],
+            testos: Some(Testos {
+                features: &["register-large-bootorder"],
+                on_esp: true,
+            }),
+            input: &[(MENU_TITLE, "2")],
+        },
     ]
 }
+
+/// Identifiants d'entrées inactives que `silex-testos` ajoute à `BootOrder`
+/// avec `register-large-bootorder`, avant le sien (OVMF retire au démarrage
+/// suivant tout identifiant sans variable `Boot####`).
+const BOOT_ORDER_PADDING: u64 = 300;
 
 /// Message du chargeur quand `silex-testos` n'a pas pu être lancé.
 const CANNOT_START_TESTOS: &str = "boot: error: cannot start Silex test OS";
@@ -377,9 +419,45 @@ mod tests {
                 "lowhalf",
                 "lowhalf-segment",
                 "chainload-fail",
-                "returns"
+                "returns",
+                "large-bootorder"
             ]
         );
+    }
+
+    #[test]
+    fn at_least_reads_the_number_right_after_the_text() {
+        let e = [Expect::AtLeast {
+            text: "holds ",
+            min: 301,
+        }];
+        assert!(check_output("x holds 301 ids\n", &e).is_ok());
+        assert!(check_output("x holds 4000 ids\n", &e).is_ok());
+        assert!(check_output("x holds 300 ids\n", &e).is_err());
+        assert!(check_output("x holds  301 ids\n", &e).is_err());
+        assert!(check_output("x holds many\n", &e).is_err());
+        assert!(check_output("301 ids\n", &e).is_err());
+    }
+
+    #[test]
+    fn large_bootorder_scenario_needs_the_padding_and_a_started_testos() {
+        let s = named("large-bootorder");
+        assert_eq!(
+            s.testos,
+            Some(Testos {
+                features: &["register-large-bootorder"],
+                on_esp: true
+            })
+        );
+        assert_eq!(s.input, [(MENU_TITLE, "2")]);
+        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
+                   testos: boot order holds 306 ids\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        // Rembourrage disparu : la lecture par tampon alloué n'est pas prouvée.
+        let small = out.replace("306", "6");
+        assert!(verdict(&s, &small, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        let no_entry = "Silex boot menu\nboot: ok\n";
+        assert!(verdict(&s, no_entry, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
     }
 
     #[test]

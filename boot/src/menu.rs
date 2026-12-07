@@ -8,9 +8,10 @@
 use core::time::Duration;
 
 use silex_bootmenu::{
-    Event, Key, Launch, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, TICK_MS,
-    boot_order_ids, boot_variable_name, description_to_ascii, file_path_of, is_bootable_entry,
-    key_from_uefi, parse_load_option, render_menu, write_launch_outcome,
+    BOOT_ORDER_MAX_BYTES, Event, Key, Launch, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
+    Outcome, TICK_MS, VariableRead, boot_order_ids, boot_variable_name, description_to_ascii,
+    file_path_of, is_bootable_entry, key_from_uefi, parse_load_option, read_growing, render_menu,
+    write_launch_outcome,
 };
 use uefi::boot::{self, EventType, MemoryType, TimerTrigger, Tpl};
 use uefi::proto::console::text::Key as UefiKey;
@@ -27,9 +28,6 @@ const LABEL_MAX: usize = 64;
 /// Tampon de `BootOrder` sur la pile (128 identifiants) ; au-delà, un tampon
 /// de la taille annoncée par le micrologiciel est alloué.
 const BOOT_ORDER_INLINE: usize = 256;
-/// Taille maximale de `BootOrder` acceptée : un exemplaire de chacun des
-/// 65 536 identifiants possibles. Au-delà, la variable est incohérente.
-const BOOT_ORDER_CAP: usize = 2 * 65_536;
 /// Taille maximale du chemin du chargeur (UTF-16LE).
 const OWN_PATH_MAX: usize = 512;
 /// Chemin supposé du chargeur si le micrologiciel ne le donne pas.
@@ -132,14 +130,21 @@ fn read_entries(own_path: &[u8]) -> Entries {
     let mut inline = [0; BOOT_ORDER_INLINE];
     match read_boot_order(&mut inline) {
         Ok(order) => keep_entries(order, own_path, &mut entries),
-        Err(Some(size)) if size <= BOOT_ORDER_CAP => {
-            with_pool_buffer(size, |buf| {
-                if let Ok(order) = read_boot_order(buf) {
-                    keep_entries(order, own_path, &mut entries);
-                }
+        Err(Some(size)) => {
+            // Relue à sa nouvelle taille si elle a grandi entre-temps.
+            read_growing(size, BOOT_ORDER_MAX_BYTES, |size| {
+                with_pool_buffer(size, |buf| match read_boot_order(buf) {
+                    Ok(order) => {
+                        keep_entries(order, own_path, &mut entries);
+                        VariableRead::Done
+                    }
+                    Err(Some(needed)) => VariableRead::TooSmall(needed),
+                    Err(None) => VariableRead::Failed,
+                })
+                .unwrap_or(VariableRead::Failed)
             });
         }
-        Err(_) => {}
+        Err(None) => {}
     }
     entries
 }
@@ -155,21 +160,20 @@ fn read_boot_order(buf: &mut [u8]) -> Result<&[u8], Option<usize>> {
 }
 
 /// Appelle `f` avec un tampon de `size` octets alloué au micrologiciel,
-/// libéré ensuite ; ne fait rien si l'allocation échoue.
-fn with_pool_buffer(size: usize, f: impl FnOnce(&mut [u8])) {
-    let Ok(start) = boot::allocate_pool(MemoryType::LOADER_DATA, size) else {
-        return;
-    };
+/// libéré ensuite ; `None` si l'allocation échoue.
+fn with_pool_buffer<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+    let start = boot::allocate_pool(MemoryType::LOADER_DATA, size).ok()?;
     // SAFETY: `size` octets fraîchement alloués, à nous seuls jusqu'à
     // `free_pool` ; mis à zéro avant d'être vus comme une tranche.
     let buf = unsafe {
         start.as_ptr().write_bytes(0, size);
         core::slice::from_raw_parts_mut(start.as_ptr(), size)
     };
-    f(buf);
+    let result = f(buf);
     // SAFETY: zone allouée ci-dessus par `allocate_pool` ; la tranche `buf`
     // n'est plus utilisée.
     let _ = unsafe { boot::free_pool(start) };
+    Some(result)
 }
 
 /// Garde, dans l'ordre et sans doublon, les identifiants de `order` qui

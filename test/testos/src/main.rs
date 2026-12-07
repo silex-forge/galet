@@ -5,8 +5,11 @@
 //! `efibootmgr` (description `Silex test OS`, chemin = nœud « Hard Drive » de
 //! son volume + `\EFI\testos\testos.efi`, données optionnelles = la chaîne
 //! UTF-16LE `silex-testos`, ou `silex-testos-return` avec la fonctionnalité
-//! `register-return`), l'ajoute à la fin de `BootOrder`, écrit
-//! `testos: registered` et arrête QEMU par `isa-debug-exit` (code 33).
+//! `register-return`), l'ajoute à la fin de `BootOrder` (lu quelle que soit
+//! sa taille), écrit `testos: registered` et arrête QEMU par
+//! `isa-debug-exit` (code 33). Avec `register-large-bootorder`, 300 entrées
+//! inactives `Boot2000`… sont d'abord ajoutées à `BootOrder`, et testos
+//! écrit ensuite (inscrit comme lancé) `testos: boot order holds <n> ids`.
 //!
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
@@ -17,10 +20,14 @@
 #![no_main]
 
 use core::arch::asm;
+use core::ops::Range;
 use core::panic::PanicInfo;
 
-use silex_bootmenu::{boot_order_ids, hard_drive_node};
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use silex_bootmenu::{
+    BOOT_ORDER_MAX_BYTES, VariableRead, boot_order_ids, boot_variable_name, hard_drive_node,
+    read_growing,
+};
+use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
@@ -51,8 +58,15 @@ const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {
 };
 /// Taille du tampon de l'`EFI_LOAD_OPTION` construite.
 const OPTION_MAX: usize = 1024;
-/// Taille maximale lue de `BootOrder` (identifiants de 2 octets).
-const BOOT_ORDER_MAX: usize = 512;
+/// Identifiants ajoutés à `BootOrder`, avant `Boot0100`, avec
+/// `register-large-bootorder` : `BootOrder` dépasse alors les 128
+/// identifiants du tampon sur la pile du chargeur et les 512 octets de
+/// l'ancienne lecture de testos. Chacun a une variable `Boot####` inactive :
+/// OVMF retire de `BootOrder`, au démarrage suivant, tout identifiant sans
+/// variable, et le menu ignore une entrée inactive.
+const PADDING_IDS: Range<u16> = 0x2000..0x2000 + 300;
+/// Description des entrées de rembourrage.
+const PADDING_DESCRIPTION: &str = "Silex padding";
 /// Nœud « Media / File Path » (type 4, sous-type 4).
 const FILE_PATH_NODE: [u8; 2] = [0x04, 0x04];
 /// Nœud de fin de chemin de périphérique (type 0x7F, sous-type 0xFF, 4 octets).
@@ -70,11 +84,13 @@ fn main() -> Status {
         } else {
             println!("testos: started (options MISSING)");
         }
+        report_boot_order_size();
         EXIT_SUCCESS
     } else {
         match register() {
             Ok(()) => {
                 println!("testos: registered");
+                report_boot_order_size();
                 EXIT_SUCCESS
             }
             Err(err) => {
@@ -84,6 +100,17 @@ fn main() -> Status {
         }
     };
     exit_qemu(code)
+}
+
+/// Avec `register-large-bootorder` : écrit le nombre d'identifiants de
+/// `BootOrder`.
+fn report_boot_order_size() {
+    if cfg!(feature = "register-large-bootorder") {
+        match boot_order_size() {
+            Ok(size) => println!("testos: boot order holds {} ids", size / 2),
+            Err(err) => println!("testos: error: cannot read BootOrder ({:?})", err.status()),
+        }
+    }
 }
 
 /// Attributs des variables de démarrage : non volatiles, lisibles pendant
@@ -120,7 +147,8 @@ fn received_options(text: &str) -> bool {
     })
 }
 
-/// Inscrit `Boot0100` et l'ajoute à la fin de `BootOrder` (créé s'il manque).
+/// Inscrit `Boot0100` et l'ajoute à la fin de `BootOrder` (créé s'il
+/// manque), précédé de `PADDING_IDS` avec `register-large-bootorder`.
 fn register() -> uefi::Result {
     let mut option = [0; OPTION_MAX];
     let len = build_load_option(&mut option)?;
@@ -131,34 +159,134 @@ fn register() -> uefi::Result {
         boot_variable_attributes(),
         option,
     )?;
+    if cfg!(feature = "register-large-bootorder") {
+        write_padding_entries()?;
+        append_to_boot_order(PADDING_IDS)?;
+    }
+    append_to_boot_order(BOOT_ID..BOOT_ID + 1)
+}
 
-    let mut order = [0; BOOT_ORDER_MAX + 2];
-    let read = runtime::get_variable(
-        BOOT_ORDER,
-        &VariableVendor::GLOBAL_VARIABLE,
-        &mut order[..BOOT_ORDER_MAX],
-    );
-    let used = match read {
-        // Longueur impaire : l'octet final isolé n'est pas un identifiant.
-        Ok((data, _)) => data.len() & !1,
-        Err(err) if err.status() == Status::NOT_FOUND => 0,
-        Err(err) => return Err(err.status().into()),
+/// Écrit une entrée `Boot####` inactive (sans chemin) pour chaque
+/// identifiant de `PADDING_IDS`.
+fn write_padding_entries() -> uefi::Result {
+    let mut option = [0; OPTION_MAX];
+    let mut out = Writer {
+        buf: &mut option,
+        len: 0,
     };
-    let current = order.get(..used).ok_or(Status::BUFFER_TOO_SMALL)?;
-    if boot_order_ids(current).any(|id| id == BOOT_ID) {
+    // Attributs : aucun (entrée inactive) ; liste de chemin : le nœud de fin.
+    out.bytes(&0u32.to_le_bytes())?;
+    out.bytes(&(END_NODE.len() as u16).to_le_bytes())?;
+    out.utf16_with_nul(PADDING_DESCRIPTION)?;
+    out.bytes(&END_NODE)?;
+    let len = out.len;
+    let option = option.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
+    for id in PADDING_IDS {
+        let name = boot_variable_name(id);
+        let name = CStr16::from_u16_with_nul(&name).map_err(|_| Status::INVALID_PARAMETER)?;
+        runtime::set_variable(
+            name,
+            &VariableVendor::GLOBAL_VARIABLE,
+            boot_variable_attributes(),
+            option,
+        )?;
+    }
+    Ok(())
+}
+
+/// Taille en octets de `BootOrder` ; 0 s'il n'existe pas.
+fn boot_order_size() -> uefi::Result<usize> {
+    match runtime::get_variable(BOOT_ORDER, &VariableVendor::GLOBAL_VARIABLE, &mut []) {
+        Ok(_) => Ok(0),
+        Err(err) if err.status() == Status::NOT_FOUND => Ok(0),
+        Err(err) if err.status() == Status::BUFFER_TOO_SMALL => {
+            err.data().ok_or_else(|| Status::BUFFER_TOO_SMALL.into())
+        }
+        Err(err) => Err(err.status().into()),
+    }
+}
+
+/// Ajoute à la fin de `BootOrder` (créé s'il manque) les identifiants de
+/// `ids` qui n'y sont pas encore. `BootOrder` est lu quelle que soit sa
+/// taille, comme le fait le chargeur : tampon alloué à la taille annoncée,
+/// relu (nombre de fois borné) s'il a grandi entre-temps.
+fn append_to_boot_order(ids: Range<u16>) -> uefi::Result {
+    let extra = ids.len() * 2;
+    let size = boot_order_size()?;
+    if size == 0 {
+        return with_pool_buffer(extra, |buf| write_with_ids(buf, 0, ids))
+            .unwrap_or_else(|| Err(Status::OUT_OF_RESOURCES.into()));
+    }
+    // Résultat si toutes les lectures trouvent une variable plus grande.
+    let mut outcome: uefi::Result = Err(Status::BUFFER_TOO_SMALL.into());
+    read_growing(size, BOOT_ORDER_MAX_BYTES, |size| {
+        let read = with_pool_buffer(size + extra, |buf| {
+            let current = buf.get_mut(..size).unwrap_or_default();
+            match runtime::get_variable(BOOT_ORDER, &VariableVendor::GLOBAL_VARIABLE, current) {
+                Ok((data, _)) => {
+                    // Longueur impaire : l'octet final isolé n'est pas un identifiant.
+                    let used = data.len() & !1;
+                    outcome = write_with_ids(buf, used, ids.clone());
+                    VariableRead::Done
+                }
+                Err(err) if err.status() == Status::BUFFER_TOO_SMALL => err
+                    .data()
+                    .map_or(VariableRead::Failed, VariableRead::TooSmall),
+                Err(err) => {
+                    outcome = Err(err.status().into());
+                    VariableRead::Failed
+                }
+            }
+        });
+        read.unwrap_or_else(|| {
+            outcome = Err(Status::OUT_OF_RESOURCES.into());
+            VariableRead::Failed
+        })
+    });
+    outcome
+}
+
+/// `buf[..used]` est `BootOrder` ; y ajoute les identifiants de `ids` qui
+/// n'y sont pas encore (la place suit) et écrit le résultat s'il a changé.
+fn write_with_ids(buf: &mut [u8], used: usize, ids: Range<u16>) -> uefi::Result {
+    let mut end = used;
+    for id in ids {
+        let current = buf.get(..end).ok_or(Status::BUFFER_TOO_SMALL)?;
+        if boot_order_ids(current).any(|known| known == id) {
+            continue;
+        }
+        let next = end + 2;
+        buf.get_mut(end..next)
+            .ok_or(Status::BUFFER_TOO_SMALL)?
+            .copy_from_slice(&id.to_le_bytes());
+        end = next;
+    }
+    if end == used {
         return Ok(());
     }
-    let end = used + 2;
-    order
-        .get_mut(used..end)
-        .ok_or(Status::BUFFER_TOO_SMALL)?
-        .copy_from_slice(&BOOT_ID.to_le_bytes());
     runtime::set_variable(
         BOOT_ORDER,
         &VariableVendor::GLOBAL_VARIABLE,
         boot_variable_attributes(),
-        order.get(..end).ok_or(Status::BUFFER_TOO_SMALL)?,
+        buf.get(..end).ok_or(Status::BUFFER_TOO_SMALL)?,
     )
+}
+
+/// Appelle `f` avec un tampon de `size` octets alloué au micrologiciel,
+/// libéré ensuite ; `None` si l'allocation échoue.
+fn with_pool_buffer<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+    let start = boot::allocate_pool(MemoryType::LOADER_DATA, size).ok()?;
+    // SAFETY: `size` octets fraîchement alloués, à nous seuls jusqu'à
+    // `free_pool` ; mis à zéro avant d'être vus comme une tranche.
+    let buf = unsafe {
+        start.as_ptr().write_bytes(0, size);
+        core::slice::from_raw_parts_mut(start.as_ptr(), size)
+    };
+    let result = f(buf);
+    // SAFETY: zone allouée ci-dessus par `allocate_pool` ; la tranche `buf`
+    // n'est plus utilisée.
+    let _ = unsafe { boot::free_pool(start) };
+    Some(result)
 }
 
 /// Écriture séquentielle dans un tampon fixe.

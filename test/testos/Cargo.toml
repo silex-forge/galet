@@ -18,6 +18,10 @@ bench = false
 # par le menu, testos rend alors la main au lieu d'arrêter QEMU (scénario
 # `returns`).
 register-return = []
+# Inscription précédée de 300 entrées `Boot####` inactives ajoutées à
+# `BootOrder` ; testos écrit ensuite le nombre d'identifiants de `BootOrder`
+# (scénario `large-bootorder`).
+register-large-bootorder = []
 
 [dependencies]
 silex-bootmenu = { path = "../../lib/bootmenu" }

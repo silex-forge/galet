@@ -15,7 +15,10 @@ mod load_option;
 mod menu;
 mod render;
 
-pub use boot_order::{BootOrderIds, boot_order_ids};
+pub use boot_order::{
+    BOOT_ORDER_MAX_BYTES, BootOrderIds, VARIABLE_READ_ATTEMPTS, VariableRead, boot_order_ids,
+    read_growing,
+};
 pub use device_path::{expand_short_form, hard_drive_node, is_short_form, matches_partition};
 pub use launch::{Launch, SECURITY_VIOLATION, start_image_outcome, write_launch_outcome};
 pub use load_option::{
