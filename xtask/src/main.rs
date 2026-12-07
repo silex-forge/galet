@@ -309,7 +309,9 @@ fn test_all(slow: bool) -> ExitCode {
 /// constructions simples, qu'aucune variante n'écrit
 /// (`build::variant_target_dir`). L'ESP est assemblée dans
 /// `target/dist/esp`, que seul `dist` écrit, puis relue : si elle n'est pas
-/// exactement ces deux binaires, rien n'est archivé.
+/// exactement ces deux binaires, rien n'est archivé. L'archive contient
+/// cette ESP, les licences, `README.md`, `CHANGELOG.md` et le manuel
+/// (`build::create_archive`).
 fn dist() -> io::Result<()> {
     let boot = build::build_boot(&[])?;
     let kernel = build::build_kernel(&[])?;
@@ -324,16 +326,7 @@ fn dist() -> io::Result<()> {
     build::verify_plain_esp(&esp, &boot, &kernel)
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
-    let status = Command::new("tar")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&esp)
-        .arg(".")
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other("tar a échoué"));
-    }
+    build::create_archive(&archive, &esp, &check::workspace_root())?;
     println!("archive : {}", archive.display());
     Ok(())
 }

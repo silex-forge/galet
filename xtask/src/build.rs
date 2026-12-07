@@ -364,6 +364,48 @@ pub fn verify_plain_esp(esp_dir: &Path, boot: &[u8], kernel: &[u8]) -> io::Resul
     Ok(())
 }
 
+/// Fichiers du dépôt joints à l'archive de `dist`, à côté de l'ESP.
+pub const DIST_FILES: [&str; 4] = ["LICENSE-MIT", "LICENSE-APACHE", "README.md", "CHANGELOG.md"];
+/// Dossier du manuel, joint en entier à l'archive de `dist`.
+pub const DIST_MANUAL: &str = "docs/manual";
+
+/// Crée l'archive `archive` (tar compressé par gzip) : l'arborescence de
+/// l'ESP `esp` à la racine, puis, depuis le dépôt `root`, les fichiers
+/// [`DIST_FILES`] et le dossier [`DIST_MANUAL`] sous leurs chemins
+/// relatifs. Un fichier manquant est une erreur avant toute écriture.
+pub fn create_archive(archive: &Path, esp: &Path, root: &Path) -> io::Result<()> {
+    for file in DIST_FILES {
+        if !root.join(file).is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{file} manque dans {}", root.display()),
+            ));
+        }
+    }
+    if !root.join(DIST_MANUAL).is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{DIST_MANUAL} manque dans {}", root.display()),
+        ));
+    }
+    let status = Command::new("tar")
+        .arg("-czf")
+        .arg(archive)
+        .arg("-C")
+        .arg(esp)
+        .arg(".")
+        .arg("-C")
+        .arg(root)
+        .args(DIST_FILES)
+        .arg(DIST_MANUAL)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("tar a échoué"))
+    }
+}
+
 /// Assemble l'ESP d'inscription : `silex-testos` en `EFI/BOOT/BOOTX64.EFI`.
 pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
     write_esp(esp_dir, &[(&esp_path(FALLBACK_LOADER_PATH), testos)])
@@ -506,6 +548,83 @@ mod tests {
         assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, Some(b"t")).unwrap();
         let err = verify_plain_esp(&esp, b"boot", b"kernel").unwrap_err();
         assert!(err.to_string().contains("EFI/testos/testos.efi"), "{err}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Fichiers listés par `tar -tzf archive`, sans le `./` initial ni les
+    /// dossiers, triés.
+    fn archived_files(archive: &Path) -> Vec<String> {
+        let out = Command::new("tar")
+            .arg("-tzf")
+            .arg(archive)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let mut files: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| l.trim_start_matches("./").to_string())
+            .filter(|l| !l.is_empty() && !l.ends_with('/'))
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn the_archive_holds_the_esp_the_licences_the_notes_and_the_manual() {
+        let root = temp_dir("dist-root");
+        for file in DIST_FILES {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file.as_bytes()).unwrap();
+        }
+        fs::create_dir_all(root.join(DIST_MANUAL)).unwrap();
+        for page in ["index.html", "style.css"] {
+            fs::write(root.join(DIST_MANUAL).join(page), page).unwrap();
+        }
+        let esp = assemble_esp(
+            &root.join("esp"),
+            b"boot",
+            b"kernel",
+            KernelImage::Built,
+            None,
+        )
+        .unwrap();
+        let archive = root.join("silex.tar.gz");
+        create_archive(&archive, &esp, &root).unwrap();
+        assert_eq!(
+            archived_files(&archive),
+            [
+                "CHANGELOG.md",
+                "EFI/BOOT/BOOTX64.EFI",
+                "LICENSE-APACHE",
+                "LICENSE-MIT",
+                "README.md",
+                "docs/manual/index.html",
+                "docs/manual/style.css",
+                "silex/kernel.elf",
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_file_the_archive_needs_exists_in_the_repository() {
+        let root = workspace_root();
+        for file in DIST_FILES {
+            assert!(root.join(file).is_file(), "{file}");
+        }
+        assert!(root.join(DIST_MANUAL).join("index.html").is_file());
+    }
+
+    #[test]
+    fn an_archive_with_a_missing_file_is_an_error() {
+        let root = temp_dir("dist-missing");
+        let esp = assemble_esp(&root.join("esp"), b"b", b"k", KernelImage::Built, None).unwrap();
+        let archive = root.join("silex.tar.gz");
+        let err = create_archive(&archive, &esp, &root).unwrap_err();
+        assert!(err.to_string().contains("LICENSE-MIT manque"), "{err}");
+        assert!(!archive.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
