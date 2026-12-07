@@ -17,6 +17,18 @@ pub enum RunEnd {
     TimedOut,
 }
 
+/// Résultat d'une exécution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// Raison de l'arrêt.
+    pub end: RunEnd,
+    /// Sortie capturée.
+    pub output: String,
+    /// Pour chaque texte envoyé, dans l'ordre : longueur de la sortie déjà
+    /// reçue au moment de l'envoi. Un texte jamais envoyé n'y figure pas.
+    pub sent_at: Vec<usize>,
+}
+
 /// Intervalle de scrutation de la fin du processus.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -79,14 +91,14 @@ impl Input {
 /// standard, chacun une fois, `wait` après l'apparition de son déclencheur
 /// dans la sortie reçue depuis l'envoi du précédent ; sans `input`, l'entrée
 /// standard est nulle. Si une écriture échoue, le processus est tué et
-/// l'erreur contient la sortie recueillie. Renvoie la raison de l'arrêt et
-/// la sortie capturée.
+/// l'erreur contient la sortie recueillie. Renvoie la raison de l'arrêt, la
+/// sortie capturée et la place de chaque envoi dans cette sortie.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
     input: &[Input],
     done: &mut dyn FnMut(&str) -> bool,
-) -> io::Result<(RunEnd, String)> {
+) -> io::Result<Run> {
     let stdin = if !input.is_empty() {
         Stdio::piped()
     } else {
@@ -125,11 +137,19 @@ pub fn run_with_timeout(
 
     let deadline = Instant::now() + timeout;
     let mut output = String::new();
+    let mut sent_at = Vec::new();
+    let finish = |end, output, sent_at| {
+        Ok(Run {
+            end,
+            output,
+            sent_at,
+        })
+    };
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             kill_and_drain(&mut child, &rx, &mut output)?;
-            return Ok((RunEnd::TimedOut, output));
+            return finish(RunEnd::TimedOut, output, sent_at);
         }
         let received = rx.recv_timeout(remaining.min(POLL));
         if let Ok(line) = &received {
@@ -144,6 +164,7 @@ pub fn run_with_timeout(
             if triggered_at.is_some_and(|at| at.elapsed() >= next.wait) {
                 pending_input.next();
                 search_from = output.len();
+                sent_at.push(output.len());
                 triggered_at = None;
                 let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
                     pipe.write_all(next.text.as_bytes())?;
@@ -165,14 +186,14 @@ pub fn run_with_timeout(
             Ok(_) => {
                 if done(&output) {
                     kill_and_wait(&mut child)?;
-                    return Ok((RunEnd::Matched, output));
+                    return finish(RunEnd::Matched, output, sent_at);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 // Sortie fermée : toutes les lignes sont reçues, on attend la fin.
                 if let Some(status) = child.try_wait()? {
-                    return Ok((RunEnd::Exited(status.code().unwrap_or(-1)), output));
+                    return finish(RunEnd::Exited(status.code().unwrap_or(-1)), output, sent_at);
                 }
                 thread::sleep(POLL);
             }
@@ -196,7 +217,7 @@ mod tests {
         let start = Instant::now();
         let mut sleep = Command::new("sleep");
         sleep.arg("60");
-        let (end, _) =
+        let Run { end, .. } =
             run_with_timeout(sleep, Duration::from_millis(200), &[], &mut |_| false).unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -204,7 +225,9 @@ mod tests {
 
     #[test]
     fn run_with_timeout_stops_when_done_returns_true() {
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo hi; exec sleep 60"),
             Duration::from_secs(30),
             &[],
@@ -217,14 +240,16 @@ mod tests {
 
     #[test]
     fn run_with_timeout_reports_exit_code() {
-        let (end, _) =
+        let Run { end, .. } =
             run_with_timeout(sh("exit 33"), Duration::from_secs(30), &[], &mut |_| false).unwrap();
         assert!(matches!(end, RunEnd::Exited(33)));
     }
 
     #[test]
     fn run_with_timeout_sends_input_after_trigger() {
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo ready; read x; echo got $x"),
             Duration::from_secs(30),
             &[Input::on("ready", "2\n")],
@@ -237,7 +262,9 @@ mod tests {
 
     #[test]
     fn run_with_timeout_sends_each_input_in_order_after_its_trigger() {
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo ready; read a; echo first $a; read b; echo second $b"),
             Duration::from_secs(30),
             &[Input::on("ready", "1\n"), Input::on("first", "2\n")],
@@ -251,7 +278,9 @@ mod tests {
     #[test]
     fn an_input_waits_its_delay_after_the_trigger_even_without_new_output() {
         let start = Instant::now();
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo ready; read a; echo got $a"),
             Duration::from_secs(30),
             &[Input::on("ready", "1\n").after_waiting(Duration::from_millis(600))],
@@ -265,7 +294,9 @@ mod tests {
 
     #[test]
     fn an_empty_trigger_is_met_as_soon_as_the_previous_input_is_sent() {
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo ready; read a; read b; echo got $a $b"),
             Duration::from_secs(30),
             &[
@@ -283,7 +314,9 @@ mod tests {
     fn a_trigger_seen_before_the_previous_input_does_not_count() {
         // « alpha » n'apparaît qu'avant le premier envoi : le second texte
         // n'est jamais envoyé, `read b` attend jusqu'au délai.
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo alpha; echo ready; read a; echo first $a; read b; echo second $b"),
             Duration::from_secs(2),
             &[Input::on("ready", "1\n"), Input::on("alpha", "2\n")],
@@ -292,6 +325,32 @@ mod tests {
         .unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
         assert!(out.contains("first 1") && !out.contains("second"), "{out}");
+    }
+
+    #[test]
+    fn each_send_records_how_much_output_preceded_it() {
+        let run = run_with_timeout(
+            sh("echo ready; read a; echo got $a; echo more; read b; echo got $b"),
+            Duration::from_secs(30),
+            &[Input::on("ready", "1\n"), Input::on("more", "2\n")],
+            &mut |_| false,
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Exited(0));
+        assert_eq!(run.output, "ready\ngot 1\nmore\ngot 2\n");
+        assert_eq!(run.sent_at, [6, 17]);
+    }
+
+    #[test]
+    fn an_input_never_sent_has_no_offset() {
+        let run = run_with_timeout(
+            sh("echo ready; read a; echo got $a"),
+            Duration::from_secs(30),
+            &[Input::on("ready", "1\n"), Input::on("absent", "2\n")],
+            &mut |_| false,
+        )
+        .unwrap();
+        assert_eq!(run.sent_at, [6]);
     }
 
     #[test]
@@ -313,7 +372,9 @@ mod tests {
     #[test]
     fn run_with_timeout_keeps_the_last_output_on_timeout() {
         // Ligne inachevée : elle n'est remise qu'à la fermeture du tube.
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("printf last; exec sleep 60"),
             Duration::from_millis(500),
             &[],
@@ -326,7 +387,9 @@ mod tests {
 
     #[test]
     fn run_with_timeout_captures_all_output_on_exit() {
-        let (end, out) = run_with_timeout(
+        let Run {
+            end, output: out, ..
+        } = run_with_timeout(
             sh("echo a; echo b; exit 0"),
             Duration::from_secs(30),
             &[],

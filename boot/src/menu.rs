@@ -104,7 +104,8 @@ pub fn run(version: &str) {
         system::with_stdout(|out| {
             let _ = write_launch_outcome(out, launch, entry.label());
         });
-        menu = Menu::without_countdown(entries.count + 1);
+        // Sélection laissée sur l'entrée essayée : `Entrée` la relance.
+        menu = Menu::after_launch(entries.count + 1, choice);
     }
 }
 

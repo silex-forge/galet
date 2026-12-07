@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+# Bibliothèque de l'espace de travail (pas une dépendance tierce) :
+# constantes partagées avec le chargeur et silex-testos.
+silex-bootmenu = { path = "../lib/bootmenu" }
+
 [dev-dependencies]
 silex-boot-info = { path = "../lib/boot-info" }
 silex-elf = { path = "../lib/elf" }

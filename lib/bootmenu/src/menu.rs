@@ -110,12 +110,16 @@ impl Menu {
         }
     }
 
-    /// Menu de `entries` entrées sans compte à rebours : il n'attend plus
-    /// qu'une touche (retour au menu après l'échec d'un lancement).
-    pub fn without_countdown(entries: usize) -> Self {
+    /// Menu de `entries` entrées affiché à nouveau après le lancement de
+    /// l'entrée `tried` (échoué, ou revenu) : sans compte à rebours, il
+    /// n'attend plus qu'une touche, et la sélection reste sur `tried`
+    /// (bornée aux entrées) ; `Entrée` relance donc cette entrée.
+    pub fn after_launch(entries: usize, tried: usize) -> Self {
+        let menu = Self::new(entries, 0);
         Self {
+            selected: tried.min(menu.entries - 1),
             ticks_left: None,
-            ..Self::new(entries, 0)
+            ..menu
         }
     }
 
@@ -269,13 +273,32 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_without_countdown_never_boots_by_itself() {
-        let mut m = Menu::without_countdown(2);
+    fn a_menu_after_a_launch_never_boots_by_itself() {
+        let mut m = Menu::after_launch(2, 1);
         assert_eq!(m.seconds_left(), None);
         for _ in 0..1000 {
             assert_eq!(m.handle(Event::Tick), Outcome::Pending);
         }
         assert_eq!(m.handle(key(Key::Digit(2))), Outcome::Boot(1));
+    }
+
+    #[test]
+    fn after_a_launch_the_tried_entry_stays_selected_and_enter_retries_it() {
+        let mut m = Menu::after_launch(3, 2);
+        assert_eq!(m.selected(), 2);
+        assert_eq!(m.seconds_left(), None);
+        for _ in 0..1000 {
+            assert_eq!(m.handle(Event::Tick), Outcome::Pending);
+        }
+        assert_eq!(m.handle(key(Key::Enter)), Outcome::Boot(2));
+    }
+
+    #[test]
+    fn after_a_launch_the_selection_stays_within_the_entries() {
+        let m = Menu::after_launch(3, 7);
+        assert_eq!(m.selected(), 2);
+        let m = Menu::after_launch(50, 20);
+        assert_eq!(m.selected(), MAX_ENTRIES - 1);
     }
 
     #[test]

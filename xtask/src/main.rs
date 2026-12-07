@@ -16,7 +16,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use qemu::QemuCommand;
-use runner::{RunEnd, run_with_timeout};
+use runner::{Run, RunEnd, run_with_timeout};
 use scenario::{Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -183,7 +183,7 @@ fn register_testos(
     let esp_dir = build::esp_root().join(scenario.name).join("register");
     let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
     let cmd = qemu_command(firmware, &esp, true).map_err(|e| e.to_string())?;
-    let (end, output) = run_with_timeout(cmd, timeout, &[], &mut |_| false)
+    let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| false)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     scenario::registration_verdict(&output, &end)
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
@@ -234,11 +234,15 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
     let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
     let stop_early = scenario.exit_code.is_none();
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
-    let (end, output) = run_with_timeout(cmd, timeout, scenario.input, &mut |out| {
+    let Run {
+        end,
+        output,
+        sent_at,
+    } = run_with_timeout(cmd, timeout, scenario.input, &mut |out| {
         stop_early && scenario::check_output(out, &scenario.expects).is_ok()
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
-    verdict(scenario, &output, &end)
+    verdict(scenario, &output, &end, &sent_at)
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 

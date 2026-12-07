@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use silex_bootmenu::{MENU_TIMEOUT_TICKS, TICK_MS};
+
 use crate::build::KernelImage;
 use crate::runner::{Input, RunEnd};
 
@@ -81,6 +83,10 @@ pub struct Scenario {
     pub exit_code: Option<i32>,
     /// Textes interdits : le scénario échoue si l'un d'eux apparaît.
     pub forbids: &'static [&'static str],
+    /// (texte, n) : `texte` est interdit dans la sortie reçue avant l'envoi
+    /// de `input[n]` (dans toute la sortie si ce texte n'a jamais été
+    /// envoyé) ; il peut apparaître ensuite.
+    pub forbids_before_input: &'static [(&'static str, usize)],
     /// `Some` : exécution préalable de `silex-testos` en `BOOTX64.EFI`, qui
     /// inscrit l'entrée `Boot0100` dans les variables partagées avec
     /// l'exécution vérifiée.
@@ -141,9 +147,15 @@ pub fn has_unexpected_panic(output: &str, expects: &[Expect]) -> bool {
             .any(|e| matches!(e, Expect::Contains(t) if t.contains(PANIC)))
 }
 
-/// Verdict d'un scénario : attentes, panique inattendue, textes interdits,
-/// code de sortie.
-pub fn verdict(scenario: &Scenario, output: &str, end: &RunEnd) -> Result<(), String> {
+/// Verdict d'un scénario : attentes, panique inattendue, textes interdits
+/// (partout, ou avant un envoi), code de sortie. `sent_at` donne, pour
+/// chaque texte de `input` envoyé, la longueur de la sortie reçue avant lui.
+pub fn verdict(
+    scenario: &Scenario,
+    output: &str,
+    end: &RunEnd,
+    sent_at: &[usize],
+) -> Result<(), String> {
     if *end == RunEnd::TimedOut {
         return Err("délai dépassé".to_string());
     }
@@ -152,6 +164,16 @@ pub fn verdict(scenario: &Scenario, output: &str, end: &RunEnd) -> Result<(), St
     }
     if let Some(text) = scenario.forbids.iter().find(|t| output.contains(*t)) {
         return Err(format!("texte interdit présent : « {text} »"));
+    }
+    for (text, input) in scenario.forbids_before_input {
+        let before = sent_at
+            .get(*input)
+            .map_or(output, |&at| output.get(..at).unwrap_or(output));
+        if before.contains(text) {
+            return Err(format!(
+                "texte interdit avant l'envoi n° {input} présent : « {text} »"
+            ));
+        }
     }
     if let Some((text, max)) = scenario
         .max_count
@@ -205,6 +227,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
             forbids: &[MENU_TITLE, "memory: map truncated"],
             testos: None,
             input: &[],
@@ -219,6 +242,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![contains("panic: selftest")],
             exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
             forbids: &[],
             testos: None,
             input: &[],
@@ -233,6 +257,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Garbage,
             expects: vec![contains("boot: error: bad ELF magic")],
             exit_code: None,
+            forbids_before_input: &[],
             forbids: &[],
             testos: None,
             input: &[],
@@ -248,9 +273,14 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains(MENU_TITLE),
                 contains("2. Silex test OS"),
+                // Chaque seconde du compte à rebours, dans l'ordre.
+                contains("Booting 1 in 3 s"),
+                contains("Booting 1 in 2 s"),
+                contains("Booting 1 in 1 s"),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
             forbids: &[],
             testos: Some(TESTOS),
             input: &[],
@@ -269,6 +299,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("testos: started (options ok)"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
             forbids: &["boot: ok"],
             testos: Some(TESTOS),
             input: PICK_TESTOS,
@@ -286,6 +317,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("lowhalf: probing"),
             ],
             exit_code: Some(EXIT_TRIPLE_FAULT),
+            forbids_before_input: &[],
             forbids: &["lowhalf: STILL MAPPED", "boot: ok"],
             testos: None,
             input: &[],
@@ -303,6 +335,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("boot: freed"),
             ],
             exit_code: None,
+            forbids_before_input: &[],
             forbids: &["boot: ok", "boot: LEAKED"],
             testos: None,
             input: &[],
@@ -319,6 +352,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 "boot: error: cannot map kernel: writable and executable segment",
             )],
             exit_code: None,
+            forbids_before_input: &[],
             forbids: &["boot: ok"],
             testos: None,
             input: &[],
@@ -335,6 +369,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![contains("boot: error: unsupported paging mode")],
             exit_code: None,
+            forbids_before_input: &[],
             forbids: &["boot: ok"],
             testos: None,
             input: &[],
@@ -351,16 +386,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(MENU_TITLE),
                 contains("2. Silex test OS"),
                 contains(CANNOT_START_TESTOS),
+                // Menu réaffiché, sélection sur l'entrée essayée.
+                contains("> 2. Silex test OS"),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
+            // plus de 3 s après le retour au menu.
+            forbids_before_input: &[("boot: ok", 1)],
             forbids: &["testos: started"],
             testos: Some(Testos {
                 features: &[],
                 on_esp: false,
             }),
             input: PICK_TESTOS_THEN_SILEX_AFTER_ERROR,
-            max_count: &[],
+            // Un seul compte à rebours : celui du premier affichage.
+            max_count: &[(COUNTDOWN, 1)],
             slow: false,
             timeout: None,
         },
@@ -374,16 +415,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("2. Silex test OS"),
                 contains("testos: started (options ok), returning"),
                 contains(TESTOS_RETURNED),
+                // Menu réaffiché, sélection sur l'entrée essayée.
+                contains("> 2. Silex test OS"),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
+            // plus de 3 s après le retour au menu.
+            forbids_before_input: &[("boot: ok", 1)],
             forbids: &[CANNOT_START_TESTOS],
             testos: Some(Testos {
                 features: &["register-return"],
                 on_esp: true,
             }),
             input: PICK_TESTOS_THEN_SILEX_AFTER_RETURN,
-            max_count: &[],
+            // Un seul compte à rebours : celui du premier affichage.
+            max_count: &[(COUNTDOWN, 1)],
             slow: false,
             timeout: None,
         },
@@ -405,6 +452,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
             ],
             exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
             forbids: &["boot: ok"],
             testos: Some(Testos {
                 features: &["register-large-bootorder"],
@@ -426,6 +474,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
             forbids: &["testos: started"],
             testos: Some(TESTOS),
             input: STOP_THEN_SILEX_AFTER_WATCHDOG,
@@ -454,14 +503,24 @@ const BOOT_ORDER_PADDING: u64 = 300;
 
 /// Choisit `Silex test OS` dans le menu.
 const PICK_TESTOS: &[Input] = &[Input::on(MENU_TITLE, "2")];
-/// Choisit `Silex test OS`, puis Silex une fois l'échec affiché.
+/// Début de la ligne du compte à rebours du menu, quelle que soit l'entrée
+/// sélectionnée.
+const COUNTDOWN: &str = "Booting ";
+/// Attente au-delà du compte à rebours du menu (3 s) : un menu qui l'aurait
+/// relancé aurait déjà démarré Silex.
+const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64 * TICK_MS + 1000);
+/// Choisit `Silex test OS`, puis Silex une fois l'échec affiché et le
+/// compte à rebours (s'il avait repris) écoulé.
 const PICK_TESTOS_THEN_SILEX_AFTER_ERROR: &[Input] = &[
     Input::on(MENU_TITLE, "2"),
-    Input::on(CANNOT_START_TESTOS, "1"),
+    Input::on(CANNOT_START_TESTOS, "1").after_waiting(PAST_COUNTDOWN),
 ];
-/// Choisit `Silex test OS`, puis Silex une fois son retour affiché.
-const PICK_TESTOS_THEN_SILEX_AFTER_RETURN: &[Input] =
-    &[Input::on(MENU_TITLE, "2"), Input::on(TESTOS_RETURNED, "1")];
+/// Choisit `Silex test OS`, puis Silex une fois son retour affiché et le
+/// compte à rebours (s'il avait repris) écoulé.
+const PICK_TESTOS_THEN_SILEX_AFTER_RETURN: &[Input] = &[
+    Input::on(MENU_TITLE, "2"),
+    Input::on(TESTOS_RETURNED, "1").after_waiting(PAST_COUNTDOWN),
+];
 /// Une touche ignorée arrête le compte à rebours ; `1` (Silex) part après
 /// l'échéance du chien de garde du firmware.
 const STOP_THEN_SILEX_AFTER_WATCHDOG: &[Input] = &[
@@ -509,7 +568,7 @@ mod tests {
         let boot = &scenarios("0.1.0")[0];
         let out = "silex 0.1.0\npanic: x\n";
         assert!(has_unexpected_panic(out, &boot.expects));
-        assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -531,9 +590,9 @@ mod tests {
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\nboot: ok\n";
-        assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
-        assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE)).is_err());
-        assert!(verdict(boot, out, &RunEnd::TimedOut).is_err());
+        assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
     }
 
     fn named(name: &str) -> Scenario {
@@ -588,13 +647,13 @@ mod tests {
         assert!(s.timeout.unwrap() > boot.wait + Duration::from_secs(60));
         let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
                    Silex boot menu\nboot: ok\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Réinitialisation pendant l'attente : QEMU (`-no-reboot`) s'arrête.
         let reset = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n";
-        assert!(verdict(&s, reset, &RunEnd::Exited(0)).is_err());
+        assert!(verdict(&s, reset, &RunEnd::Exited(0), &[]).is_err());
         // Redémarrage complet : nouvelle bannière du firmware, nouveau menu.
         let rebooted = format!("{out}BdsDxe: starting Boot0002\nSilex boot menu\nboot: ok\n");
-        let err = verdict(&s, &rebooted, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        let err = verdict(&s, &rebooted, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("BdsDxe: starting"), "{err}");
     }
 
@@ -603,10 +662,27 @@ mod tests {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
         let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\nzz\nzz\nboot: ok\n";
-        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
-        let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("« zz »") && err.contains('2'), "{err}");
+    }
+
+    #[test]
+    fn a_text_forbidden_before_an_input_may_only_follow_that_input() {
+        let mut s = named("boot");
+        s.expects = vec![contains("boot: ok")];
+        s.forbids_before_input = &[("boot: ok", 1)];
+        let out = "menu\nreturned\nboot: ok\n";
+        let sent_second = out.find("boot: ok").unwrap();
+        // Après le second envoi : permis.
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[5, sent_second]).is_ok());
+        // Avant le second envoi (Silex parti sans lui) : refusé.
+        let err = verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[5, out.len()]).unwrap_err();
+        assert!(err.contains("boot: ok") && err.contains("n° 1"), "{err}");
+        // Second texte jamais envoyé : toute la sortie compte.
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[5]).is_err());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -636,12 +712,53 @@ mod tests {
         assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
         let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
                    testos: boot order holds 306 ids\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Rembourrage disparu : la lecture par tampon alloué n'est pas prouvée.
         let small = out.replace("306", "6");
-        assert!(verdict(&s, &small, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&s, &small, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let no_entry = "Silex boot menu\nboot: ok\n";
-        assert!(verdict(&s, no_entry, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&s, no_entry, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    /// Vérifie un scénario « lancement puis retour au menu » : `after` est
+    /// la ligne qui suit le lancement de testos (précédée de `ran`).
+    fn check_back_to_the_menu_then_silex(s: &Scenario, ran: &str, after: &str) {
+        let [pick, silex] = s.input else {
+            panic!("deux envois attendus : {:?}", s.input)
+        };
+        assert_eq!(*pick, Input::on(MENU_TITLE, "2"));
+        assert_eq!((silex.trigger, silex.text), (after, "1"));
+        // Au-delà du compte à rebours de 3 s, s'il avait repris.
+        assert!(silex.wait > Duration::from_secs(3), "{:?}", silex.wait);
+        let first = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
+                     Booting 1 in 3 s - press a number\n";
+        let back = format!("{ran}{after}\nSilex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n");
+        let out = format!("{first}{back}boot: ok\n");
+        let sent = [first.len(), first.len() + back.len()];
+        let ok = RunEnd::Exited(EXIT_SUCCESS);
+        assert!(verdict(s, &out, &ok, &sent).is_ok());
+        // Compte à rebours relancé au retour : Silex part de lui-même, avant `1`.
+        let restarted = format!("{first}{back}Booting 2 in 3 s - press a number\nboot: ok\n");
+        let early = [first.len(), restarted.len()];
+        let err = verdict(s, &restarted, &ok, &early).unwrap_err();
+        assert!(err.contains("boot: ok"), "{err}");
+        let err = verdict(s, &restarted, &ok, &[first.len()]).unwrap_err();
+        assert!(err.contains("boot: ok"), "{err}");
+        // Compte à rebours de nouveau affiché, même sans démarrage, quelle
+        // que soit l'entrée sélectionnée.
+        for selected in ["1", "2"] {
+            let again =
+                format!("{first}{back}Booting {selected} in 3 s - press a number\nboot: ok\n");
+            let sent_again = [first.len(), again.len() - "boot: ok\n".len()];
+            let err = verdict(s, &again, &ok, &sent_again).unwrap_err();
+            assert!(err.contains("Booting "), "{err}");
+        }
+        // Sélection remise sur Silex au retour.
+        let reset = out.replace("  1. Silex 1.2.3\n> 2.", "> 1. Silex 1.2.3\n  2.");
+        assert!(verdict(s, &reset, &ok, &sent).is_err());
+        // Sans la ligne qui suit le lancement.
+        let silent = out.replace(&format!("{after}\n"), "");
+        assert!(verdict(s, &silent, &ok, &[first.len(), silent.len() - 9]).is_err());
     }
 
     #[test]
@@ -651,14 +768,21 @@ mod tests {
         assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
         assert!(testos.features.is_empty());
         let error = "boot: error: cannot start Silex test OS";
-        assert_eq!(s.input, [Input::on(MENU_TITLE, "2"), Input::on(error, "1")]);
-        let out =
-            format!("Silex boot menu\n  2. Silex test OS\n{error}\nSilex boot menu\nboot: ok\n");
-        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
-        let no_error = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
-        assert!(verdict(&s, no_error, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
-        let started = format!("{out}testos: started (options ok)\n");
-        assert!(verdict(&s, &started, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        check_back_to_the_menu_then_silex(&s, "", error);
+        // testos ne doit jamais démarrer.
+        let started = format!(
+            "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
+                               {error}\n> 2. Silex test OS\nboot: ok\n"
+        );
+        assert!(
+            verdict(
+                &s,
+                &started,
+                &RunEnd::Exited(EXIT_SUCCESS),
+                &[0, started.len() - 9]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -672,20 +796,22 @@ mod tests {
             })
         );
         let returned = "boot: Silex test OS returned";
-        assert_eq!(
-            s.input,
-            [Input::on(MENU_TITLE, "2"), Input::on(returned, "1")]
-        );
-        let out = format!(
-            "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok), returning\n\
-             {returned}\nSilex boot menu\nboot: ok\n"
-        );
-        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        let ran = "testos: started (options ok), returning\n";
+        check_back_to_the_menu_then_silex(&s, ran, returned);
         // L'ancien message d'échec pour une image revenue est interdit.
-        let error = format!("{out}boot: error: cannot start Silex test OS\n");
-        assert!(verdict(&s, &error, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
-        let without_return = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
-        assert!(verdict(&s, without_return, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        let error = format!(
+            "Silex boot menu\n  2. Silex test OS\n{ran}{returned}\n\
+             boot: error: cannot start Silex test OS\n> 2. Silex test OS\nboot: ok\n"
+        );
+        assert!(
+            verdict(
+                &s,
+                &error,
+                &RunEnd::Exited(EXIT_SUCCESS),
+                &[0, error.len() - 9]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -693,7 +819,7 @@ mod tests {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked\nboot: ok\n";
-        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("memory: map truncated"), "{err}");
     }
 
@@ -701,7 +827,7 @@ mod tests {
     fn boot_scenario_requires_the_lower_half_to_be_unmapped() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
-        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: lower half unmapped"), "{err}");
     }
 
@@ -710,11 +836,11 @@ mod tests {
         let s = named("wx-segment");
         assert_eq!(s.kernel_image, KernelImage::WritableExecutableSegment);
         let out = "boot: error: cannot map kernel: writable and executable segment\n";
-        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
         let bare = "boot: error: cannot map kernel\n";
-        assert!(verdict(&s, bare, &RunEnd::Matched).is_err());
+        assert!(verdict(&s, bare, &RunEnd::Matched, &[]).is_err());
         let booted = format!("{out}boot: ok\n");
-        assert!(verdict(&s, &booted, &RunEnd::Matched).is_err());
+        assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
     }
 
     #[test]
@@ -723,11 +849,11 @@ mod tests {
         assert_eq!(s.boot_features, ["selftest"]);
         let refused = "boot: error: cannot map kernel: segment below kernel base\n";
         let freed = format!("{refused}boot: freed\n");
-        assert!(verdict(&s, &freed, &RunEnd::Matched).is_ok());
+        assert!(verdict(&s, &freed, &RunEnd::Matched, &[]).is_ok());
         // Le refus seul ne suffit plus : la libération doit être constatée.
-        assert!(verdict(&s, refused, &RunEnd::Matched).is_err());
+        assert!(verdict(&s, refused, &RunEnd::Matched, &[]).is_err());
         let leaked = format!("{refused}boot: LEAKED 3 pages\nboot: freed\n");
-        let err = verdict(&s, &leaked, &RunEnd::Matched).unwrap_err();
+        let err = verdict(&s, &leaked, &RunEnd::Matched, &[]).unwrap_err();
         assert!(err.contains("boot: LEAKED"), "{err}");
     }
 
@@ -748,12 +874,12 @@ mod tests {
         let s = named("la57");
         assert_eq!(s.kernel_image, KernelImage::Built);
         let out = "boot: error: unsupported paging mode\n";
-        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
         // Le chargeur a accepté la pagination : le noyau a démarré.
         let booted = "silex 1.2.3\nboot: ok\n";
-        assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let both = format!("{out}boot: ok\n");
-        let err = verdict(&s, &both, &RunEnd::Matched).unwrap_err();
+        let err = verdict(&s, &both, &RunEnd::Matched, &[]).unwrap_err();
         assert!(err.contains("boot: ok"), "{err}");
     }
 
@@ -762,18 +888,18 @@ mod tests {
         let s = named("lowhalf");
         assert_eq!(s.kernel_features, ["selftest-lowhalf"]);
         let out = "silex 1.2.3\npaging: lower half unmapped\nlowhalf: probing\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_TRIPLE_FAULT)).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_ok());
         // La lecture a abouti : la moitié basse est encore projetée.
         let mapped = format!("{out}lowhalf: STILL MAPPED\n");
-        let err = verdict(&s, &mapped, &RunEnd::Exited(EXIT_FAILURE)).unwrap_err();
+        let err = verdict(&s, &mapped, &RunEnd::Exited(EXIT_FAILURE), &[]).unwrap_err();
         assert!(err.contains("STILL MAPPED"), "{err}");
         let booted = format!("{out}boot: ok\n");
-        assert!(verdict(&s, &booted, &RunEnd::Exited(EXIT_TRIPLE_FAULT)).is_err());
+        assert!(verdict(&s, &booted, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
         // Ni délai dépassé ni autre code de sortie.
-        assert!(verdict(&s, out, &RunEnd::TimedOut).is_err());
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&s, out, &RunEnd::TimedOut, &[]).is_err());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let unprobed = "silex 1.2.3\npaging: lower half unmapped\n";
-        assert!(verdict(&s, unprobed, &RunEnd::Exited(EXIT_TRIPLE_FAULT)).is_err());
+        assert!(verdict(&s, unprobed, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
     }
 
     #[test]
@@ -782,11 +908,11 @@ mod tests {
         assert_eq!(s.testos, Some(TESTOS));
         assert_eq!(s.input, [Input::on(MENU_TITLE, "2")]);
         let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let missing = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n";
-        assert!(verdict(&s, missing, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&s, missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let with_kernel = format!("{out}boot: ok\n");
-        let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("boot: ok"), "{err}");
     }
 
@@ -796,18 +922,30 @@ mod tests {
         assert_eq!(s.testos, Some(TESTOS));
         assert!(s.input.is_empty());
         let out = "Silex boot menu\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
-                   Booting 1 in 2 s - press a number\nboot: ok\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+                   Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\nboot: ok\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Le menu n'est pas réécrit en entier à chaque seconde.
         let repeated = format!("Silex boot menu\n{out}");
-        assert!(verdict(&s, &repeated, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&s, &repeated, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Chaque seconde du compte à rebours est affichée, dans l'ordre.
+        for second in ["3", "2", "1"] {
+            let line = format!("Booting 1 in {second} s - press a number\n");
+            let missing = out.replace(&line, "");
+            let err = verdict(&s, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+            assert!(err.contains(&format!("Booting 1 in {second} s")), "{err}");
+        }
+        let swapped = out
+            .replace("in 2 s", "in X s")
+            .replace("in 1 s", "in 2 s")
+            .replace("in X s", "in 1 s");
+        assert!(verdict(&s, &swapped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
     fn boot_scenario_requires_the_physmap_aliases_to_be_checked() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nboot: ok\n";
-        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: physmap aliases checked"), "{err}");
     }
 
@@ -816,9 +954,9 @@ mod tests {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
                    paging: physmap aliases checked\nboot: ok\n";
-        assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let with_menu = format!("Silex boot menu\n{out}");
-        assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -841,9 +979,9 @@ mod tests {
         let s = named("lowhalf-segment");
         assert_eq!(s.kernel_image, KernelImage::LowerHalfSegment);
         let out = "boot: error: cannot map kernel: segment below kernel base\nboot: freed\n";
-        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
+        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
         let bare = "boot: error: cannot map kernel\nboot: freed\n";
-        assert!(verdict(&s, bare, &RunEnd::Matched).is_err());
+        assert!(verdict(&s, bare, &RunEnd::Matched, &[]).is_err());
     }
 
     #[test]
@@ -853,7 +991,7 @@ mod tests {
             .find(|s| s.name == "corrupt-kernel")
             .unwrap();
         let out = "boot: error: bad ELF magic\n";
-        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
-        assert!(verdict(&s, "", &RunEnd::Matched).is_err());
+        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
+        assert!(verdict(&s, "", &RunEnd::Matched, &[]).is_err());
     }
 }
