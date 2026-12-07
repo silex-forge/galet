@@ -706,6 +706,32 @@ mod tests {
         );
     }
 
+    /// Dépendance `silex-bootmenu` déclarée dans le manifeste `manifest`.
+    fn bootmenu_dependency(manifest: &str) -> String {
+        let root = crate::check::workspace_root();
+        let text = std::fs::read_to_string(root.join(manifest)).unwrap();
+        text.lines()
+            .find(|line| line.starts_with("silex-bootmenu ="))
+            .unwrap_or_else(|| panic!("{manifest} : pas de dépendance silex-bootmenu"))
+            .to_string()
+    }
+
+    #[test]
+    fn only_testos_and_xtask_enable_the_testos_module_of_bootmenu() {
+        // Le chargeur compile `silex-bootmenu` sans son module `testos`
+        // (aide aux tests) ; seuls `silex-testos` et le banc de test l'ont.
+        let root = crate::check::workspace_root();
+        let bootmenu = std::fs::read_to_string(root.join("lib/bootmenu/Cargo.toml")).unwrap();
+        assert!(bootmenu.contains("\ntestos = []"), "fonctionnalité testos");
+        for manifest in ["test/testos/Cargo.toml", "xtask/Cargo.toml"] {
+            assert!(
+                bootmenu_dependency(manifest).contains("features = [\"testos\"]"),
+                "{manifest}"
+            );
+        }
+        assert!(!bootmenu_dependency("boot/Cargo.toml").contains("features"));
+    }
+
     #[test]
     fn esp_paths_come_from_the_uefi_paths() {
         assert_eq!(esp_path(FALLBACK_LOADER_PATH), "EFI/BOOT/BOOTX64.EFI");

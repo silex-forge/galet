@@ -2,7 +2,8 @@
 //! micrologiciel, choix des entrées qui sont d'autres systèmes amorçables,
 //! machine à états du menu (sélection, compte à rebours, touches UEFI) et
 //! texte affiché ; conventions de l'application de test `silex-testos`
-//! partagées avec le banc de test ([`testos`]).
+//! partagées avec le banc de test (module `testos`, présent seulement avec
+//! la fonctionnalité `testos` : le chargeur ne le compile pas).
 //!
 //! Aucun accès matériel : tout est testable sur l'hôte. Une entrée malformée
 //! produit une [`LoadOptionError`], jamais une panique.
@@ -15,6 +16,9 @@ mod launch;
 mod load_option;
 mod menu;
 mod render;
+// Aide aux tests : hors de la crate compilée pour le chargeur, mais
+// toujours présente pour les tests de la crate elle-même.
+#[cfg(any(test, feature = "testos"))]
 pub mod testos;
 mod wait;
 

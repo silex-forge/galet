@@ -35,7 +35,7 @@ pub const SELF_HERE: &str = "Silex on this volume";
 /// menu doit proposer.
 pub const SELF_ELSEWHERE: &str = "Silex on another volume";
 
-/// Aide aux tests, sans usage dans le chargeur : copie dans `out` le nœud
+/// Aide aux tests, absente du chargeur : copie dans `out` le nœud
 /// « Hard Drive » `node` en changeant le premier octet de sa signature
 /// (significatif pour MBR comme pour GPT). Le nœud obtenu désigne une autre
 /// partition ([`crate::same_partition`] faux), aux mêmes numéro, début,

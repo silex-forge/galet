@@ -37,7 +37,7 @@ register-disconnect = []
 
 [dependencies]
 silex-arch = { path = "../../lib/arch" }
-silex-bootmenu = { path = "../../lib/bootmenu" }
+silex-bootmenu = { path = "../../lib/bootmenu", features = ["testos"] }
 uefi = { version = "0.42.0", default-features = false }
 
 [lints]

@@ -10,3 +10,10 @@ publish = false
 
 [lints]
 workspace = true
+
+[features]
+# Module `testos` : conventions de l'application de test `silex-testos`
+# partagées avec le banc de test, et leurs aides (`other_partition`).
+# Activé par `silex-testos` et `xtask` seulement : le chargeur compile la
+# crate sans lui.
+testos = []
