@@ -17,8 +17,8 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use qemu::QemuCommand;
-use runner::{Run, RunEnd, run_with_timeout};
-use scenario::{Scenario, scenarios, verdict};
+use runner::{Run, RunEnd, Watch, run_with_timeout};
+use scenario::{Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -203,7 +203,7 @@ fn register_testos(
     let esp_dir = build::esp_root().join(scenario.name).join("register");
     let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
     let cmd = qemu_command(firmware, &esp, true).map_err(|e| e.to_string())?;
-    let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| false)
+    let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| Watch::Continue)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     scenario::registration_verdict(&output, &end)
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
@@ -252,14 +252,14 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
     };
     let esp = build_scenario_esp(scenario, boot, testos.as_deref()).map_err(|e| e.to_string())?;
     let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
-    let stop_early = scenario.exit_code.is_none();
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
+    let mut monitor = Monitor::new(scenario);
     let Run {
         end,
         output,
         sent_at,
-    } = run_with_timeout(cmd, timeout, &scenario.input, &mut |out| {
-        stop_early && scenario::check_output(out, &scenario.expects).is_ok()
+    } = run_with_timeout(cmd, timeout, &scenario.input, &mut |line| {
+        monitor.line(line)
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     verdict(scenario, &output, &end, &sent_at)
@@ -400,6 +400,68 @@ mod tests {
                 "{bad} : {err}"
             );
         }
+    }
+
+    /// Exécute `script` (QEMU simulé par `sh`) sous le moniteur du scénario
+    /// `name`, comme `run_scenario` ; renvoie la fin, le verdict et la durée.
+    fn simulated(name: &str, script: &str) -> (RunEnd, Result<(), String>, Duration) {
+        let s = scenarios(VERSION)
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        let start = std::time::Instant::now();
+        let mut monitor = Monitor::new(&s);
+        let run = run_with_timeout(cmd, Duration::from_secs(20), &s.input, &mut |line| {
+            monitor.line(line)
+        })
+        .unwrap();
+        let verdict = verdict(&s, &run.output, &run.end, &run.sent_at);
+        (run.end, verdict, start.elapsed())
+    }
+
+    const REFUSED_THEN_RETURNED: &str = "echo 'boot: error: cannot map kernel: writable and \
+         executable segment'; echo 'BdsDxe: failed to start Boot0002: Load Error'";
+
+    #[test]
+    fn a_refusal_followed_by_a_boot_fails_the_scenario() {
+        let (end, verdict, elapsed) = simulated(
+            "wx-segment",
+            &format!("{REFUSED_THEN_RETURNED}; sleep 0.5; echo 'boot: ok'; exec sleep 60"),
+        );
+        assert_eq!(end, RunEnd::Stopped);
+        let err = verdict.unwrap_err();
+        assert!(err.contains("boot: ok"), "{err}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn a_refusal_alone_passes_after_the_grace_period() {
+        let (end, verdict, elapsed) = simulated(
+            "wx-segment",
+            &format!("{REFUSED_THEN_RETURNED}; exec sleep 60"),
+        );
+        assert_eq!(end, RunEnd::Matched);
+        assert_eq!(verdict, Ok(()));
+        assert!(elapsed >= scenario::GRACE, "{elapsed:?}");
+        assert!(
+            elapsed < scenario::GRACE + Duration::from_secs(2),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_forbidden_text_fails_at_once_even_when_expectations_are_unmet() {
+        // Avant : rien ne s'arrêtait avant le délai (« délai dépassé »).
+        let (end, verdict, elapsed) = simulated("corrupt-kernel", "echo 'boot: ok'; exec sleep 60");
+        assert_eq!(end, RunEnd::Stopped);
+        assert!(
+            verdict
+                .unwrap_err()
+                .contains("texte interdit présent : « boot: ok »")
+        );
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
 
     #[test]

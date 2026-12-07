@@ -11,7 +11,7 @@ use silex_bootmenu::{
 
 use crate::build::KernelImage;
 use crate::qemu::MEMORY_MIB;
-use crate::runner::{Input, RunEnd};
+use crate::runner::{Input, RunEnd, Watch};
 
 /// Code de sortie QEMU après l'écriture de `QEMU_EXIT_SUCCESS` sur
 /// `isa-debug-exit` (33).
@@ -87,9 +87,11 @@ pub struct Scenario {
     pub boot_features: &'static [&'static str],
     pub kernel_image: KernelImage,
     pub expects: Vec<Expect>,
-    /// Code de sortie QEMU attendu ; `None` : QEMU est tué dès la sortie validée.
+    /// Code de sortie QEMU attendu ; `None` : QEMU est tué [`GRACE`] après
+    /// que les attentes sont satisfaites (voir [`Monitor`]).
     pub exit_code: Option<i32>,
-    /// Textes interdits : le scénario échoue si l'un d'eux apparaît.
+    /// Textes interdits : le scénario échoue si l'un d'eux apparaît ; QEMU
+    /// est alors arrêté aussitôt.
     pub forbids: Vec<&'static str>,
     /// (texte, n) : `texte` est interdit dans la sortie reçue avant l'envoi
     /// de `input[n]` (dans toute la sortie si ce texte n'a jamais été
@@ -164,14 +166,20 @@ pub fn verdict(
     end: &RunEnd,
     sent_at: &[usize],
 ) -> Result<(), String> {
-    if *end == RunEnd::TimedOut {
-        return Err("délai dépassé".to_string());
+    // Un texte interdit est le diagnostic le plus précis : il passe avant
+    // le délai dépassé et explique l'arrêt immédiat (`RunEnd::Stopped`).
+    if let Some(text) = scenario.forbids.iter().find(|t| output.contains(*t)) {
+        return Err(format!("texte interdit présent : « {text} »"));
+    }
+    match end {
+        RunEnd::TimedOut => return Err("délai dépassé".to_string()),
+        RunEnd::Stopped => {
+            return Err("exécution arrêtée sans texte interdit dans la sortie".to_string());
+        }
+        RunEnd::Exited(_) | RunEnd::Matched => {}
     }
     if has_unexpected_panic(output, &scenario.expects) {
         return Err("panique inattendue dans la sortie".to_string());
-    }
-    if let Some(text) = scenario.forbids.iter().find(|t| output.contains(*t)) {
-        return Err(format!("texte interdit présent : « {text} »"));
     }
     for (text, input) in scenario.forbids_before_input {
         let before = sent_at
@@ -197,6 +205,54 @@ pub fn verdict(
         return Err(format!("code de sortie attendu {expected}, obtenu {end:?}"));
     }
     Ok(())
+}
+
+/// Délai de grâce d'un scénario sans code de sortie attendu : une fois ses
+/// attentes satisfaites, la sortie est encore lue pendant ce délai, où un
+/// texte interdit (un `boot: ok` après un refus) fait encore échouer.
+pub const GRACE: Duration = Duration::from_secs(2);
+
+/// Début de la ligne qu'écrit le micrologiciel (OVMF) quand l'application
+/// qu'il a lancée lui rend la main avec une erreur (`LOAD_ERROR` pour le
+/// chargeur) : la vraie fin d'un démarrage refusé, après laquelle le
+/// chargeur n'écrit plus rien.
+pub const FIRMWARE_LOAD_FAILED: &str = "BdsDxe: failed to start";
+
+/// Refus d'un segment à la fois inscriptible et exécutable.
+const WX_REFUSAL: &str = "boot: error: cannot map kernel: writable and executable segment";
+
+/// Suit la sortie d'une exécution vérifiée ligne par ligne, sans jamais la
+/// relire en entier, et décide quand l'arrêter : tout de suite si une ligne
+/// contient un texte interdit (`forbids`), quel que soit le scénario ;
+/// après le délai de grâce [`GRACE`] quand les attentes sont satisfaites,
+/// dans l'ordre, et que le scénario n'attend pas de code de sortie (QEMU ne
+/// finirait pas de lui-même). Le verdict reste celui de [`verdict`], sur la
+/// sortie complète.
+pub struct Monitor<'a> {
+    scenario: &'a Scenario,
+    /// Attentes déjà satisfaites (même règle que [`check_output`]).
+    met: usize,
+}
+
+impl<'a> Monitor<'a> {
+    pub fn new(scenario: &'a Scenario) -> Self {
+        Self { scenario, met: 0 }
+    }
+
+    /// Décision après la ligne `line`.
+    pub fn line(&mut self, line: &str) -> Watch {
+        if self.scenario.forbids.iter().any(|text| line.contains(text)) {
+            return Watch::Stop;
+        }
+        let expects = &self.scenario.expects;
+        if expects.get(self.met).is_some_and(|e| e.matches(line)) {
+            self.met += 1;
+            if self.met == expects.len() && self.scenario.exit_code.is_none() {
+                return Watch::StopAfter(GRACE);
+            }
+        }
+        Watch::Continue
+    }
 }
 
 /// Verdict de l'exécution d'inscription de `silex-testos` : message
@@ -270,10 +326,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Garbage,
-            expects: vec![contains("boot: error: bad ELF magic")],
+            expects: vec![
+                contains("boot: error: bad ELF magic"),
+                contains(FIRMWARE_LOAD_FAILED),
+            ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec![],
+            forbids: vec!["boot: ok"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -348,6 +407,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains("boot: error: cannot map kernel: segment below kernel base"),
                 contains("boot: freed"),
+                contains(FIRMWARE_LOAD_FAILED),
             ],
             exit_code: None,
             forbids_before_input: &[],
@@ -363,9 +423,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::WritableExecutableSegment,
-            expects: vec![contains(
-                "boot: error: cannot map kernel: writable and executable segment",
-            )],
+            expects: vec![contains(WX_REFUSAL), contains(FIRMWARE_LOAD_FAILED)],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["boot: ok"],
@@ -382,7 +440,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // décision change, le refus lui-même est le vrai.
             boot_features: &["selftest-la57"],
             kernel_image: KernelImage::Built,
-            expects: vec![contains("boot: error: unsupported paging mode")],
+            expects: vec![
+                contains("boot: error: unsupported paging mode"),
+                contains(FIRMWARE_LOAD_FAILED),
+            ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["boot: ok"],
@@ -636,6 +697,10 @@ mod tests {
     fn contains(s: &str) -> Expect {
         Expect::Contains(s.to_string())
     }
+
+    /// Ligne d'OVMF après le retour du chargeur avec `LOAD_ERROR`.
+    const FAILED: &str = "BdsDxe: failed to start Boot0002 \"UEFI QEMU HARDDISK QM00001 \" \
+                          from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Load Error\n";
 
     #[test]
     fn check_output_requires_order() {
@@ -961,10 +1026,10 @@ mod tests {
     fn wx_segment_scenario_expects_the_refusal_reason() {
         let s = named("wx-segment");
         assert_eq!(s.kernel_image, KernelImage::WritableExecutableSegment);
-        let out = "boot: error: cannot map kernel: writable and executable segment\n";
-        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
-        let bare = "boot: error: cannot map kernel\n";
-        assert!(verdict(&s, bare, &RunEnd::Matched, &[]).is_err());
+        let out = format!("{WX_REFUSAL}\n{FAILED}");
+        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
+        let bare = format!("boot: error: cannot map kernel\n{FAILED}");
+        assert!(verdict(&s, &bare, &RunEnd::Matched, &[]).is_err());
         let booted = format!("{out}boot: ok\n");
         assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
     }
@@ -974,14 +1039,15 @@ mod tests {
         let s = named("lowhalf-segment");
         assert_eq!(s.boot_features, ["selftest"]);
         let refused = "boot: error: cannot map kernel: segment below kernel base\n";
-        let freed = format!("{refused}boot: freed\n");
+        let freed = format!("{refused}boot: freed\n{FAILED}");
         assert!(verdict(&s, &freed, &RunEnd::Matched, &[]).is_ok());
         // Le refus seul ne suffit plus : la libération doit être constatée.
-        assert!(verdict(&s, refused, &RunEnd::Matched, &[]).is_err());
-        let leaked = format!("{refused}boot: LEAKED 3 pages\nboot: freed\n");
+        let unfreed = format!("{refused}{FAILED}");
+        assert!(verdict(&s, &unfreed, &RunEnd::Matched, &[]).is_err());
+        let leaked = format!("{refused}boot: LEAKED 3 pages\nboot: freed\n{FAILED}");
         let err = verdict(&s, &leaked, &RunEnd::Matched, &[]).unwrap_err();
         assert!(err.contains("boot: LEAKED"), "{err}");
-        let overfreed = format!("{refused}boot: OVERFREED 2 pages\nboot: freed\n");
+        let overfreed = format!("{refused}boot: OVERFREED 2 pages\nboot: freed\n{FAILED}");
         let err = verdict(&s, &overfreed, &RunEnd::Matched, &[]).unwrap_err();
         assert!(err.contains("boot: OVERFREED"), "{err}");
     }
@@ -1024,8 +1090,8 @@ mod tests {
     fn la57_scenario_expects_the_paging_mode_refusal() {
         let s = named("la57");
         assert_eq!(s.kernel_image, KernelImage::Built);
-        let out = "boot: error: unsupported paging mode\n";
-        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
+        let out = format!("boot: error: unsupported paging mode\n{FAILED}");
+        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         // Le chargeur a accepté la pagination : le noyau a démarré.
         let booted = "silex 1.2.3\nboot: ok\n";
         assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
@@ -1065,6 +1131,105 @@ mod tests {
         let with_kernel = format!("{out}boot: ok\n");
         let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("boot: ok"), "{err}");
+    }
+
+    /// Lignes de `output` passées une à une au moniteur de `s` ; renvoie
+    /// la décision prise après chacune.
+    fn watched(s: &Scenario, output: &str) -> Vec<Watch> {
+        let mut monitor = Monitor::new(s);
+        output
+            .split_inclusive('\n')
+            .map(|l| monitor.line(l))
+            .collect()
+    }
+
+    #[test]
+    fn a_forbidden_line_stops_every_kind_of_scenario_at_once() {
+        // Sans code attendu : refus puis démarrage quand même.
+        let wx = named("wx-segment");
+        assert_eq!(
+            watched(&wx, "BdsDxe: starting\nboot: ok\n"),
+            [Watch::Continue, Watch::Stop]
+        );
+        // Avec code attendu : menu affiché alors qu'il est interdit.
+        let boot = named("boot");
+        assert_eq!(
+            watched(&boot, "silex 1.2.3\nSilex boot menu\n"),
+            [Watch::Continue, Watch::Stop]
+        );
+        // Arrêt de QEMU par lui-même attendu (triple faute).
+        let lowhalf = named("lowhalf");
+        assert_eq!(
+            watched(&lowhalf, "lowhalf: probing\nlowhalf: STILL MAPPED\n"),
+            [Watch::Continue, Watch::Stop]
+        );
+    }
+
+    #[test]
+    fn met_expectations_start_a_grace_period_only_without_an_exit_code() {
+        let wx = named("wx-segment");
+        let out = format!("{WX_REFUSAL}\n{FIRMWARE_LOAD_FAILED} Boot0002: Load Error\nmore\n");
+        assert_eq!(
+            watched(&wx, &out),
+            [Watch::Continue, Watch::StopAfter(GRACE), Watch::Continue]
+        );
+        // Code de sortie attendu : on attend la fin de QEMU.
+        let boot = named("boot");
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
+                   paging: physmap aliases checked\n\
+                   paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
+        assert!(watched(&boot, out).iter().all(|w| *w == Watch::Continue));
+    }
+
+    #[test]
+    fn the_monitor_follows_the_expectations_like_check_output() {
+        let wx = named("wx-segment");
+        // Dans le désordre : jamais satisfaites.
+        let out = format!("{FIRMWARE_LOAD_FAILED} Boot0002: Load Error\n{WX_REFUSAL}\n");
+        assert!(check_output(&out, &wx.expects).is_err());
+        assert!(watched(&wx, &out).iter().all(|w| *w == Watch::Continue));
+    }
+
+    #[test]
+    fn the_grace_period_is_two_seconds() {
+        assert_eq!(GRACE, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn refusal_scenarios_wait_for_the_firmware_to_report_the_failure() {
+        for name in ["corrupt-kernel", "lowhalf-segment", "wx-segment", "la57"] {
+            let s = named(name);
+            assert_eq!(s.exit_code, None, "{name}");
+            assert_eq!(
+                s.expects.last(),
+                Some(&contains(FIRMWARE_LOAD_FAILED)),
+                "{name}"
+            );
+            assert!(s.forbids.contains(&"boot: ok"), "{name}");
+        }
+        // Le refus seul, sans le retour du chargeur au micrologiciel : non.
+        let s = named("corrupt-kernel");
+        let refused = "boot: error: bad ELF magic\n";
+        assert!(verdict(&s, refused, &RunEnd::Matched, &[]).is_err());
+        let failed = format!("{refused}{FIRMWARE_LOAD_FAILED} Boot0002 \"x\": Load Error\n");
+        assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_stopped_run_names_the_forbidden_text() {
+        let s = named("corrupt-kernel");
+        let out = "boot: error: bad ELF magic\nboot: ok\n";
+        let err = verdict(&s, out, &RunEnd::Stopped, &[]).unwrap_err();
+        assert!(
+            err.contains("texte interdit") && err.contains("boot: ok"),
+            "{err}"
+        );
+        // Même après un délai dépassé, le texte interdit est le diagnostic.
+        let err = verdict(&s, out, &RunEnd::TimedOut, &[]).unwrap_err();
+        assert!(err.contains("boot: ok"), "{err}");
+        // Un arrêt immédiat sans texte interdit n'est jamais un succès.
+        let ok = format!("boot: error: bad ELF magic\n{FIRMWARE_LOAD_FAILED} x\n");
+        assert!(verdict(&s, &ok, &RunEnd::Stopped, &[]).is_err());
     }
 
     #[test]
@@ -1175,10 +1340,12 @@ mod tests {
     fn lowhalf_segment_scenario_requires_the_reason() {
         let s = named("lowhalf-segment");
         assert_eq!(s.kernel_image, KernelImage::LowerHalfSegment);
-        let out = "boot: error: cannot map kernel: segment below kernel base\nboot: freed\n";
-        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
-        let bare = "boot: error: cannot map kernel\nboot: freed\n";
-        assert!(verdict(&s, bare, &RunEnd::Matched, &[]).is_err());
+        let out = format!(
+            "boot: error: cannot map kernel: segment below kernel base\nboot: freed\n{FAILED}"
+        );
+        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
+        let bare = format!("boot: error: cannot map kernel\nboot: freed\n{FAILED}");
+        assert!(verdict(&s, &bare, &RunEnd::Matched, &[]).is_err());
     }
 
     #[test]
@@ -1187,8 +1354,8 @@ mod tests {
             .into_iter()
             .find(|s| s.name == "corrupt-kernel")
             .unwrap();
-        let out = "boot: error: bad ELF magic\n";
-        assert!(verdict(&s, out, &RunEnd::Matched, &[]).is_ok());
+        let out = format!("boot: error: bad ELF magic\n{FAILED}");
+        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         assert!(verdict(&s, "", &RunEnd::Matched, &[]).is_err());
     }
 }

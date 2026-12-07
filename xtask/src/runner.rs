@@ -11,10 +11,27 @@ use std::time::{Duration, Instant};
 pub enum RunEnd {
     /// Le processus s'est terminé de lui-même (−1 s'il a été tué par un signal).
     Exited(i32),
-    /// `done` a renvoyé vrai ; le processus a été tué.
+    /// L'observateur a demandé l'arrêt après un délai de grâce
+    /// ([`Watch::StopAfter`]), écoulé ; le processus a été tué.
     Matched,
+    /// L'observateur a demandé l'arrêt immédiat ([`Watch::Stop`]) ; le
+    /// processus a été tué.
+    Stopped,
     /// Le délai est écoulé ; le processus a été tué.
     TimedOut,
+}
+
+/// Décision de l'observateur après chaque ligne reçue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watch {
+    /// Continuer à lire.
+    Continue,
+    /// Tuer le processus tout de suite.
+    Stop,
+    /// Continuer à lire pendant ce délai de grâce, puis tuer le processus ;
+    /// seule la première demande compte, et un [`Watch::Stop`] reçu entre
+    /// temps l'emporte.
+    StopAfter(Duration),
 }
 
 /// Résultat d'une exécution.
@@ -39,28 +56,37 @@ fn kill_and_wait(child: &mut Child) -> io::Result<()> {
     child.wait().map(|_| ())
 }
 
-/// Délai laissé au fil de lecture pour remettre la fin de la sortie d'un
-/// processus tué (les octets restés dans le tube).
+/// Délai total laissé au fil de lecture pour remettre la fin de la sortie
+/// d'un processus tué (les octets restés dans le tube).
 const DRAIN: Duration = Duration::from_millis(500);
 
 /// Tue le processus, attend sa fin, puis ajoute à `output` ce qui restait à
-/// lire : les dernières lignes ne sont pas perdues.
+/// lire, pendant `DRAIN` au plus en tout : les dernières lignes ne sont pas
+/// perdues, et un descendant qui garderait la sortie ouverte en écrivant
+/// sans cesse n'allonge pas l'attente.
 fn kill_and_drain(
     child: &mut Child,
     rx: &Receiver<Vec<u8>>,
     output: &mut String,
 ) -> io::Result<()> {
     kill_and_wait(child)?;
-    while let Ok(line) = rx.recv_timeout(DRAIN) {
-        output.push_str(&String::from_utf8_lossy(&line));
+    let deadline = Instant::now() + DRAIN;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(line) => output.push_str(&String::from_utf8_lossy(&line)),
+            Err(_) => return Ok(()),
+        }
     }
-    Ok(())
 }
 
 /// Texte écrit une fois sur l'entrée standard du processus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Input {
-    /// Doit apparaître dans la sortie reçue après l'envoi du texte précédent
+    /// Doit apparaître dans une ligne reçue après l'envoi du texte précédent
     /// (depuis le début pour le premier) ; vide : aussitôt.
     pub trigger: &'static str,
     /// Attente entre l'apparition du déclencheur et l'envoi.
@@ -85,19 +111,20 @@ impl Input {
     }
 }
 
-/// Lance `cmd` (erreur héritée, sortie capturée ligne à ligne). `done` reçoit
-/// la sortie cumulée après chaque ligne ; renvoyer vrai arrête et tue le
-/// processus. Les textes de `input` sont écrits dans l'ordre sur l'entrée
-/// standard, chacun une fois, `wait` après l'apparition de son déclencheur
-/// dans la sortie reçue depuis l'envoi du précédent ; sans `input`, l'entrée
-/// standard est nulle. Si une écriture échoue, le processus est tué et
-/// l'erreur contient la sortie recueillie. Renvoie la raison de l'arrêt, la
-/// sortie capturée et la place de chaque envoi dans cette sortie.
+/// Lance `cmd` (erreur héritée, sortie capturée ligne à ligne). `watch`
+/// reçoit chaque ligne une seule fois, dans l'ordre (la sortie cumulée n'est
+/// jamais relue) et décide de la suite ([`Watch`]). Les textes de `input`
+/// sont écrits dans l'ordre sur l'entrée standard, chacun une fois, `wait`
+/// après l'apparition de son déclencheur dans une ligne reçue depuis l'envoi
+/// du précédent ; sans `input`, l'entrée standard est nulle. Si une écriture
+/// échoue, le processus est tué et l'erreur contient la sortie recueillie.
+/// Renvoie la raison de l'arrêt, la sortie capturée et la place de chaque
+/// envoi dans cette sortie.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
     input: &[Input],
-    done: &mut dyn FnMut(&str) -> bool,
+    watch: &mut dyn FnMut(&str) -> Watch,
 ) -> io::Result<Run> {
     let stdin = if !input.is_empty() {
         Stdio::piped()
@@ -113,13 +140,12 @@ pub fn run_with_timeout(
     // Gardée ouverte jusqu'à la fin : une fin de fichier pourrait arrêter
     // la lecture de la console série de QEMU.
     let mut child_stdin = child.stdin.take();
-    let mut pending_input = input.iter();
-    // Début de la sortie où chercher le déclencheur du texte suivant.
-    let mut search_from = 0;
-    // Instant où ce déclencheur est apparu.
+    let mut pending_input = input.iter().peekable();
+    // Instant où le déclencheur du texte suivant est apparu.
     let mut triggered_at: Option<Instant> = None;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    // Fil détaché : il s'arrête à la fermeture du tube (mort du processus).
+    // Fil détaché : il s'arrête à la fermeture du tube (mort du processus)
+    // ou dès que plus personne ne lit.
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
@@ -136,6 +162,8 @@ pub fn run_with_timeout(
     });
 
     let deadline = Instant::now() + timeout;
+    // Fin du délai de grâce demandé par `watch`, s'il y en a un.
+    let mut stop_at: Option<Instant> = None;
     let mut output = String::new();
     let mut sent_at = Vec::new();
     let finish = |end, output, sent_at| {
@@ -146,47 +174,36 @@ pub fn run_with_timeout(
         })
     };
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        let now = Instant::now();
+        if now >= deadline {
             kill_and_drain(&mut child, &rx, &mut output)?;
             return finish(RunEnd::TimedOut, output, sent_at);
         }
-        let received = rx.recv_timeout(remaining.min(POLL));
-        if let Ok(line) = &received {
-            output.push_str(&String::from_utf8_lossy(line));
+        if stop_at.is_some_and(|at| now >= at) {
+            kill_and_drain(&mut child, &rx, &mut output)?;
+            return finish(RunEnd::Matched, output, sent_at);
         }
-        // Après chaque ligne comme à chaque attente vide : un envoi différé
-        // part même si le processus n'écrit plus rien.
-        if let Some(next) = pending_input.clone().next() {
-            if triggered_at.is_none() && output[search_from..].contains(next.trigger) {
-                triggered_at = Some(Instant::now());
-            }
-            if triggered_at.is_some_and(|at| at.elapsed() >= next.wait) {
-                pending_input.next();
-                search_from = output.len();
-                sent_at.push(output.len());
-                triggered_at = None;
-                let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
-                    pipe.write_all(next.text.as_bytes())?;
-                    pipe.flush()
-                });
-                if let Err(err) = written {
-                    kill_and_drain(&mut child, &rx, &mut output)?;
-                    return Err(io::Error::new(
-                        err.kind(),
-                        format!(
-                            "écriture sur l'entrée standard impossible ({err})\n\
-                             --- sortie ---\n{output}--- fin ---"
-                        ),
-                    ));
+        let until = stop_at.map_or(deadline, |at| at.min(deadline));
+        match rx.recv_timeout(until.saturating_duration_since(now).min(POLL)) {
+            Ok(bytes) => {
+                let line = String::from_utf8_lossy(&bytes);
+                output.push_str(&line);
+                if triggered_at.is_none()
+                    && pending_input
+                        .peek()
+                        .is_some_and(|next| line.contains(next.trigger))
+                {
+                    triggered_at = Some(Instant::now());
                 }
-            }
-        }
-        match received {
-            Ok(_) => {
-                if done(&output) {
-                    kill_and_wait(&mut child)?;
-                    return finish(RunEnd::Matched, output, sent_at);
+                match watch(&line) {
+                    Watch::Continue => {}
+                    Watch::Stop => {
+                        kill_and_drain(&mut child, &rx, &mut output)?;
+                        return finish(RunEnd::Stopped, output, sent_at);
+                    }
+                    Watch::StopAfter(grace) => {
+                        stop_at.get_or_insert(Instant::now() + grace);
+                    }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -196,6 +213,34 @@ pub fn run_with_timeout(
                     return finish(RunEnd::Exited(status.code().unwrap_or(-1)), output, sent_at);
                 }
                 thread::sleep(POLL);
+            }
+        }
+        // Après chaque ligne comme à chaque attente vide : un déclencheur
+        // vide est atteint aussitôt, et un envoi différé part même si le
+        // processus n'écrit plus rien.
+        let Some(next) = pending_input.peek().copied() else {
+            continue;
+        };
+        if triggered_at.is_none() && next.trigger.is_empty() {
+            triggered_at = Some(Instant::now());
+        }
+        if triggered_at.is_some_and(|at| at.elapsed() >= next.wait) {
+            pending_input.next();
+            sent_at.push(output.len());
+            triggered_at = None;
+            let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
+                pipe.write_all(next.text.as_bytes())?;
+                pipe.flush()
+            });
+            if let Err(err) = written {
+                kill_and_drain(&mut child, &rx, &mut output)?;
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!(
+                        "écriture sur l'entrée standard impossible ({err})\n\
+                         --- sortie ---\n{output}--- fin ---"
+                    ),
+                ));
             }
         }
     }
@@ -217,21 +262,29 @@ mod tests {
         let start = Instant::now();
         let mut sleep = Command::new("sleep");
         sleep.arg("60");
-        let Run { end, .. } =
-            run_with_timeout(sleep, Duration::from_millis(200), &[], &mut |_| false).unwrap();
+        let Run { end, .. } = run_with_timeout(sleep, Duration::from_millis(200), &[], &mut |_| {
+            Watch::Continue
+        })
+        .unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
-    fn run_with_timeout_stops_when_done_returns_true() {
+    fn run_with_timeout_stops_when_the_watcher_asks_for_it() {
         let Run {
             end, output: out, ..
         } = run_with_timeout(
             sh("echo hi; exec sleep 60"),
             Duration::from_secs(30),
             &[],
-            &mut |o| o.contains("hi"),
+            &mut |line| {
+                if line.contains("hi") {
+                    Watch::StopAfter(Duration::ZERO)
+                } else {
+                    Watch::Continue
+                }
+            },
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Matched));
@@ -241,7 +294,10 @@ mod tests {
     #[test]
     fn run_with_timeout_reports_exit_code() {
         let Run { end, .. } =
-            run_with_timeout(sh("exit 33"), Duration::from_secs(30), &[], &mut |_| false).unwrap();
+            run_with_timeout(sh("exit 33"), Duration::from_secs(30), &[], &mut |_| {
+                Watch::Continue
+            })
+            .unwrap();
         assert!(matches!(end, RunEnd::Exited(33)));
     }
 
@@ -253,7 +309,7 @@ mod tests {
             sh("echo ready; read x; echo got $x"),
             Duration::from_secs(30),
             &[Input::on("ready", "2\n")],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
@@ -268,7 +324,7 @@ mod tests {
             sh("echo ready; read a; echo first $a; read b; echo second $b"),
             Duration::from_secs(30),
             &[Input::on("ready", "1\n"), Input::on("first", "2\n")],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
@@ -284,7 +340,7 @@ mod tests {
             sh("echo ready; read a; echo got $a"),
             Duration::from_secs(30),
             &[Input::on("ready", "1\n").after_waiting(Duration::from_millis(600))],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
@@ -303,7 +359,7 @@ mod tests {
                 Input::on("ready", "1\n"),
                 Input::on("", "2\n").after_waiting(Duration::from_millis(100)),
             ],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
@@ -320,7 +376,7 @@ mod tests {
             sh("echo alpha; echo ready; read a; echo first $a; read b; echo second $b"),
             Duration::from_secs(2),
             &[Input::on("ready", "1\n"), Input::on("alpha", "2\n")],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
@@ -333,7 +389,7 @@ mod tests {
             sh("echo ready; read a; echo got $a; echo more; read b; echo got $b"),
             Duration::from_secs(30),
             &[Input::on("ready", "1\n"), Input::on("more", "2\n")],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert_eq!(run.end, RunEnd::Exited(0));
@@ -347,7 +403,7 @@ mod tests {
             sh("echo ready; read a; echo got $a"),
             Duration::from_secs(30),
             &[Input::on("ready", "1\n"), Input::on("absent", "2\n")],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert_eq!(run.sent_at, [6]);
@@ -360,7 +416,7 @@ mod tests {
             sh("exec 0<&-; echo ready; exec sleep 60"),
             Duration::from_secs(30),
             &[Input::on("ready", "2")],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap_err();
         let message = err.to_string();
@@ -378,11 +434,138 @@ mod tests {
             sh("printf last; exec sleep 60"),
             Duration::from_millis(500),
             &[],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
         assert_eq!(out, "last");
+    }
+
+    /// Observateur : arrêt immédiat sur une ligne contenant `stop`, délai
+    /// de grâce `grace` à partir d'une ligne contenant `matched`.
+    fn watcher(
+        stop: &'static str,
+        matched: &'static str,
+        grace: Duration,
+    ) -> impl FnMut(&str) -> Watch {
+        move |line| {
+            if line.contains(stop) {
+                Watch::Stop
+            } else if line.contains(matched) {
+                Watch::StopAfter(grace)
+            } else {
+                Watch::Continue
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_kills_the_process_at_once() {
+        let start = Instant::now();
+        let run = run_with_timeout(
+            sh("echo ok; echo forbidden; exec sleep 60"),
+            Duration::from_secs(30),
+            &[],
+            &mut watcher("forbidden", "never", Duration::ZERO),
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Stopped);
+        assert_eq!(run.output, "ok\nforbidden\n");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn output_keeps_being_read_during_the_grace_period() {
+        let start = Instant::now();
+        let run = run_with_timeout(
+            sh("echo ready; sleep 0.2; echo late; exec sleep 60"),
+            Duration::from_secs(30),
+            &[],
+            &mut watcher("forbidden", "ready", Duration::from_millis(800)),
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Matched);
+        assert_eq!(run.output, "ready\nlate\n");
+        assert!(start.elapsed() >= Duration::from_millis(800));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_stop_during_the_grace_period_wins() {
+        let run = run_with_timeout(
+            sh("echo ready; sleep 0.2; echo forbidden; exec sleep 60"),
+            Duration::from_secs(30),
+            &[],
+            &mut watcher("forbidden", "ready", Duration::from_secs(10)),
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Stopped);
+        assert!(run.output.ends_with("forbidden\n"), "{}", run.output);
+    }
+
+    #[test]
+    fn only_the_first_grace_request_counts() {
+        // Chaque ligne redemande une grâce de 600 ms : la fin reste fixée
+        // par la première, la sortie continuant toutes les 100 ms.
+        let start = Instant::now();
+        let run = run_with_timeout(
+            sh("while :; do echo tick; sleep 0.1; done"),
+            Duration::from_secs(30),
+            &[],
+            &mut |_| Watch::StopAfter(Duration::from_millis(600)),
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Matched);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_process_ending_during_the_grace_period_is_an_exit() {
+        let run = run_with_timeout(
+            sh("echo ready; exit 7"),
+            Duration::from_secs(30),
+            &[],
+            &mut watcher("forbidden", "ready", Duration::from_secs(10)),
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Exited(7));
+    }
+
+    #[test]
+    fn the_watcher_sees_each_line_once_in_order() {
+        let mut seen = Vec::new();
+        let run = run_with_timeout(
+            sh("echo a; echo b; printf c"),
+            Duration::from_secs(30),
+            &[],
+            &mut |line| {
+                seen.push(line.to_string());
+                Watch::Continue
+            },
+        )
+        .unwrap();
+        assert_eq!(run.end, RunEnd::Exited(0));
+        assert_eq!(seen, ["a\n", "b\n", "c"]);
+    }
+
+    #[test]
+    fn draining_after_a_kill_has_an_overall_deadline() {
+        // Un petit-enfant garde la sortie ouverte et écrit sans cesse après
+        // la mort du processus : la vidange ne doit pas le suivre sans fin.
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let run = run_with_timeout(
+                sh("(for i in $(seq 1 400); do echo x; sleep 0.05; done) & exec sleep 60"),
+                Duration::from_millis(300),
+                &[],
+                &mut |_| Watch::Continue,
+            );
+            let _ = tx.send(run.map(|r| r.end));
+        });
+        let end = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("la vidange ne s'arrête pas");
+        assert_eq!(end.unwrap(), RunEnd::TimedOut);
     }
 
     #[test]
@@ -393,7 +576,7 @@ mod tests {
             sh("echo a; echo b; exit 0"),
             Duration::from_secs(30),
             &[],
-            &mut |_| false,
+            &mut |_| Watch::Continue,
         )
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
