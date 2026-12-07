@@ -273,6 +273,10 @@ pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
 /// vive) n'est pas dans la projection physique.
 pub const NON_RAM_UNMAPPED: &str = "paging: physmap excludes non-RAM (0xa0000 unmapped)";
 
+/// Ligne du noyau : carte tronquée, le contrôle de `0xA0000` est sauté
+/// (une région de mémoire vive qui le contenait a pu être perdue).
+pub const NON_RAM_SKIPPED_TRUNCATED: &str = "paging: physmap non-RAM check skipped (map truncated)";
+
 /// Ligne du noyau : la première et la dernière page de chaque région
 /// `Usable` sont dans la projection physique.
 pub const USABLE_MAPPED: &str = "paging: usable regions mapped";
@@ -587,13 +591,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("memory: map truncated"),
                 contains("paging: lower half unmapped"),
                 contains("paging: physmap aliases checked"),
-                contains(NON_RAM_UNMAPPED),
+                contains(NON_RAM_SKIPPED_TRUNCATED),
                 contains(USABLE_MAPPED),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE, UNMAPPED_RESERVED],
+            forbids: vec![MENU_TITLE, UNMAPPED_RESERVED, NON_RAM_UNMAPPED],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1169,9 +1173,19 @@ mod tests {
         assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked\n\
-                   paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
+                   paging: physmap non-RAM check skipped (map truncated)\n\
                    paging: usable regions mapped\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
+        // conclu sur une carte incomplète.
+        let checked = out.replace(
+            "paging: physmap non-RAM check skipped (map truncated)",
+            NON_RAM_UNMAPPED,
+        );
+        let err = verdict(&s, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains(NON_RAM_UNMAPPED), "{err}");
+        let listed = out.replace("(map truncated)", "(0xa0000 listed as RAM)");
+        assert!(verdict(&s, &listed, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         // Sans troncature, le scénario échoue : la ligne est ce qu'il prouve.
         let whole = out.replace("memory: map truncated\n", "");
         assert!(verdict(&s, &whole, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
