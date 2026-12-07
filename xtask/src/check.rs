@@ -35,14 +35,29 @@ pub struct Binaries {
     pub testos: bool,
 }
 
-/// `cargo clippy -p <package> --target <target> -- -D warnings`.
-fn clippy_target(name: &'static str, package: &str, target: &str) -> Step {
+/// `cargo <command> --locked --target-dir <target_dir>` suivi de `rest` :
+/// chaque appel de cargo qui compile refuse de modifier `Cargo.lock` et
+/// écrit dans le dossier cible de `xtask` (voir `build::target_dir`), quel
+/// que soit `CARGO_TARGET_DIR`.
+fn cargo_args(command: &[&str], target_dir: &Path, rest: &[&str]) -> Vec<String> {
+    let mut args = strings(command);
+    args.extend(strings(&["--locked", "--target-dir"]));
+    args.push(target_dir.display().to_string());
+    args.extend(strings(rest));
+    args
+}
+
+/// `cargo clippy --locked --target-dir <dir> -p <package> --target <target>
+/// -- -D warnings`.
+fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &Path) -> Step {
     Step {
         name,
         program: "cargo",
-        args: strings(&[
-            "clippy", "-p", package, "--target", target, "--", "-D", "warnings",
-        ]),
+        args: cargo_args(
+            &["clippy"],
+            target_dir,
+            &["-p", package, "--target", target, "--", "-D", "warnings"],
+        ),
         needs_libs: false,
     }
 }
@@ -53,9 +68,14 @@ fn clippy_target(name: &'static str, package: &str, target: &str) -> Step {
 ///
 /// Les étapes `clippy-kernel`, `clippy-boot` et `qemu-test` ne sont présentes
 /// que si les crates `kernel/` et `boot/` existent ; `clippy-testos` que si
-/// `test/testos/` existe.
-pub fn steps(lib_dirs: &[String], binaries: Binaries) -> Vec<Step> {
-    let mut miri = strings(&[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"]);
+/// `test/testos/` existe. Toutes sauf `fmt` passent `--locked` et
+/// `--target-dir <target_dir>` à cargo.
+pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<Step> {
+    let mut miri = cargo_args(
+        &[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"],
+        target_dir,
+        &[],
+    );
     for dir in lib_dirs {
         miri.push("-p".to_string());
         miri.push(package_name(dir));
@@ -70,20 +90,17 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries) -> Vec<Step> {
         Step {
             name: "clippy-host",
             program: "cargo",
-            args: strings(&[
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ]),
+            args: cargo_args(
+                &["clippy"],
+                target_dir,
+                &["--workspace", "--all-targets", "--", "-D", "warnings"],
+            ),
             needs_libs: false,
         },
         Step {
             name: "test-host",
             program: "cargo",
-            args: strings(&["test"]),
+            args: cargo_args(&["test"], target_dir, &[]),
             needs_libs: false,
         },
         Step {
@@ -98,11 +115,13 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries) -> Vec<Step> {
             "clippy-kernel",
             "silex-kernel",
             "x86_64-unknown-none",
+            target_dir,
         ));
         steps.push(clippy_target(
             "clippy-boot",
             "silex-boot",
             "x86_64-unknown-uefi",
+            target_dir,
         ));
     }
     if binaries.testos {
@@ -110,13 +129,14 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries) -> Vec<Step> {
             "clippy-testos",
             "silex-testos",
             "x86_64-unknown-uefi",
+            target_dir,
         ));
     }
     if binaries.kernel_and_boot {
         steps.push(Step {
             name: "qemu-test",
             program: "cargo",
-            args: strings(&["run", "-p", "xtask", "--", "test"]),
+            args: cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
             needs_libs: false,
         });
     }
@@ -154,7 +174,7 @@ pub fn run() -> ExitCode {
             && root.join("boot/Cargo.toml").is_file(),
         testos: root.join("test/testos/Cargo.toml").is_file(),
     };
-    for step in steps(&lib_dirs, binaries) {
+    for step in steps(&lib_dirs, binaries, &crate::build::target_dir()) {
         if step.needs_libs && lib_dirs.is_empty() {
             println!("==> {} : sautée (aucune crate dans lib/)", step.name);
             continue;
@@ -199,7 +219,10 @@ mod tests {
     };
 
     fn names(binaries: Binaries) -> Vec<&'static str> {
-        steps(&[], binaries).iter().map(|s| s.name).collect()
+        steps(&[], binaries, Path::new("/w/target"))
+            .iter()
+            .map(|s| s.name)
+            .collect()
     }
 
     #[test]
@@ -243,19 +266,40 @@ mod tests {
                 "qemu-test"
             ]
         );
-        let clippy = steps(&[], ALL)
+        let clippy = steps(&[], ALL, Path::new("/w/target"))
             .into_iter()
             .find(|s| s.name == "clippy-testos")
             .unwrap();
         assert_eq!(
             clippy.args.join(" "),
-            "clippy -p silex-testos --target x86_64-unknown-uefi -- -D warnings"
+            "clippy --locked --target-dir /w/target -p silex-testos --target x86_64-unknown-uefi \
+             -- -D warnings"
         );
     }
 
     #[test]
+    fn every_cargo_step_but_fmt_is_locked_and_names_the_target_directory() {
+        for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
+            let args = s.args.join(" ");
+            if s.name == "fmt" {
+                // `cargo fmt` ne compile rien : ni l'un ni l'autre n'existe.
+                assert!(!args.contains("--locked"), "{args}");
+                continue;
+            }
+            assert!(
+                args.contains("--locked --target-dir /w/target"),
+                "{}: {args}",
+                s.name
+            );
+            // Avant `--` (arguments de cargo, pas du programme lancé).
+            let cargo_part = args.split(" -- ").next().unwrap();
+            assert!(cargo_part.contains("--locked"), "{}: {args}", s.name);
+        }
+    }
+
+    #[test]
     fn miri_is_the_only_step_using_nightly() {
-        for s in steps(&[], ALL) {
+        for s in steps(&[], ALL, Path::new("/w/target")) {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
             assert_eq!(nightly, s.name == "miri");
         }
@@ -264,11 +308,12 @@ mod tests {
     #[test]
     fn miri_targets_silex_prefixed_packages_of_each_lib_dir() {
         let dirs = vec!["elf".to_string(), "paging".to_string()];
-        let miri = steps(&dirs, NONE)
+        let miri = steps(&dirs, NONE, Path::new("/w/target"))
             .into_iter()
             .find(|s| s.name == "miri")
             .unwrap();
-        let tail = &miri.args[3..];
+        let first = miri.args.iter().position(|a| a == "-p").unwrap();
+        let tail = &miri.args[first..];
         assert_eq!(tail, ["-p", "silex-elf", "-p", "silex-paging"]);
     }
 }

@@ -59,8 +59,62 @@ fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
     flags.join(&ENCODED_SEPARATOR.to_string())
 }
 
+/// Dossier cible de cargo pour toutes les compilations lancées par `xtask`,
+/// et d'où il lit les artefacts : `<racine>/target`. Passé explicitement à
+/// cargo (`--target-dir`), il ne dépend ni de `CARGO_TARGET_DIR` ni d'une
+/// configuration de cargo : `xtask` lit toujours ce que cargo vient
+/// d'écrire, jamais un binaire périmé laissé ailleurs.
+pub fn target_dir() -> PathBuf {
+    workspace_root().join("target")
+}
+
+/// Dossier cible d'une construction avec `features` : `target` lui-même
+/// pour une construction simple (sans fonctionnalité), sinon
+/// `target/variants/<f1+f2…>` (noms triés, sans doublon). Chaque variante
+/// (auto-tests du noyau ou du chargeur, modes d'inscription de testos) a
+/// ainsi ses propres artefacts : les chemins que lisent `build`, `run` et
+/// `dist` ne sont écrits que par des constructions simples, même quand un
+/// `test` tourne en parallèle.
+fn variant_target_dir(target: &Path, features: &[&str]) -> PathBuf {
+    if features.is_empty() {
+        return target.to_path_buf();
+    }
+    let mut names = features.to_vec();
+    names.sort_unstable();
+    names.dedup();
+    target.join("variants").join(names.join("+"))
+}
+
+/// Arguments de `cargo` pour compiler `package` en `--release` pour
+/// `target`, avec `features`, dans `target_dir` ; `--locked` : jamais de
+/// mise à jour implicite de `Cargo.lock`.
+fn cargo_build_args(
+    package: &str,
+    target: &str,
+    features: &[&str],
+    target_dir: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = ["build", "--release", "--locked", "--target-dir"]
+        .map(String::from)
+        .to_vec();
+    args.push(target_dir.display().to_string());
+    args.extend(["-p", package, "--target", target].map(String::from));
+    if !features.is_empty() {
+        args.push("--features".to_string());
+        args.push(features.join(","));
+    }
+    args
+}
+
+/// Artefact `artifact` d'une compilation `--release` pour `target` dans
+/// `target_dir`.
+fn artifact_path(target_dir: &Path, target: &str, artifact: &str) -> PathBuf {
+    target_dir.join(target).join("release").join(artifact)
+}
+
 /// Compile `package` en `--release` pour `target` (avec `envs` en plus dans
-/// l'environnement de cargo) et renvoie l'artefact.
+/// l'environnement de cargo), dans le dossier cible de sa variante
+/// (`variant_target_dir`), et renvoie l'artefact.
 fn cargo_build(
     dir: &str,
     package: &str,
@@ -71,24 +125,18 @@ fn cargo_build(
 ) -> io::Result<Vec<u8>> {
     let root = workspace_root();
     require_crate(&root, dir)?;
-    let mut cmd = Command::new("cargo");
-    cmd.current_dir(&root)
-        .args(["build", "--release", "-p", package, "--target", target])
-        .envs(envs.iter().copied());
-    if !features.is_empty() {
-        cmd.args(["--features", &features.join(",")]);
-    }
-    if !cmd.status()?.success() {
+    let target_dir = variant_target_dir(&target_dir(), features);
+    let status = Command::new("cargo")
+        .current_dir(&root)
+        .args(cargo_build_args(package, target, features, &target_dir))
+        .envs(envs.iter().copied())
+        .status()?;
+    if !status.success() {
         return Err(io::Error::other(format!(
             "la compilation de {package} a échoué"
         )));
     }
-    fs::read(
-        root.join("target")
-            .join(target)
-            .join("release")
-            .join(artifact),
-    )
+    fs::read(artifact_path(&target_dir, target, artifact))
 }
 
 /// Compile `silex-kernel` (avec ses fonctionnalités) et renvoie l'ELF.
@@ -135,7 +183,7 @@ pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
 
 /// Dossier racine des ESP : `target/esp`.
 pub fn esp_root() -> PathBuf {
-    workspace_root().join("target").join("esp")
+    target_dir().join("esp")
 }
 
 /// Supprime le dossier `dir` et son contenu s'il existe ; son absence n'est
@@ -270,6 +318,52 @@ pub fn assemble_esp(
     write_esp(esp_dir, &files)
 }
 
+/// Fichiers (chemins relatifs, séparateur `/`, triés) sous `dir`.
+fn files_under(dir: &Path) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in fs::read_dir(&current)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path.strip_prefix(dir).map_err(io::Error::other)?;
+                found.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Vérifie que l'ESP `esp_dir` contient exactement le chargeur `boot` et le
+/// noyau `kernel` (ceux que l'appelant vient de construire), et rien
+/// d'autre ; sinon une erreur qui nomme le premier fichier en cause.
+pub fn verify_plain_esp(esp_dir: &Path, boot: &[u8], kernel: &[u8]) -> io::Result<()> {
+    let expected = [
+        (esp_path(FALLBACK_LOADER_PATH), boot),
+        (esp_path(KERNEL_PATH), kernel),
+    ];
+    for file in files_under(esp_dir)? {
+        match expected.iter().find(|(path, _)| *path == file) {
+            Some((_, content)) if fs::read(esp_dir.join(&file))? == *content => {}
+            Some(_) => {
+                return Err(io::Error::other(format!(
+                    "{file} n'est pas le binaire construit à l'instant"
+                )));
+            }
+            None => return Err(io::Error::other(format!("{file} n'a rien à faire là"))),
+        }
+    }
+    for (path, _) in &expected {
+        if !esp_dir.join(path).is_file() {
+            return Err(io::Error::other(format!("{path} manque")));
+        }
+    }
+    Ok(())
+}
+
 /// Assemble l'ESP d'inscription : `silex-testos` en `EFI/BOOT/BOOTX64.EFI`.
 pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
     write_esp(esp_dir, &[(&esp_path(FALLBACK_LOADER_PATH), testos)])
@@ -325,6 +419,94 @@ mod tests {
         assert!(
             err.to_string().contains("kernel") && err.to_string().contains("n'existe pas encore")
         );
+    }
+
+    #[test]
+    fn plain_builds_use_the_target_directory_itself() {
+        let target = Path::new("/w/target");
+        assert_eq!(variant_target_dir(target, &[]), target);
+    }
+
+    #[test]
+    fn each_feature_set_has_its_own_directory_under_variants() {
+        let target = Path::new("/w/target");
+        assert_eq!(
+            variant_target_dir(target, &["selftest"]),
+            Path::new("/w/target/variants/selftest")
+        );
+        // Même ensemble, même dossier, quel que soit l'ordre.
+        assert_eq!(
+            variant_target_dir(target, &["b", "a"]),
+            variant_target_dir(target, &["a", "b"])
+        );
+        assert_ne!(
+            variant_target_dir(target, &["a"]),
+            variant_target_dir(target, &["a", "b"])
+        );
+    }
+
+    #[test]
+    fn no_scenario_variant_writes_the_plain_artifacts() {
+        // Ce que lisent `build`, `run` et `dist` (et le scénario `boot`) :
+        // le dossier des constructions simples. Aucune construction avec
+        // fonctionnalités, celles des scénarios comprises, n'y écrit.
+        let target = target_dir();
+        for s in crate::scenario::scenarios("1.2.3") {
+            let testos = s.testos.map_or(&[][..], |t| t.features);
+            for features in [s.kernel_features, s.boot_features, testos] {
+                let dir = variant_target_dir(&target, features);
+                assert_eq!(dir == target, features.is_empty(), "{}", s.name);
+                assert!(dir.starts_with(&target), "{}", s.name);
+            }
+        }
+    }
+
+    #[test]
+    fn nested_cargo_builds_are_locked_and_name_their_target_directory() {
+        let args = cargo_build_args(
+            "silex-boot",
+            BOOT_TARGET,
+            &["selftest", "selftest-la57"],
+            Path::new("/w/target/variants/x"),
+        );
+        assert_eq!(
+            args.join(" "),
+            "build --release --locked --target-dir /w/target/variants/x -p silex-boot \
+             --target x86_64-unknown-uefi --features selftest,selftest-la57"
+        );
+        let plain = cargo_build_args("silex-kernel", KERNEL_TARGET, &[], Path::new("/w/target"));
+        assert_eq!(
+            plain.join(" "),
+            "build --release --locked --target-dir /w/target -p silex-kernel \
+             --target x86_64-unknown-none"
+        );
+    }
+
+    #[test]
+    fn artifacts_are_read_where_cargo_was_told_to_write_them() {
+        assert_eq!(
+            artifact_path(Path::new("/w/target"), BOOT_TARGET, "silex-boot.efi"),
+            Path::new("/w/target/x86_64-unknown-uefi/release/silex-boot.efi")
+        );
+        assert_eq!(esp_root(), target_dir().join("esp"));
+        assert_eq!(target_dir(), workspace_root().join("target"));
+    }
+
+    #[test]
+    fn a_plain_esp_is_exactly_the_built_loader_and_kernel() {
+        let root = temp_dir("verify");
+        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, None).unwrap();
+        assert!(verify_plain_esp(&esp, b"boot", b"kernel").is_ok());
+        // Un autre chargeur (une variante écrite entre-temps) : refus.
+        let err = verify_plain_esp(&esp, b"other", b"kernel").unwrap_err();
+        assert!(err.to_string().contains("EFI/BOOT/BOOTX64.EFI"), "{err}");
+        let err = verify_plain_esp(&esp, b"boot", b"other").unwrap_err();
+        assert!(err.to_string().contains("silex/kernel.elf"), "{err}");
+        // Un fichier de plus (testos d'un scénario) : refus aussi.
+        assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, Some(b"t")).unwrap();
+        let err = verify_plain_esp(&esp, b"boot", b"kernel").unwrap_err();
+        assert!(err.to_string().contains("EFI/testos/testos.efi"), "{err}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

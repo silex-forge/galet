@@ -113,10 +113,7 @@ struct Firmware {
 fn firmware(scenario: &Scenario) -> io::Result<Firmware> {
     let ovmf = ovmf::locate_ovmf(&|k| std::env::var_os(k), &|p| p.exists())
         .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
-    let vars = build::esp_root()
-        .parent()
-        .expect("target/esp a un parent")
-        .join(format!("ovmf-vars-{}.fd", scenario.name));
+    let vars = build::target_dir().join(format!("ovmf-vars-{}.fd", scenario.name));
     fresh_vars_copy(&ovmf.vars, &vars)?;
     Ok(Firmware {
         code: ovmf.code,
@@ -305,20 +302,33 @@ fn test_all(slow: bool) -> ExitCode {
     }
 }
 
-/// `dist` : archive de l'ESP `boot` dans `target/dist/`.
+/// `dist` : archive d'une ESP de Silex dans `target/dist/`.
+///
+/// Le chargeur et le noyau sont compilés ici même, sans fonctionnalité,
+/// juste avant l'archivage : leurs artefacts sont ceux du dossier des
+/// constructions simples, qu'aucune variante n'écrit
+/// (`build::variant_target_dir`). L'ESP est assemblée dans
+/// `target/dist/esp`, que seul `dist` écrit, puis relue : si elle n'est pas
+/// exactement ces deux binaires, rien n'est archivé.
 fn dist() -> io::Result<()> {
-    build_esp()?;
-    let dist_dir = build::esp_root()
-        .parent()
-        .expect("target/esp a un parent")
-        .join("dist");
-    fs::create_dir_all(&dist_dir)?;
+    let boot = build::build_boot(&[])?;
+    let kernel = build::build_kernel(&[])?;
+    let dist_dir = build::target_dir().join("dist");
+    let esp = build::assemble_esp(
+        &dist_dir.join("esp"),
+        &boot,
+        &kernel,
+        build::KernelImage::Built,
+        None,
+    )?;
+    build::verify_plain_esp(&esp, &boot, &kernel)
+        .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
     let status = Command::new("tar")
         .arg("-czf")
         .arg(&archive)
         .arg("-C")
-        .arg(build::esp_root().join("boot"))
+        .arg(&esp)
         .arg(".")
         .status()?;
     if !status.success() {
