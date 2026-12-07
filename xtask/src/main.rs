@@ -3,11 +3,13 @@
 
 mod build;
 mod check;
+mod docs;
 mod env;
 mod ovmf;
 mod qemu;
 mod runner;
 mod scenario;
+mod version;
 
 use std::fs;
 use std::io;
@@ -22,6 +24,18 @@ use scenario::{Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
+const USAGE: &str = "usage : cargo xtask <check|build|run|test [--slow]|dist|docs|bump <X.Y.Z>>";
+
+/// Code de sortie d'une commande dont l'erreur est un texte, affiché.
+fn report(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("erreur : {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,19 +46,29 @@ fn main() -> ExitCode {
         Some("test") => {
             return match slow_flag(&args[1..]) {
                 Ok(slow) => test_all(slow),
-                Err(err) => {
-                    eprintln!("erreur : {err}");
-                    ExitCode::FAILURE
-                }
+                Err(err) => report(Err(err)),
             };
         }
         Some("dist") => dist(),
+        Some("docs") => {
+            return report(docs::run(&check::workspace_root()));
+        }
+        Some("bump") => {
+            return report(match &args[1..] {
+                [version] => version::bump(&check::workspace_root(), version).map(|written| {
+                    for path in written {
+                        println!("version écrite : {}", path.display());
+                    }
+                }),
+                _ => Err("usage : cargo xtask bump <X.Y.Z>".to_string()),
+            });
+        }
         Some(other) => {
             eprintln!("commande inconnue : {other}");
             return ExitCode::FAILURE;
         }
         None => {
-            eprintln!("usage : cargo xtask <check|build|run|test [--slow]|dist>");
+            eprintln!("{USAGE}");
             return ExitCode::FAILURE;
         }
     };

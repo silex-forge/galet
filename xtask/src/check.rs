@@ -20,6 +20,28 @@ pub struct Step {
     pub args: Vec<String>,
     /// Étape sautée tant qu'il n'existe aucune crate `lib/*`.
     pub needs_libs: bool,
+    /// Étape sautée quand `docs/manual/` n'existe pas.
+    pub needs_manual: bool,
+}
+
+/// Ce qui existe dans le dépôt, dont dépendent certaines étapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Present {
+    /// Au moins une crate `lib/*`.
+    pub libs: bool,
+    /// Le dossier `docs/manual/`.
+    pub manual: bool,
+}
+
+/// Raison de sauter `step`, ou `None` pour l'exécuter.
+pub fn skip_reason(step: &Step, present: Present) -> Option<&'static str> {
+    if step.needs_libs && !present.libs {
+        Some("aucune crate dans lib/")
+    } else if step.needs_manual && !present.manual {
+        Some("pas de docs/manual/")
+    } else {
+        None
+    }
 }
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -59,12 +81,14 @@ fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &P
             &["-p", package, "--target", target, "--", "-D", "warnings"],
         ),
         needs_libs: false,
+        needs_manual: false,
     }
 }
 
 /// Étapes dans l'ordre d'exécution, en fonction des dossiers `lib/<dir>`
-/// existants. L'étape Miri est toujours présente ; `run` la saute s'il n'y a
-/// aucune crate de bibliothèque.
+/// existants. Les étapes Miri et `docs` sont toujours présentes ; `run`
+/// saute la première s'il n'y a aucune crate de bibliothèque, la seconde
+/// s'il n'y a pas de manuel (`skip_reason`).
 ///
 /// Les étapes `clippy-kernel`, `clippy-boot` et `qemu-test` ne sont présentes
 /// que si les crates `kernel/` et `boot/` existent ; `clippy-testos` que si
@@ -86,6 +110,7 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
             program: "cargo",
             args: strings(&["fmt", "--all", "--check"]),
             needs_libs: false,
+            needs_manual: false,
         },
         Step {
             name: "clippy-host",
@@ -96,18 +121,28 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
                 &["--workspace", "--all-targets", "--", "-D", "warnings"],
             ),
             needs_libs: false,
+            needs_manual: false,
         },
         Step {
             name: "test-host",
             program: "cargo",
             args: cargo_args(&["test"], target_dir, &[]),
             needs_libs: false,
+            needs_manual: false,
+        },
+        Step {
+            name: "docs",
+            program: "cargo",
+            args: cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "docs"]),
+            needs_libs: false,
+            needs_manual: true,
         },
         Step {
             name: "miri",
             program: "cargo",
             args: miri,
             needs_libs: true,
+            needs_manual: false,
         },
     ];
     if binaries.kernel_and_boot {
@@ -138,6 +173,7 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
             program: "cargo",
             args: cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
             needs_libs: false,
+            needs_manual: false,
         });
     }
     steps
@@ -174,9 +210,13 @@ pub fn run() -> ExitCode {
             && root.join("boot/Cargo.toml").is_file(),
         testos: root.join("test/testos/Cargo.toml").is_file(),
     };
+    let present = Present {
+        libs: !lib_dirs.is_empty(),
+        manual: root.join(crate::docs::MANUAL_DIR).is_dir(),
+    };
     for step in steps(&lib_dirs, binaries, &crate::build::target_dir()) {
-        if step.needs_libs && lib_dirs.is_empty() {
-            println!("==> {} : sautée (aucune crate dans lib/)", step.name);
+        if let Some(reason) = skip_reason(&step, present) {
+            println!("==> {} : sautée ({reason})", step.name);
             continue;
         }
         println!(
@@ -228,7 +268,7 @@ mod tests {
     #[test]
     fn check_runs_fmt_clippy_tests_then_miri_in_order() {
         let names = names(NONE);
-        assert_eq!(names, ["fmt", "clippy-host", "test-host", "miri"]);
+        assert_eq!(names, ["fmt", "clippy-host", "test-host", "docs", "miri"]);
     }
 
     #[test]
@@ -243,6 +283,7 @@ mod tests {
                 "fmt",
                 "clippy-host",
                 "test-host",
+                "docs",
                 "miri",
                 "clippy-kernel",
                 "clippy-boot",
@@ -259,6 +300,7 @@ mod tests {
                 "fmt",
                 "clippy-host",
                 "test-host",
+                "docs",
                 "miri",
                 "clippy-kernel",
                 "clippy-boot",
@@ -295,6 +337,48 @@ mod tests {
             let cargo_part = args.split(" -- ").next().unwrap();
             assert!(cargo_part.contains("--locked"), "{}: {args}", s.name);
         }
+    }
+
+    #[test]
+    fn the_docs_step_runs_the_xtask_docs_command_and_needs_the_manual() {
+        let docs = steps(&[], NONE, Path::new("/w/target"))
+            .into_iter()
+            .find(|s| s.name == "docs")
+            .unwrap();
+        assert_eq!(
+            docs.args.join(" "),
+            "run --locked --target-dir /w/target -p xtask -- docs"
+        );
+        assert!(docs.needs_manual && !docs.needs_libs);
+        let others = steps(&[], ALL, Path::new("/w/target"));
+        assert!(others.iter().filter(|s| s.needs_manual).count() == 1);
+    }
+
+    #[test]
+    fn a_step_is_skipped_only_when_what_it_needs_is_missing() {
+        let all = steps(&[], ALL, Path::new("/w/target"));
+        let by_name = |name: &str| all.iter().find(|s| s.name == name).unwrap().clone();
+        let present = Present {
+            libs: true,
+            manual: true,
+        };
+        assert_eq!(skip_reason(&by_name("docs"), present), None);
+        assert_eq!(skip_reason(&by_name("miri"), present), None);
+        let none = Present {
+            libs: false,
+            manual: false,
+        };
+        assert!(
+            skip_reason(&by_name("docs"), none)
+                .unwrap()
+                .contains("docs/manual")
+        );
+        assert!(
+            skip_reason(&by_name("miri"), none)
+                .unwrap()
+                .contains("lib/")
+        );
+        assert_eq!(skip_reason(&by_name("fmt"), none), None);
     }
 
     #[test]
