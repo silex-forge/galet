@@ -1,0 +1,213 @@
+//! Mémoire du chargeur : allocation de pages UEFI, accès aux tables de pages,
+//! disposition de l'espace d'adressage du noyau et carte mémoire transmise.
+
+use core::mem::size_of;
+use core::ptr::NonNull;
+
+use silex_boot_info::{
+    BootInfo, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion, PAGE_SIZE,
+    PHYS_OFFSET, highest_address, normalize,
+};
+use silex_paging::{
+    FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess, VirtAddr,
+};
+use uefi::boot::{self, AllocateType, MemoryType};
+use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
+
+use crate::BootError;
+use crate::handoff;
+
+/// Type de mémoire UEFI propre au noyau (segments et pile), signalé `Kernel`.
+pub const KERNEL_MEMORY: MemoryType = MemoryType::custom(0x8000_0000);
+
+/// Entrées de la carte prévues en plus de celles relevées avant la sortie
+/// des services de démarrage (la carte peut encore se fragmenter).
+const SPARE_REGIONS: usize = 8;
+
+const SIZE_2M: u64 = PageSize::Size2M.bytes();
+
+/// Nombre de pages pour `bytes` octets.
+pub fn page_count(bytes: u64) -> usize {
+    // `usize` fait 64 bits sur x86_64 : la conversion est exacte.
+    bytes.div_ceil(PAGE_SIZE) as usize
+}
+
+/// Alloue `pages` pages contiguës de type `ty`, n'importe où.
+pub fn allocate_pages(ty: MemoryType, pages: usize) -> Result<NonNull<u8>, BootError> {
+    boot::allocate_pages(AllocateType::AnyPages, ty, pages).map_err(|_| BootError::OutOfMemory)
+}
+
+/// Trames des tables de pages : pages UEFI `LOADER_DATA`, qui restent
+/// réservées (`Loader`) après le passage de relais.
+pub struct UefiFrames;
+
+impl FrameAllocator for UefiFrames {
+    fn allocate_frame(&mut self) -> Option<PhysAddr> {
+        let page = allocate_pages(MemoryType::LOADER_DATA, 1).ok()?;
+        Some(PhysAddr::new(page.as_ptr() as u64))
+    }
+}
+
+/// Accès aux tables par la projection identité du firmware.
+pub struct IdentityTables;
+
+impl TableAccess for IdentityTables {
+    fn table(&mut self, frame: PhysAddr) -> &mut Table {
+        // SAFETY: tant que les services de démarrage sont actifs, UEFI projette
+        // la mémoire physique à l'identique ; `frame` est une table de pages
+        // (du firmware ou allouée par `UefiFrames`), alignée sur 4 Kio. Le
+        // `Mapper` n'utilise jamais deux de ces références à la fois.
+        unsafe { &mut *(frame.as_u64() as *mut Table) }
+    }
+}
+
+/// Nouvelle table racine : mise à zéro, puis entrées 0 à 255 recopiées de
+/// la racine du firmware (le chargeur reste projeté après le changement de
+/// `CR3`).
+pub fn new_root(
+    frames: &mut UefiFrames,
+    tables: &mut IdentityTables,
+) -> Result<PhysAddr, BootError> {
+    let root = frames.allocate_frame().ok_or(BootError::OutOfMemory)?;
+    let mut lower_half = [0u64; 256];
+    lower_half.copy_from_slice(&tables.table(handoff::current_root())[..256]);
+    let table = tables.table(root);
+    table.fill(0);
+    table[..256].copy_from_slice(&lower_half);
+    Ok(root)
+}
+
+/// Pile du noyau : `KERNEL_STACK_PAGES` pages RW non exécutables finissant à
+/// `KERNEL_STACK_TOP` ; la page juste en dessous reste non projetée.
+pub fn map_stack<A: FrameAllocator, T: TableAccess>(
+    mapper: &mut Mapper<'_, A, T>,
+) -> Result<(), BootError> {
+    let len = KERNEL_STACK_PAGES * PAGE_SIZE;
+    let phys = allocate_pages(KERNEL_MEMORY, page_count(len))?;
+    let virt = VirtAddr::new(KERNEL_STACK_TOP - len).map_err(|_| BootError::CannotMap)?;
+    mapper
+        .map_range(
+            virt,
+            PhysAddr::new(phys.as_ptr() as u64),
+            len,
+            PageSize::Size4K,
+            DATA,
+        )
+        .map_err(|_| BootError::CannotMap)
+}
+
+/// Toute la mémoire physique de 0 à `highest` (arrondi à 2 Mio), à
+/// `PHYS_OFFSET`, en pages de 2 Mio RW non exécutables.
+pub fn map_physical_memory<A: FrameAllocator, T: TableAccess>(
+    mapper: &mut Mapper<'_, A, T>,
+    highest: u64,
+) -> Result<(), BootError> {
+    let len = highest
+        .checked_next_multiple_of(SIZE_2M)
+        .ok_or(BootError::CannotMap)?;
+    let virt = VirtAddr::new(PHYS_OFFSET).map_err(|_| BootError::CannotMap)?;
+    mapper
+        .map_range(virt, PhysAddr::new(0), len, PageSize::Size2M, DATA)
+        .map_err(|_| BootError::CannotMap)
+}
+
+/// Données du noyau : lecture et écriture, jamais d'exécution.
+const DATA: PageFlags = PageFlags {
+    writable: true,
+    executable: false,
+    user: false,
+    global: false,
+};
+
+/// Fin (exclue) de la plus haute région de la carte UEFI actuelle.
+pub fn highest_physical_address() -> Result<u64, BootError> {
+    let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
+    Ok(map
+        .entries()
+        .map(|d| highest_address(&[region_of(d)]))
+        .max()
+        .unwrap_or(0))
+}
+
+/// Nature, pour le noyau, d'un type de mémoire UEFI.
+fn kind_of(ty: MemoryType) -> MemoryKind {
+    match ty {
+        MemoryType::CONVENTIONAL
+        | MemoryType::BOOT_SERVICES_CODE
+        | MemoryType::BOOT_SERVICES_DATA
+        | MemoryType::LOADER_CODE => MemoryKind::Usable,
+        MemoryType::LOADER_DATA => MemoryKind::Loader,
+        KERNEL_MEMORY => MemoryKind::Kernel,
+        MemoryType::ACPI_RECLAIM => MemoryKind::AcpiReclaimable,
+        MemoryType::ACPI_NON_VOLATILE => MemoryKind::AcpiNvs,
+        _ => MemoryKind::Reserved,
+    }
+}
+
+fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
+    MemoryRegion {
+        start: desc.phys_start,
+        page_count: desc.page_count,
+        kind: kind_of(desc.ty),
+    }
+}
+
+/// Pages `LOADER_DATA` qui reçoivent le `BootInfo` puis le tableau des régions.
+pub struct HandoffArea {
+    base: u64,
+    capacity: usize,
+}
+
+/// Les régions suivent le `BootInfo` (72 octets, multiple de leur alignement).
+const REGIONS_OFFSET: u64 = size_of::<BootInfo>() as u64;
+const _: () = assert!(REGIONS_OFFSET.is_multiple_of(align_of::<MemoryRegion>() as u64));
+
+/// Réserve, avant la sortie des services de démarrage, la place du
+/// `BootInfo` et de (entrées de la carte actuelle + `SPARE_REGIONS`) régions.
+pub fn allocate_handoff_area() -> Result<HandoffArea, BootError> {
+    let entries = boot::memory_map(MemoryType::LOADER_DATA)
+        .map_err(|_| BootError::OutOfMemory)?
+        .len();
+    let capacity = entries + SPARE_REGIONS;
+    let bytes = REGIONS_OFFSET + (capacity * size_of::<MemoryRegion>()) as u64;
+    let base = allocate_pages(MemoryType::LOADER_DATA, page_count(bytes))?;
+    Ok(HandoffArea {
+        base: base.as_ptr() as u64,
+        capacity,
+    })
+}
+
+impl HandoffArea {
+    fn regions_ptr(&self) -> *mut MemoryRegion {
+        (self.base + REGIONS_OFFSET) as *mut MemoryRegion
+    }
+
+    /// Adresse du tableau des régions dans la projection physique.
+    pub fn regions_virt(&self) -> *const MemoryRegion {
+        (PHYS_OFFSET + self.base + REGIONS_OFFSET) as *const MemoryRegion
+    }
+
+    /// Convertit la carte UEFI finale, la normalise et renvoie le nombre de
+    /// régions. Les entrées au-delà de la capacité sont ignorées (la marge
+    /// `SPARE_REGIONS` couvre la fragmentation due au chargeur).
+    pub fn fill_regions(&self, map: &impl MemoryMap) -> u64 {
+        let mut count = 0;
+        for (index, desc) in map.entries().take(self.capacity).enumerate() {
+            // SAFETY: `index < capacity` : emplacement dans les pages
+            // réservées par `allocate_handoff_area`, aligné, non partagé.
+            unsafe { self.regions_ptr().add(index).write(region_of(desc)) };
+            count = index + 1;
+        }
+        // SAFETY: les `count` premiers emplacements viennent d'être écrits.
+        let regions = unsafe { core::slice::from_raw_parts_mut(self.regions_ptr(), count) };
+        normalize(regions) as u64
+    }
+
+    /// Écrit le `BootInfo` et renvoie son adresse dans la projection physique.
+    pub fn write_boot_info(&self, info: BootInfo) -> u64 {
+        // SAFETY: début des pages réservées, aligné sur 4 Kio, assez grand
+        // pour un `BootInfo` (voir `allocate_handoff_area`).
+        unsafe { (self.base as *mut BootInfo).write(info) };
+        PHYS_OFFSET + self.base
+    }
+}

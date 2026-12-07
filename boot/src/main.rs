@@ -1,0 +1,168 @@
+//! Chargeur UEFI de Silex : charge `\silex\kernel.elf`, construit les tables
+//! de pages du noyau, relève la carte mémoire, quitte les services de
+//! démarrage et saute dans le noyau.
+#![no_std]
+#![no_main]
+
+mod handoff;
+mod load;
+mod memory;
+
+use core::convert::Infallible;
+use core::fmt;
+use core::panic::PanicInfo;
+
+use silex_boot_info::{
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, FramebufferInfo, PHYS_OFFSET, PixelFormat,
+};
+use silex_elf::{ElfError, ElfFile};
+use silex_paging::Mapper;
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::proto::console::gop::{self, GraphicsOutput};
+use uefi::system;
+use uefi::table::cfg::ConfigTableEntry;
+use uefi::{Status, entry, println};
+
+use memory::{IdentityTables, UefiFrames};
+
+/// Échec du chargement ; affiché `boot: error: <texte>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootError {
+    /// `\silex\kernel.elf` introuvable.
+    KernelNotFound,
+    /// Lecture du fichier interrompue.
+    KernelUnreadable,
+    /// ELF refusé par `silex-elf`.
+    Elf(ElfError),
+    /// Allocation de pages refusée par le firmware.
+    OutOfMemory,
+    /// Projection impossible (débordement, conflit, adresse non canonique).
+    CannotMap,
+}
+
+impl fmt::Display for BootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KernelNotFound => f.write_str("kernel not found"),
+            Self::KernelUnreadable => f.write_str("cannot read kernel"),
+            Self::Elf(err) => err.fmt(f),
+            Self::OutOfMemory => f.write_str("out of memory"),
+            Self::CannotMap => f.write_str("cannot map kernel"),
+        }
+    }
+}
+
+#[entry]
+fn main() -> Status {
+    match boot() {
+        Ok(never) => match never {},
+        Err(err) => {
+            println!("boot: error: {err}");
+            Status::LOAD_ERROR
+        }
+    }
+}
+
+/// Séquence complète ; ne revient qu'en cas d'échec.
+fn boot() -> Result<Infallible, BootError> {
+    let file = load::read_kernel_file()?;
+    let elf = ElfFile::parse(file.bytes()).map_err(BootError::Elf)?;
+
+    let mut frames = UefiFrames;
+    let mut tables = IdentityTables;
+    let root = memory::new_root(&mut frames, &mut tables)?;
+    let mut mapper = Mapper::new(root, &mut frames, &mut tables);
+    for segment in elf.segments() {
+        load::load_and_map_segment(&mut mapper, &segment)?;
+    }
+    let entry = elf.entry();
+    drop(file);
+    memory::map_stack(&mut mapper)?;
+    memory::map_physical_memory(&mut mapper, memory::highest_physical_address()?)?;
+
+    let framebuffer = framebuffer();
+    let rsdp = rsdp();
+    let handoff = memory::allocate_handoff_area()?;
+
+    // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
+    // (ni affichage, ni allocation) ; la carte rendue est lue tout de suite.
+    let map = unsafe { boot::exit_boot_services(None) };
+    let regions_len = handoff.fill_regions(&map);
+    let info = BootInfo {
+        magic: BOOT_INFO_MAGIC,
+        version: BOOT_INFO_VERSION,
+        phys_offset: PHYS_OFFSET,
+        regions_ptr: handoff.regions_virt(),
+        regions_len,
+        framebuffer,
+        rsdp,
+    };
+    let info_virt = handoff.write_boot_info(info);
+    // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
+    // et toute la mémoire physique à `PHYS_OFFSET` (dont le `BootInfo` et les
+    // régions, en mémoire `LOADER_DATA` qui reste réservée) ; la moitié basse
+    // recopiée du firmware garde le chargeur projeté jusqu'au saut.
+    unsafe { handoff::enter_kernel(root, entry, info_virt) }
+}
+
+/// Tampon d'affichage du GOP ; tout à zéro s'il est absent ou sans pixels
+/// directement adressables.
+fn framebuffer() -> FramebufferInfo {
+    let absent = FramebufferInfo {
+        addr: 0,
+        width: 0,
+        height: 0,
+        stride: 0,
+        format: PixelFormat::Rgb,
+    };
+    let Ok(handle) = boot::get_handle_for_protocol::<GraphicsOutput>() else {
+        return absent;
+    };
+    // SAFETY: ouverture non exclusive (`GetProtocol`), sans déconnecter le
+    // pilote de la console ; le protocole n'est utilisé que pour lire le mode
+    // courant, avant la sortie des services de démarrage.
+    let opened = unsafe {
+        boot::open_protocol::<GraphicsOutput>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    };
+    let Ok(mut gop) = opened else {
+        return absent;
+    };
+    let mode = gop.current_mode_info();
+    let format = match mode.pixel_format() {
+        gop::PixelFormat::Rgb => PixelFormat::Rgb,
+        gop::PixelFormat::Bgr => PixelFormat::Bgr,
+        _ => return absent,
+    };
+    let (width, height) = mode.resolution();
+    FramebufferInfo {
+        addr: gop.frame_buffer().as_mut_ptr() as u64,
+        width: u32::try_from(width).unwrap_or(0),
+        height: u32::try_from(height).unwrap_or(0),
+        stride: u32::try_from(mode.stride()).unwrap_or(0),
+        format,
+    }
+}
+
+/// Adresse physique de la RSDP (table ACPI 2.0) ; 0 si absente.
+fn rsdp() -> u64 {
+    system::with_config_table(|table| {
+        table
+            .iter()
+            .find(|e| e.guid == ConfigTableEntry::ACPI2_GUID)
+            .map_or(0, |e| e.address as u64)
+    })
+}
+
+/// Aucun chemin du chargeur ne panique volontairement : en dernier recours,
+/// arrêt du processeur (la console n'est peut-être plus utilisable).
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    handoff::halt()
+}
