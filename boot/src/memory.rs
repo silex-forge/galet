@@ -16,7 +16,7 @@ use silex_paging::{
     physmap_page, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
-use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
+use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
 
 use crate::BootError;
 use crate::handoff;
@@ -270,8 +270,8 @@ pub struct PhysicalMemory {
     /// Fin (exclue) de la projection : fin de la plus haute région de
     /// mémoire vive, arrondie à 2 Mio (voir `silex_boot_info::physmap_end`).
     end: u64,
-    /// Régions de mémoire vive (`MemoryKind::is_ram_like`), contiguës
-    /// fusionnées.
+    /// Trames entières des régions de mémoire vive
+    /// (`MemoryKind::is_ram_like`), contiguës fusionnées.
     ram: RamRanges,
 }
 
@@ -287,9 +287,13 @@ impl PhysicalMemory {
 /// chargeur alloue ensuite (tables de pages de la projection, zone du
 /// `BootInfo`) vient de la mémoire libre de cette carte, donc de mémoire
 /// vive qu'elle projette. Une carte sans mémoire vive est refusée
-/// (`no usable memory`) : le noyau n'aurait aucune projection.
+/// (`no usable memory`) : le noyau n'aurait aucune projection. La carte est
+/// triée par adresse avant d'être parcourue : `RamRanges` n'occupe ainsi
+/// jamais plus de plages que les morceaux de la mémoire vive, et
+/// `too many memory ranges` ne vient que d'une mémoire vraiment fragmentée.
 pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
-    let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
+    let mut map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
+    map.sort();
     let end = physmap_end(map.entries().map(region_of), LARGE_PAGE_SIZE).map_err(|err| {
         BootError::CannotMap(match err {
             PhysmapEndError::NoRam => MapFailure::NoUsableMemory,
