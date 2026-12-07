@@ -43,7 +43,7 @@ pub struct Plan {
     pub everything: Option<String>,
     /// Paquets testés (et passés à clippy) sur l'hôte, triés : crates
     /// `lib/*` modifiées, celles qui en dépendent, et `xtask` s'il en
-    /// dépend.
+    /// dépend ou si `.github/` a changé.
     pub host: Vec<String>,
     /// Paquets testés sous Miri, triés : les crates `lib/*` de `host`.
     pub miri: Vec<String>,
@@ -136,7 +136,9 @@ fn touches_everything(path: &str) -> bool {
 /// - clippy du noyau, du chargeur, de `silex-testos` : s'il est touché ;
 /// - scénarios QEMU (tous sauf les lents) : si le noyau, le chargeur,
 ///   `silex-testos` ou `xtask` est touché ;
-/// - manuel : si un chemin est dans `docs/manual/`.
+/// - manuel : si un chemin est dans `docs/manual/` ;
+/// - tests et clippy de `xtask` sur l'hôte : aussi si un chemin est dans
+///   `.github/` (un test compare le workflow à `MIRI_TOOLCHAIN`).
 ///
 /// Tout autre chemin (Markdown, licences…) ne demande que `fmt`.
 pub fn plan(changed: &[String], members: &[Member]) -> Plan {
@@ -181,7 +183,8 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
         .collect();
     miri.sort();
     let mut host = miri.clone();
-    if is_touched(XTASK) {
+    // Les tests de `xtask` lisent aussi le workflow d'intégration continue.
+    if is_touched(XTASK) || changed.iter().any(|p| is_under(p, ".github")) {
         host.push(XTASK.to_string());
         host.sort();
     }
@@ -488,6 +491,18 @@ mod tests {
         assert!(boot.clippy_boot && boot.qemu && !boot.clippy_kernel && boot.host.is_empty());
         let testos = plan_for(&["test/testos/src/main.rs"]);
         assert!(testos.clippy_testos && testos.qemu && !testos.clippy_boot);
+    }
+
+    #[test]
+    fn a_workflow_change_runs_the_xtask_host_tests_that_read_it() {
+        let plan = plan_for(&[".github/workflows/ci.yml"]);
+        assert_eq!(
+            plan,
+            Plan {
+                host: vec![XTASK.to_string()],
+                ..Plan::default()
+            }
+        );
     }
 
     #[test]

@@ -567,6 +567,31 @@ mod tests {
         }
     }
 
+    /// Workflow d'intégration continue, relatif à la racine. Il installe le
+    /// nightly de Miri sous la variable `MIRI_TOOLCHAIN`.
+    const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
+
+    #[test]
+    fn the_ci_workflow_installs_the_miri_nightly_of_xtask() {
+        // Le workflow répète le nom du nightly : il doit rester celui-ci.
+        let path = workspace_root().join(CI_WORKFLOW);
+        let workflow = fs::read_to_string(&path).unwrap();
+        let line = format!("MIRI_TOOLCHAIN: {MIRI_TOOLCHAIN}\n");
+        assert_eq!(
+            workflow.matches(&line).count(),
+            1,
+            "{} doit définir une fois {line}",
+            path.display()
+        );
+        // Aucun autre nightly nommé ailleurs dans le fichier.
+        assert_eq!(
+            workflow.matches("nightly-").count(),
+            1,
+            "{}",
+            path.display()
+        );
+    }
+
     #[test]
     fn miri_is_the_only_step_using_nightly() {
         for s in steps(&[], ALL, Path::new("/w/target")) {
