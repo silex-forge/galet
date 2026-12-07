@@ -6,6 +6,10 @@ use crate::device_path::{hard_drive_node, same_partition};
 const ATTR_ACTIVE: u32 = 1;
 /// Bit 3 des attributs : l'entrée est cachée du menu.
 const ATTR_HIDDEN: u32 = 1 << 3;
+/// Bits 8 à 12 des attributs : catégorie de l'entrée. 0 (`BOOT`) : un
+/// système à démarrer ; `0x100` (`APP`) : une application du micrologiciel
+/// (shell, diagnostic…) ; les autres valeurs sont réservées.
+const ATTR_CATEGORY: u32 = 0x1F00;
 /// Taille de l'en-tête : attributs (4 octets) + longueur de la liste (2 octets).
 const HEADER_SIZE: usize = 6;
 /// Taille de l'en-tête d'un nœud de chemin de périphérique.
@@ -27,6 +31,9 @@ pub struct LoadOption<'a> {
     pub active: bool,
     /// Entrée cachée (attribut `LOAD_OPTION_HIDDEN`).
     pub hidden: bool,
+    /// Catégorie `BOOT` (bits 8 à 12 des attributs nuls) : un système, pas
+    /// une application du micrologiciel (`LOAD_OPTION_CATEGORY_APP`).
+    pub boot_category: bool,
     /// Description en UTF-16LE, sans le zéro final.
     pub description: &'a [u8],
     /// Liste de nœuds de chemin de périphérique, telle que stockée.
@@ -134,6 +141,7 @@ pub fn parse_load_option(bytes: &[u8]) -> Result<LoadOption<'_>, LoadOptionError
     Ok(LoadOption {
         active: attributes & ATTR_ACTIVE != 0,
         hidden: attributes & ATTR_HIDDEN != 0,
+        boot_category: attributes & ATTR_CATEGORY == 0,
         description,
         device_path,
         optional_data,
@@ -203,7 +211,8 @@ pub struct OwnImage<'a> {
     pub file_path: &'a [u8],
 }
 
-/// Active, non cachée, désigne un fichier, et n'est pas `own`.
+/// Active, non cachée, de catégorie `BOOT`, désigne un fichier, et n'est
+/// pas `own`.
 ///
 /// Une entrée est celle du chargeur si son fichier est celui de `own`
 /// (comparaison insensible à la casse pour l'ASCII seulement) ET si elle
@@ -215,6 +224,7 @@ pub struct OwnImage<'a> {
 pub fn is_bootable_entry(option: &LoadOption<'_>, own: &OwnImage<'_>) -> bool {
     option.active
         && !option.hidden
+        && option.boot_category
         && file_path_of(option.device_path).is_some_and(|path| {
             let same_file = utf16_eq_ignore_ascii_case(path, own.file_path);
             let same_partition = match hard_drive_node(option.device_path) {
@@ -460,6 +470,24 @@ mod tests {
         assert!(!entry(&build(0, &windows_path())));
         assert!(!entry(&build(1 | 1 << 3, &windows_path())));
         assert!(!entry(&build(1, &[hard_drive_node(), end_node()])));
+    }
+
+    #[test]
+    fn only_entries_of_the_boot_category_are_bootable() {
+        // Bits 8 à 12 des attributs : catégorie. 0 = BOOT (un système),
+        // 0x100 = APP (outil du micrologiciel : shell, diagnostic…), les
+        // autres valeurs sont réservées.
+        let own = utf16("\\EFI\\BOOT\\BOOTX64.EFI", false);
+        let bootable = |attrs: u32| {
+            let bytes = load_option(attrs, "x", &windows_path(), &[]);
+            is_bootable_entry(&parse_load_option(&bytes).unwrap(), &own_file(&own))
+        };
+        assert!(bootable(1));
+        // Bits voisins de la catégorie : sans effet.
+        assert!(bootable(1 | 1 << 1 | 1 << 13));
+        for category in [0x100, 0x200, 0x400, 0x800, 0x1000, 0x1F00] {
+            assert!(!bootable(1 | category), "{category:#x}");
+        }
     }
 
     #[test]
