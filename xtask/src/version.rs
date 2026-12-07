@@ -621,4 +621,35 @@ mod tests {
         let err = set_readme_version("# Silex\n", v("0.1.0")).unwrap_err();
         assert!(err.contains("État"), "{err}");
     }
+
+    #[test]
+    fn every_member_inherits_the_repository_and_the_minimum_rust_version() {
+        let root = crate::check::workspace_root();
+        let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(
+            cargo.contains("\nrepository = \"https://github.com/yrbane/silex\"\n"),
+            "{cargo}"
+        );
+        // La version minimale de Rust est celle de la chaîne figée.
+        let toolchain = fs::read_to_string(root.join("rust-toolchain.toml")).unwrap();
+        let channel = toolchain
+            .lines()
+            .find_map(|l| l.strip_prefix("channel = \""))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap();
+        let minor = channel.rsplit_once('.').unwrap().0;
+        assert!(
+            cargo.contains(&format!("\nrust-version = \"{minor}\"\n")),
+            "{minor} : {cargo}"
+        );
+        for member in workspace_members(&cargo).unwrap() {
+            let manifest = fs::read_to_string(root.join(member).join("Cargo.toml")).unwrap();
+            for line in [
+                "repository.workspace = true",
+                "rust-version.workspace = true",
+            ] {
+                assert!(manifest.lines().any(|l| l == line), "{member} : {line}");
+            }
+        }
+    }
 }

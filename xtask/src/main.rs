@@ -400,8 +400,10 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
 /// (`build::variant_target_dir`). L'ESP est assemblée dans
 /// `target/dist/esp`, que seul `dist` écrit, puis relue : si elle n'est pas
 /// exactement ces deux binaires, rien n'est archivé. L'archive contient
-/// cette ESP, les licences, `README.md`, `CHANGELOG.md` et le manuel
-/// (`build::create_archive`).
+/// cette ESP, les licences, `README.md`, `CHANGELOG.md`,
+/// `docs/dependencies.md`, le manuel, la conception et les plans
+/// (`build::create_archive`) ; elle est reproductible, chaque entrée datée
+/// du commit `HEAD` (`build::head_commit_time`).
 fn dist() -> io::Result<()> {
     let boot = build::build_boot(&[])?;
     let kernel = build::build_kernel(&[])?;
@@ -414,9 +416,16 @@ fn dist() -> io::Result<()> {
         None,
     )?;
     build::verify_plain_esp(&esp, &boot, &kernel)
+        .and_then(|()| build::verify_anonymous("EFI/BOOT/BOOTX64.EFI", &boot))
+        .and_then(|()| build::verify_anonymous("silex/kernel.elf", &kernel))
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
-    build::create_archive(&archive, &esp, &check::workspace_root())?;
+    build::create_archive(
+        &archive,
+        &esp,
+        &check::workspace_root(),
+        build::head_commit_time(),
+    )?;
     println!("archive : {}", archive.display());
     Ok(())
 }

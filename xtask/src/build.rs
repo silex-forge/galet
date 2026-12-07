@@ -62,6 +62,12 @@ const ENCODED_SEPARATOR: char = '\x1f';
 /// passer des drapeaux au noyau construit par `xtask`, il faut passer par
 /// `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS`.
 fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
+    with_inherited_rustflags(encoded, plain, &["-C", "relocation-model=static"])
+}
+
+/// Drapeaux hérités (voir `kernel_rustflags`), suivis de `extra`, au format
+/// de `CARGO_ENCODED_RUSTFLAGS`.
+fn with_inherited_rustflags(encoded: Option<&str>, plain: Option<&str>, extra: &[&str]) -> String {
     let mut flags: Vec<&str> = match (encoded, plain) {
         (Some(""), _) => Vec::new(),
         (Some(encoded), _) => encoded.split(ENCODED_SEPARATOR).collect(),
@@ -72,8 +78,85 @@ fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
             .collect(),
         (None, None) => Vec::new(),
     };
-    flags.extend(["-C", "relocation-model=static"]);
+    flags.extend(extra);
     flags.join(&ENCODED_SEPARATOR.to_string())
+}
+
+/// Drapeaux du compilateur pour le chargeur : ceux hérités (comme pour le
+/// noyau, voir `kernel_rustflags`), puis de quoi rendre le binaire
+/// anonyme et reproductible. Les emplacements des paniques de la crate
+/// `uefi` (chemins de sa source, sous `cargo_home`) et ceux de l'espace de
+/// travail (`root`) sont récrits en `/cargo` et `/silex`
+/// (`--remap-path-prefix`) : aucun chemin de la machine qui construit ; et
+/// l'éditeur de liens PE/COFF reçoit `/Brepro`, qui remplace la date de
+/// l'en-tête par une empreinte du contenu, et `/DEBUG:NONE` : ni fichier
+/// PDB ni répertoire de débogage, dont l'identifiant changeait à chaque
+/// édition de liens (mesuré : deux constructions des mêmes sources ne
+/// différaient que par ces octets).
+fn loader_rustflags(
+    encoded: Option<&str>,
+    plain: Option<&str>,
+    cargo_home: &Path,
+    root: &Path,
+) -> String {
+    let remap_cargo = format!("--remap-path-prefix={}=/cargo", cargo_home.display());
+    let remap_root = format!("--remap-path-prefix={}=/silex", root.display());
+    with_inherited_rustflags(
+        encoded,
+        plain,
+        &[
+            &remap_cargo,
+            &remap_root,
+            "-C",
+            "link-arg=/Brepro",
+            "-C",
+            "link-arg=/DEBUG:NONE",
+        ],
+    )
+}
+
+/// Dossier de cargo (`CARGO_HOME`, ou `.cargo` dans `HOME`), d'après les
+/// valeurs `cargo_home` et `home` de ces variables (vides : absentes).
+pub fn cargo_home(cargo_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    match (cargo_home, home) {
+        (Some(dir), _) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        (_, Some(home)) if !home.is_empty() => Some(Path::new(home).join(".cargo")),
+        _ => None,
+    }
+}
+
+/// [`cargo_home`] d'après l'environnement du processus ; une valeur qui
+/// n'est pas de l'Unicode valide est une erreur.
+fn process_cargo_home() -> io::Result<PathBuf> {
+    let dir = env::var("CARGO_HOME").map_err(io::Error::other)?;
+    let home = env::var("HOME").map_err(io::Error::other)?;
+    cargo_home(dir.as_deref(), home.as_deref())
+        .ok_or_else(|| io::Error::other("ni CARGO_HOME ni HOME : dossier de cargo inconnu"))
+}
+
+/// Premier de `paths` dont le texte figure dans `binary` : un binaire à
+/// distribuer ne doit nommer aucun chemin de la machine qui l'a construit.
+pub fn local_path_in(binary: &[u8], paths: &[&Path]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .find(|path| {
+            let needle = path.as_os_str().as_encoded_bytes();
+            !needle.is_empty() && binary.windows(needle.len()).any(|w| w == needle)
+        })
+        .map(|path| path.to_path_buf())
+}
+
+/// Refuse un binaire `name` qui nomme le dossier de cargo ou la racine du
+/// dépôt de cette machine (voir [`local_path_in`]).
+pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
+    let (cargo, root) = (process_cargo_home()?, workspace_root());
+    match local_path_in(binary, &[&cargo, &root]) {
+        Some(path) => Err(io::Error::other(format!(
+            "{name} contient le chemin local {}",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Dossier cible de cargo pour toutes les compilations lancées par `xtask`,
@@ -200,12 +283,20 @@ pub fn build_testos(features: &[&str]) -> io::Result<Vec<u8>> {
 
 /// Compile `silex-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
 pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
+    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
+    let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
+    let rustflags = loader_rustflags(
+        encoded.as_deref(),
+        plain.as_deref(),
+        &process_cargo_home()?,
+        &workspace_root(),
+    );
     cargo_build(
         "boot",
         "silex-boot",
         BOOT_TARGET,
         features,
-        &[],
+        &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
         "silex-boot.efi",
     )
 }
@@ -394,31 +485,91 @@ pub fn verify_plain_esp(esp_dir: &Path, boot: &[u8], kernel: &[u8]) -> io::Resul
 }
 
 /// Fichiers du dépôt joints à l'archive de `dist`, à côté de l'ESP.
-pub const DIST_FILES: [&str; 4] = ["LICENSE-MIT", "LICENSE-APACHE", "README.md", "CHANGELOG.md"];
-/// Dossier du manuel, joint en entier à l'archive de `dist`.
-pub const DIST_MANUAL: &str = "docs/manual";
+pub const DIST_FILES: [&str; 5] = [
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "README.md",
+    "CHANGELOG.md",
+    "docs/dependencies.md",
+];
+/// Dossiers du dépôt joints en entier à l'archive de `dist` : le manuel,
+/// la conception et les plans, que le README cite.
+pub const DIST_DIRS: [&str; 3] = ["docs/manual", "docs/design", "docs/plans"];
 
-/// Commande `tar` qui crée l'archive de `dist` (voir `create_archive`),
-/// lancée depuis la racine de l'espace de travail.
-fn tar_command(archive: &Path, esp: &Path, root: &Path) -> Command {
+/// Date (secondes depuis 1970) donnée à chaque entrée de l'archive
+/// d'après `git_output`, sortie de `git log -1 --format=%ct` : la date du
+/// commit `HEAD`, la même pour tous ceux qui construisent ce commit ; hors
+/// de git (ou sortie illisible), l'époque fixe 0.
+pub fn archive_mtime(git_output: Option<&str>) -> u64 {
+    git_output
+        .and_then(|out| out.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Date de l'archive pour le dépôt courant (voir [`archive_mtime`]).
+pub fn head_commit_time() -> u64 {
+    let output = root_command("git")
+        .args(["log", "-1", "--format=%ct"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    archive_mtime(output.as_deref())
+}
+
+/// Cibles relatives des liens Markdown de `markdown` (`[texte](cible)`,
+/// images comprises), sans ancre ; les adresses `http(s)://` sont omises.
+/// Sert au test qui vérifie que l'archive contient tout ce que le README
+/// cite.
+#[cfg(test)]
+fn relative_links(markdown: &str) -> Vec<&str> {
+    markdown
+        .split("](")
+        .skip(1)
+        .filter_map(|rest| rest.split(')').next())
+        .map(|target| target.split('#').next().unwrap_or(target))
+        .filter(|target| {
+            !target.is_empty() && !target.starts_with("http://") && !target.starts_with("https://")
+        })
+        .collect()
+}
+
+/// Commande `tar` (GNU) qui crée l'archive de `dist` (voir
+/// `create_archive`), lancée depuis la racine de l'espace de travail.
+/// L'archive est reproductible et anonyme : entrées triées par nom,
+/// propriétaire et groupe 0 sans nom, date `mtime` pour toutes, droits
+/// fixés (`u=rwX,go=rX`, sans dépendre du `umask`), et `gzip -n`, qui
+/// n'écrit ni nom ni date dans l'en-tête compressé.
+fn tar_command(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> Command {
     let mut cmd = root_command("tar");
-    cmd.arg("-czf")
-        .arg(archive)
-        .arg("-C")
-        .arg(esp)
-        .arg(".")
-        .arg("-C")
-        .arg(root)
-        .args(DIST_FILES)
-        .arg(DIST_MANUAL);
+    cmd.args([
+        "--sort=name",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mode=u=rwX,go=rX",
+        "--format=gnu",
+        "--use-compress-program=gzip -n",
+    ])
+    .arg(format!("--mtime=@{mtime}"))
+    .arg("-cf")
+    .arg(archive)
+    .arg("-C")
+    .arg(esp)
+    .arg(".")
+    .arg("-C")
+    .arg(root)
+    .args(DIST_FILES)
+    .args(DIST_DIRS);
     cmd
 }
 
-/// Crée l'archive `archive` (tar compressé par gzip) : l'arborescence de
-/// l'ESP `esp` à la racine, puis, depuis le dépôt `root`, les fichiers
-/// [`DIST_FILES`] et le dossier [`DIST_MANUAL`] sous leurs chemins
+/// Crée l'archive `archive` (tar compressé par gzip, reproductible : voir
+/// `tar_command`, chaque entrée datée `mtime`) : l'arborescence de l'ESP
+/// `esp` à la racine, puis, depuis le dépôt `root`, les fichiers
+/// [`DIST_FILES`] et les dossiers [`DIST_DIRS`] sous leurs chemins
 /// relatifs. Un fichier manquant est une erreur avant toute écriture.
-pub fn create_archive(archive: &Path, esp: &Path, root: &Path) -> io::Result<()> {
+pub fn create_archive(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> io::Result<()> {
     for file in DIST_FILES {
         if !root.join(file).is_file() {
             return Err(io::Error::new(
@@ -427,13 +578,15 @@ pub fn create_archive(archive: &Path, esp: &Path, root: &Path) -> io::Result<()>
             ));
         }
     }
-    if !root.join(DIST_MANUAL).is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{DIST_MANUAL} manque dans {}", root.display()),
-        ));
+    for dir in DIST_DIRS {
+        if !root.join(dir).is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{dir} manque dans {}", root.display()),
+            ));
+        }
     }
-    let status = tar_command(archive, esp, root).status()?;
+    let status = tar_command(archive, esp, root, mtime).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -457,6 +610,63 @@ mod tests {
     }
 
     const STATIC: &str = "-C\x1frelocation-model=static";
+
+    #[test]
+    fn loader_rustflags_hide_local_paths_and_fix_the_pe_timestamp() {
+        let flags = loader_rustflags(
+            Some("-D\x1fwarnings"),
+            None,
+            Path::new("/h/.cargo"),
+            Path::new("/w/silex"),
+        );
+        assert_eq!(
+            flags.split('\x1f').collect::<Vec<_>>(),
+            [
+                "-D",
+                "warnings",
+                "--remap-path-prefix=/h/.cargo=/cargo",
+                "--remap-path-prefix=/w/silex=/silex",
+                "-C",
+                "link-arg=/Brepro",
+                "-C",
+                "link-arg=/DEBUG:NONE",
+            ]
+        );
+        assert!(
+            loader_rustflags(None, None, Path::new("/c"), Path::new("/r")).starts_with("--remap")
+        );
+    }
+
+    #[test]
+    fn cargo_home_is_the_variable_or_dot_cargo_in_home() {
+        assert_eq!(
+            cargo_home(Some("/opt/cargo"), Some("/h")),
+            Some(PathBuf::from("/opt/cargo"))
+        );
+        assert_eq!(
+            cargo_home(None, Some("/h")),
+            Some(PathBuf::from("/h/.cargo"))
+        );
+        assert_eq!(
+            cargo_home(Some(""), Some("/h")),
+            Some(PathBuf::from("/h/.cargo"))
+        );
+        assert_eq!(cargo_home(None, None), None);
+    }
+
+    #[test]
+    fn a_binary_holding_a_local_path_is_found() {
+        let paths = [Path::new("/home/u/.cargo"), Path::new("/home/u/silex")];
+        assert_eq!(local_path_in(b"..../cargo/registry/x.rs..", &paths), None);
+        assert_eq!(
+            local_path_in(b"..panic /home/u/.cargo/registry/src/x.rs..", &paths),
+            Some(PathBuf::from("/home/u/.cargo"))
+        );
+        assert_eq!(
+            local_path_in(b"/home/u/silex/boot", &paths),
+            Some(PathBuf::from("/home/u/silex"))
+        );
+    }
 
     #[test]
     fn kernel_rustflags_add_the_static_relocation_model() {
@@ -586,6 +796,7 @@ mod tests {
             Path::new("/a.tar.gz"),
             Path::new("/esp"),
             Path::new("/repo"),
+            0,
         );
         assert_eq!(tar.get_current_dir(), Some(workspace_root().as_path()));
         assert_eq!(tar.get_program(), "tar");
@@ -637,18 +848,20 @@ mod tests {
         files
     }
 
-    #[test]
-    fn the_archive_holds_the_esp_the_licences_the_notes_and_the_manual() {
-        let root = temp_dir("dist-root");
+    /// Dépôt factice : chaque fichier de [`DIST_FILES`], un fichier dans
+    /// chaque dossier de [`DIST_DIRS`], et une ESP ; rend (racine, ESP).
+    fn dist_fixture(name: &str) -> (PathBuf, PathBuf) {
+        let root = temp_dir(name);
         for file in DIST_FILES {
             let path = root.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, file.as_bytes()).unwrap();
         }
-        fs::create_dir_all(root.join(DIST_MANUAL)).unwrap();
-        for page in ["index.html", "style.css"] {
-            fs::write(root.join(DIST_MANUAL).join(page), page).unwrap();
+        for dir in DIST_DIRS {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("page.html"), dir).unwrap();
         }
+        fs::write(root.join("docs/manual/style.css"), "css").unwrap();
         let esp = assemble_esp(
             &root.join("esp"),
             b"boot",
@@ -657,8 +870,14 @@ mod tests {
             None,
         )
         .unwrap();
+        (root, esp)
+    }
+
+    #[test]
+    fn the_archive_holds_the_esp_the_licences_the_notes_and_the_documents() {
+        let (root, esp) = dist_fixture("dist-root");
         let archive = root.join("silex.tar.gz");
-        create_archive(&archive, &esp, &root).unwrap();
+        create_archive(&archive, &esp, &root, 0).unwrap();
         assert_eq!(
             archived_files(&archive),
             [
@@ -667,12 +886,90 @@ mod tests {
                 "LICENSE-APACHE",
                 "LICENSE-MIT",
                 "README.md",
-                "docs/manual/index.html",
+                "docs/dependencies.md",
+                "docs/design/page.html",
+                "docs/manual/page.html",
                 "docs/manual/style.css",
+                "docs/plans/page.html",
                 "silex/kernel.elf",
             ]
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_tar_command_is_sorted_anonymous_and_dated() {
+        let tar = tar_command(
+            Path::new("/a.tar.gz"),
+            Path::new("/esp"),
+            Path::new("/repo"),
+            1234,
+        );
+        let args: Vec<String> = tar
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for expected in [
+            "--sort=name",
+            "--owner=0",
+            "--group=0",
+            "--numeric-owner",
+            "--mtime=@1234",
+            "--mode=u=rwX,go=rX",
+            "--use-compress-program=gzip -n",
+        ] {
+            assert!(args.iter().any(|a| a == expected), "{expected} : {args:?}");
+        }
+        // Les options précèdent la création et les chemins.
+        let create = args.iter().position(|a| a == "-cf").unwrap();
+        assert!(
+            args[..create].iter().all(|a| a.starts_with("--")),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn the_archive_records_no_owner_and_the_given_time() {
+        let (root, esp) = dist_fixture("dist-anon");
+        let archive = root.join("silex.tar.gz");
+        create_archive(&archive, &esp, &root, 1_700_000_000).unwrap();
+        let out = Command::new("tar")
+            .args(["--numeric-owner", "--full-time", "-tvzf"])
+            .arg(&archive)
+            .env("TZ", "UTC")
+            .output()
+            .unwrap();
+        let listing = String::from_utf8(out.stdout).unwrap();
+        for line in listing.lines() {
+            assert!(line.contains(" 0/0 "), "{line}");
+            assert!(line.contains("2023-11-14 22:13:20"), "{line}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_same_sources_give_the_same_archive_bytes() {
+        let (root, esp) = dist_fixture("dist-repro");
+        let first = root.join("first.tar.gz");
+        create_archive(&first, &esp, &root, 42).unwrap();
+        // Dates de modification changées, fichiers récrits dans un autre
+        // ordre : l'archive ne doit pas changer.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        for file in DIST_FILES.iter().rev() {
+            fs::write(root.join(file), file.as_bytes()).unwrap();
+        }
+        let second = root.join("second.tar.gz");
+        create_archive(&second, &esp, &root, 42).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_archive_date_is_the_commit_time_or_a_fixed_epoch() {
+        assert_eq!(archive_mtime(Some("1765000000\n")), 1_765_000_000);
+        assert_eq!(archive_mtime(Some("abc")), 0);
+        assert_eq!(archive_mtime(Some("")), 0);
+        assert_eq!(archive_mtime(None), 0);
     }
 
     #[test]
@@ -681,7 +978,28 @@ mod tests {
         for file in DIST_FILES {
             assert!(root.join(file).is_file(), "{file}");
         }
-        assert!(root.join(DIST_MANUAL).join("index.html").is_file());
+        for dir in DIST_DIRS {
+            assert!(root.join(dir).is_dir(), "{dir}");
+        }
+        assert!(root.join("docs/manual/index.html").is_file());
+    }
+
+    #[test]
+    fn every_relative_link_of_the_readme_is_in_the_archive() {
+        let readme = fs::read_to_string(workspace_root().join("README.md")).unwrap();
+        let links = relative_links(&readme);
+        assert!(links.contains(&"docs/manual/index.html"), "{links:?}");
+        for link in links {
+            assert!(
+                DIST_FILES.contains(&link)
+                    || DIST_DIRS.iter().any(|d| link.starts_with(&format!("{d}/"))),
+                "{link} : lien du README absent de l'archive"
+            );
+        }
+        assert_eq!(
+            relative_links("[a](x.md) [b](https://e.org) [c](d/e.html#f) ![g](h.svg)"),
+            ["x.md", "d/e.html", "h.svg"]
+        );
     }
 
     #[test]
@@ -689,7 +1007,7 @@ mod tests {
         let root = temp_dir("dist-missing");
         let esp = assemble_esp(&root.join("esp"), b"b", b"k", KernelImage::Built, None).unwrap();
         let archive = root.join("silex.tar.gz");
-        let err = create_archive(&archive, &esp, &root).unwrap_err();
+        let err = create_archive(&archive, &esp, &root, 0).unwrap_err();
         assert!(err.to_string().contains("LICENSE-MIT manque"), "{err}");
         assert!(!archive.exists());
         fs::remove_dir_all(root).unwrap();
