@@ -197,6 +197,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&format!("silex {version}")),
                 Expect::UsableMib { min: 128, max: 256 },
                 contains("paging: lower half unmapped"),
+                contains("paging: physmap aliases checked"),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -482,7 +483,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE)).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut).is_err());
@@ -552,8 +553,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok =
-            "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
@@ -643,7 +643,7 @@ mod tests {
     fn boot_scenario_forbids_a_truncated_memory_map() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
-                   paging: lower half unmapped\nboot: ok\n";
+                   paging: lower half unmapped\npaging: physmap aliases checked\nboot: ok\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
         assert!(err.contains("memory: map truncated"), "{err}");
     }
@@ -703,9 +703,18 @@ mod tests {
     }
 
     #[test]
-    fn boot_scenario_forbids_the_menu() {
+    fn boot_scenario_requires_the_physmap_aliases_to_be_checked() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nboot: ok\n";
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        assert!(err.contains("paging: physmap aliases checked"), "{err}");
+    }
+
+    #[test]
+    fn boot_scenario_forbids_the_menu() {
+        let boot = named("boot");
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
+                   paging: physmap aliases checked\nboot: ok\n";
         assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         let with_menu = format!("Silex boot menu\n{out}");
         assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
