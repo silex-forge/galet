@@ -83,10 +83,11 @@ fn boot_scenario() -> Scenario {
     scenarios(VERSION).remove(0)
 }
 
-/// Dossier de l'ESP de l'exécution vérifiée d'un scénario : `target/esp/<nom>`,
-/// ou `target/esp/<nom>/run` s'il a aussi une exécution d'inscription.
-fn scenario_esp_dir(scenario: &Scenario) -> PathBuf {
-    let dir = build::esp_root().join(scenario.name);
+/// Dossier de l'ESP de l'exécution vérifiée d'un scénario, sous le dossier
+/// cible `target` : `<target>/esp/<nom>`, ou `<target>/esp/<nom>/run` s'il
+/// a aussi une exécution d'inscription.
+fn scenario_esp_dir(target: &Path, scenario: &Scenario) -> PathBuf {
+    let dir = target.join("esp").join(scenario.name);
     if scenario.testos.is_some() {
         dir.join("run")
     } else {
@@ -94,21 +95,40 @@ fn scenario_esp_dir(scenario: &Scenario) -> PathBuf {
     }
 }
 
-/// Compile le noyau d'un scénario, assemble son ESP (avec `testos` dans
-/// `\EFI\testos\` si fourni).
+/// Dossier de l'ESP d'inscription d'un scénario du menu :
+/// `<target>/esp/<nom>/register`.
+fn register_esp_dir(target: &Path, scenario: &Scenario) -> PathBuf {
+    target.join("esp").join(scenario.name).join("register")
+}
+
+/// Fichier des variables UEFI d'un scénario : `<target>/ovmf-vars-<nom>.fd`.
+fn scenario_vars_file(target: &Path, scenario: &Scenario) -> PathBuf {
+    target.join(format!("ovmf-vars-{}.fd", scenario.name))
+}
+
+/// Dossier de l'ESP de `build` et `run` : `<target>/run/esp`, hors de
+/// `<target>/esp/`, pour qu'une fenêtre de `run` ouverte n'ait jamais sa
+/// partition récrite par le scénario `boot` (ni l'inverse).
+fn interactive_esp_dir(target: &Path) -> PathBuf {
+    target.join("run").join("esp")
+}
+
+/// Fichier des variables UEFI de `run` : `<target>/run/ovmf-vars.fd`,
+/// distinct de celui de chaque scénario.
+fn interactive_vars_file(target: &Path) -> PathBuf {
+    target.join("run").join("ovmf-vars.fd")
+}
+
+/// Compile le noyau d'un scénario, assemble son ESP dans `esp_dir` (avec
+/// `testos` dans `\EFI\testos\` si fourni).
 fn build_scenario_esp(
     scenario: &Scenario,
+    esp_dir: &Path,
     boot: &[u8],
     testos: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
     let kernel = build::build_kernel(scenario.kernel_features)?;
-    build::assemble_esp(
-        &scenario_esp_dir(scenario),
-        boot,
-        &kernel,
-        scenario.kernel_image,
-        testos,
-    )
+    build::assemble_esp(esp_dir, boot, &kernel, scenario.kernel_image, testos)
 }
 
 /// Remplace `dst` par une copie de `src`, inscriptible par son propriétaire
@@ -131,9 +151,12 @@ struct Firmware {
     vars: PathBuf,
 }
 
-/// Micrologiciel d'un scénario d'après les réglages validés `settings`.
-fn firmware(settings: &QemuSettings, scenario: &Scenario) -> io::Result<Firmware> {
-    let vars = build::target_dir().join(format!("ovmf-vars-{}.fd", scenario.name));
+/// Micrologiciel d'après les réglages validés `settings`, avec une copie
+/// neuve des variables dans `vars` (dossier parent créé au besoin).
+fn firmware(settings: &QemuSettings, vars: PathBuf) -> io::Result<Firmware> {
+    if let Some(dir) = vars.parent() {
+        fs::create_dir_all(dir)?;
+    }
     fresh_vars_copy(&settings.ovmf.vars, &vars)?;
     Ok(Firmware {
         code: settings.ovmf.code.clone(),
@@ -168,21 +191,26 @@ fn failure_report(reason: &str, end: RunEnd, output: &str, timeout: Duration) ->
     format!("{reason}{timed_out}\n--- sortie série ---\n{output}--- fin ---")
 }
 
+/// `build` : le chargeur et le noyau du scénario `boot`, assemblés dans
+/// l'ESP propre à `build` et `run` (`interactive_esp_dir`).
 fn build_esp() -> io::Result<()> {
     let boot = build::build_boot(&[])?;
-    let esp = build_scenario_esp(&boot_scenario(), &boot, None)?;
+    let esp_dir = interactive_esp_dir(&build::target_dir());
+    let esp = build_scenario_esp(&boot_scenario(), &esp_dir, &boot, None)?;
     println!("ESP assemblée : {}", esp.display());
     Ok(())
 }
 
-/// `run` : scénario `boot` avec fenêtre, sortie série sur le terminal.
-/// Les variables `SILEX_*` sont validées avant toute compilation.
+/// `run` : scénario `boot` avec fenêtre, sortie série sur le terminal, dans
+/// l'ESP et avec les variables propres à `build` et `run`. Les variables
+/// `SILEX_*` sont validées avant toute compilation.
 fn run_window() -> io::Result<()> {
     let settings = env::process_qemu_settings(false).map_err(io::Error::other)?;
     let boot = build::build_boot(&[])?;
-    let scenario = boot_scenario();
-    let esp = build_scenario_esp(&scenario, &boot, None)?;
-    let status = qemu_command(&settings, &firmware(&settings, &scenario)?, &esp, false).status()?;
+    let target = build::target_dir();
+    let esp = build_scenario_esp(&boot_scenario(), &interactive_esp_dir(&target), &boot, None)?;
+    let firmware = firmware(&settings, interactive_vars_file(&target))?;
+    let status = qemu_command(&settings, &firmware, &esp, false).status()?;
     println!("QEMU terminé ({status})");
     Ok(())
 }
@@ -221,7 +249,7 @@ fn register_testos(
     testos: &[u8],
     timeout: Duration,
 ) -> Result<(), String> {
-    let esp_dir = build::esp_root().join(scenario.name).join("register");
+    let esp_dir = register_esp_dir(&build::target_dir(), scenario);
     let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
     let cmd = qemu_command(settings, firmware, &esp, true);
     let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| Watch::Continue)
@@ -304,7 +332,9 @@ fn run_scenario(
     boot: &[u8],
     timeout: Duration,
 ) -> Result<(), String> {
-    let firmware = firmware(settings, scenario).map_err(|e| e.to_string())?;
+    let target = build::target_dir();
+    let firmware =
+        firmware(settings, scenario_vars_file(&target, scenario)).map_err(|e| e.to_string())?;
     let testos = match scenario.testos {
         Some(setup) => {
             let testos = build::build_testos(setup.features)
@@ -322,7 +352,9 @@ fn run_scenario(
             .map_err(|e| format!("chargeur indisponible : {e}"))?;
         own_boot.as_slice()
     };
-    let esp = build_scenario_esp(scenario, boot, testos.as_deref()).map_err(|e| e.to_string())?;
+    let esp_dir = scenario_esp_dir(&target, scenario);
+    let esp = build_scenario_esp(scenario, &esp_dir, boot, testos.as_deref())
+        .map_err(|e| e.to_string())?;
     let cmd = qemu_command(settings, &firmware, &esp, true);
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
     let mut monitor = Monitor::new(scenario);
@@ -433,6 +465,42 @@ fn dist() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_and_run_never_share_a_file_with_a_scenario() {
+        let target = Path::new("/t");
+        let esp = interactive_esp_dir(target);
+        let vars = interactive_vars_file(target);
+        assert_eq!(esp, Path::new("/t/run/esp"));
+        assert_eq!(vars, Path::new("/t/run/ovmf-vars.fd"));
+        for scenario in scenarios(VERSION) {
+            for dir in [
+                scenario_esp_dir(target, &scenario),
+                register_esp_dir(target, &scenario),
+            ] {
+                // Ni le même dossier, ni l'un dans l'autre.
+                assert!(
+                    !dir.starts_with(&esp) && !esp.starts_with(&dir),
+                    "{}",
+                    scenario.name
+                );
+                assert!(!vars.starts_with(&dir), "{}", scenario.name);
+            }
+            assert_ne!(
+                vars,
+                scenario_vars_file(target, &scenario),
+                "{}",
+                scenario.name
+            );
+        }
+        // Le scénario `boot` garde ses propres fichiers.
+        let boot = boot_scenario();
+        assert_eq!(scenario_esp_dir(target, &boot), Path::new("/t/esp/boot"));
+        assert_eq!(
+            scenario_vars_file(target, &boot),
+            Path::new("/t/ovmf-vars-boot.fd")
+        );
+    }
 
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| (*a).to_string()).collect()

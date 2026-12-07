@@ -68,6 +68,16 @@ impl QemuCommand {
     /// (`la57`) n'est jamais offerte : un micrologiciel qui l'activerait
     /// ferait refuser le démarrage par le chargeur (`unsupported paging
     /// mode`), et `-cpu max` (TCG) l'offre par défaut.
+    ///
+    /// Réseau : la carte de QEMU par défaut apporte sa ROM de démarrage
+    /// réseau, qu'OVMF essaie (PXE) après chaque option refusée. La carte
+    /// est donc déclarée sans ROM (`romfile=` vide ; OVMF n'a pas de pilote
+    /// propre pour l'`e1000e`), reliée à un réseau utilisateur isolé
+    /// (`restrict=on` : aucun accès à l'extérieur). Pas de `-nic none` :
+    /// mesuré avec QEMU 11.1 et KVM, sans moteur réseau la machine gèle au
+    /// démarrage du micrologiciel dans un lancement sur quatre environ
+    /// (débloquée par la seule connexion au moniteur : la boucle principale
+    /// de QEMU attend), alors qu'avec ce réseau aucun gel en vingt essais.
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["-machine".to_string(), "q35".to_string()];
         if self.kvm {
@@ -89,6 +99,10 @@ impl QemuCommand {
             "-device".to_string(),
             format!("isa-debug-exit,iobase={:#x},iosize=0x04", qemu::EXIT_PORT),
             "-no-reboot".to_string(),
+            "-netdev".to_string(),
+            "user,id=net0,restrict=on".to_string(),
+            "-device".to_string(),
+            "e1000e,netdev=net0,romfile=".to_string(),
         ]);
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
@@ -119,10 +133,15 @@ mod tests {
             "file=fat:rw:esp",
             "readonly=on,file=c",
             "if=pflash,format=raw,file=v",
+            "-netdev user,id=net0,restrict=on -device e1000e,netdev=net0,romfile=",
         ] {
             assert!(a.contains(needle), "{needle} absent de {a}");
         }
         assert!(!a.contains("kvm"));
+        // Pas de « -nic none » : sans moteur réseau, QEMU (11.1, KVM) gèle
+        // parfois au démarrage du micrologiciel (voir `args`). Une seule
+        // carte : la carte par défaut n'est pas ajoutée en plus.
+        assert!(!a.contains("-nic"), "{a}");
     }
 
     #[test]

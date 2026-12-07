@@ -301,11 +301,6 @@ pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
     )
 }
 
-/// Dossier racine des ESP : `target/esp`.
-pub fn esp_root() -> PathBuf {
-    target_dir().join("esp")
-}
-
 /// Supprime le dossier `dir` et son contenu s'il existe ; son absence n'est
 /// pas une erreur, tout autre échec l'est (avec le chemin) : une ESP dont
 /// l'ancien contenu n'a pu être effacé ne doit pas servir à un scénario.
@@ -808,7 +803,6 @@ mod tests {
             artifact_path(Path::new("/w/target"), BOOT_TARGET, "silex-boot.efi"),
             Path::new("/w/target/x86_64-unknown-uefi/release/silex-boot.efi")
         );
-        assert_eq!(esp_root(), target_dir().join("esp"));
         assert_eq!(target_dir(), workspace_root().join("target"));
     }
 
