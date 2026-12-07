@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::check::workspace_root;
+use crate::env;
 
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const BOOT_TARGET: &str = "x86_64-unknown-uefi";
@@ -26,19 +27,47 @@ fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
     }
 }
 
-/// Compile `package` en `--release` pour `target` et renvoie l'artefact.
+/// Séparateur des arguments de `CARGO_ENCODED_RUSTFLAGS`.
+const ENCODED_SEPARATOR: char = '\x1f';
+
+/// Drapeaux du compilateur pour le noyau, au format de
+/// `CARGO_ENCODED_RUSTFLAGS` : ceux hérités de l'environnement (`encoded`,
+/// valeur de `CARGO_ENCODED_RUSTFLAGS`, prime sur `plain`, valeur de
+/// `RUSTFLAGS`, comme pour cargo ; vides ou absents : aucun), suivis de
+/// `-C relocation-model=static`.
+///
+/// Pourquoi : le réglage de `.cargo/config.toml`
+/// (`[target.x86_64-unknown-none] rustflags`) est ignoré dès que
+/// `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS` est défini ; le noyau serait
+/// alors lié en exécutable relogeable (`ET_DYN`, sections dynamiques), que
+/// le chargeur refuse et que le script d'édition de liens rejette. Placé en
+/// dernier, notre modèle l'emporte sur un modèle hérité contraire.
+fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
+    let mut flags: Vec<&str> = match (encoded, plain) {
+        (Some(encoded), _) if !encoded.is_empty() => encoded.split(ENCODED_SEPARATOR).collect(),
+        (_, Some(plain)) => plain.split_whitespace().collect(),
+        _ => Vec::new(),
+    };
+    flags.extend(["-C", "relocation-model=static"]);
+    flags.join(&ENCODED_SEPARATOR.to_string())
+}
+
+/// Compile `package` en `--release` pour `target` (avec `envs` en plus dans
+/// l'environnement de cargo) et renvoie l'artefact.
 fn cargo_build(
     dir: &str,
     package: &str,
     target: &str,
     features: &[&str],
+    envs: &[(&str, &str)],
     artifact: &str,
 ) -> io::Result<Vec<u8>> {
     let root = workspace_root();
     require_crate(&root, dir)?;
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&root)
-        .args(["build", "--release", "-p", package, "--target", target]);
+        .args(["build", "--release", "-p", package, "--target", target])
+        .envs(envs.iter().copied());
     if !features.is_empty() {
         cmd.args(["--features", &features.join(",")]);
     }
@@ -56,12 +85,18 @@ fn cargo_build(
 }
 
 /// Compile `silex-kernel` (avec ses fonctionnalités) et renvoie l'ELF.
+/// `-C relocation-model=static` est passé par `CARGO_ENCODED_RUSTFLAGS`,
+/// qui garde les drapeaux hérités (voir `kernel_rustflags`).
 pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
+    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
+    let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
+    let rustflags = kernel_rustflags(encoded.as_deref(), plain.as_deref());
     cargo_build(
         "kernel",
         "silex-kernel",
         KERNEL_TARGET,
         features,
+        &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
         "silex-kernel",
     )
 }
@@ -74,6 +109,7 @@ pub fn build_testos(features: &[&str]) -> io::Result<Vec<u8>> {
         "silex-testos",
         BOOT_TARGET,
         features,
+        &[],
         "silex-testos.efi",
     )
 }
@@ -85,6 +121,7 @@ pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
         "silex-boot",
         BOOT_TARGET,
         features,
+        &[],
         "silex-boot.efi",
     )
 }
@@ -223,6 +260,32 @@ mod tests {
         d
     }
 
+    const STATIC: &str = "-C\x1frelocation-model=static";
+
+    #[test]
+    fn kernel_rustflags_add_the_static_relocation_model() {
+        assert_eq!(kernel_rustflags(None, None), STATIC);
+        assert_eq!(kernel_rustflags(None, Some("")), STATIC);
+        assert_eq!(kernel_rustflags(Some(""), None), STATIC);
+    }
+
+    #[test]
+    fn kernel_rustflags_keep_inherited_flags_first() {
+        // `RUSTFLAGS` : séparés par des blancs.
+        assert_eq!(
+            kernel_rustflags(None, Some("  -D warnings\t-C opt-level=3 ")),
+            format!("-D\x1fwarnings\x1f-C\x1fopt-level=3\x1f{STATIC}")
+        );
+        // `CARGO_ENCODED_RUSTFLAGS` (séparés par 0x1F) prime sur
+        // `RUSTFLAGS`, comme pour cargo ; un argument peut contenir un blanc.
+        assert_eq!(
+            kernel_rustflags(Some("--cfg\x1ffoo=\"a b\""), Some("-D warnings")),
+            format!("--cfg\x1ffoo=\"a b\"\x1f{STATIC}")
+        );
+        // Un modèle hérité contraire est suivi du nôtre : le dernier gagne.
+        assert!(kernel_rustflags(None, Some("-C relocation-model=pic")).ends_with(STATIC));
+    }
+
     #[test]
     fn missing_crate_error_names_the_crate() {
         let err = require_crate(Path::new("/nonexistent-root"), "kernel").unwrap_err();
@@ -293,12 +356,26 @@ mod tests {
         let elf = silex_elf::ElfFile::parse(&bytes).unwrap();
         assert!(elf.entry() >= silex_boot_info::KERNEL_BASE);
         let segs: Vec<_> = elf.segments().collect();
-        assert!(segs.len() >= 2);
         assert!(
             segs.iter()
                 .all(|s| s.virt_addr >= silex_boot_info::KERNEL_BASE)
         );
-        assert!(segs.iter().all(|s| !(s.flags.write && s.flags.execute)));
+        // Exactement les trois segments du script d'édition de liens, dans
+        // l'ordre : texte RX, données constantes R (`.data.rel.ro`
+        // comprise), données RW. Une section orpheline ou des données
+        // relogeables à l'exécution n'en ajoutent aucun.
+        let rights: Vec<_> = segs
+            .iter()
+            .map(|s| (s.flags.read, s.flags.write, s.flags.execute))
+            .collect();
+        assert_eq!(
+            rights,
+            [
+                (true, false, true),
+                (true, false, false),
+                (true, true, false)
+            ]
+        );
     }
 
     /// Compile le noyau : lent la première fois.
