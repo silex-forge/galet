@@ -4,8 +4,8 @@
 use core::ptr;
 
 use silex_bootmenu::{
-    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, expand_short_form,
-    is_short_form, launch, matches_partition,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, PartitionSearch,
+    expand_short_form, find_partition, is_short_form, launch, matches_partition,
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
@@ -130,7 +130,9 @@ fn load_image(device_path: &DevicePath) -> (usize, Option<Handle>) {
 /// partition (porteuse d'un système de fichiers) dont le nœud « Hard Drive »
 /// désigne la même partition (`matches_partition` : numéro, format, type de
 /// signature et signature, règle d'EDK2) ; renvoie la longueur écrite.
-/// `NOT_FOUND` sans partition.
+/// Introuvable d'abord, elle est cherchée une seconde fois après la
+/// connexion de tous les contrôleurs (`find_partition`) ; `NOT_FOUND` sans
+/// partition.
 ///
 /// Disques clonés : deux disques copiés bloc à bloc portent des partitions
 /// aux nœuds identiques (même GUID ou même signature MBR) ; c'est alors la
@@ -138,32 +140,67 @@ fn load_image(device_path: &DevicePath) -> (usize, Option<Handle>) {
 /// est lancée, peut-être celle de l'autre disque. Le firmware fait de
 /// même pour ses propres entrées en forme courte.
 fn expand_with_partition(short_form: &[u8], out: &mut [u8]) -> uefi::Result<usize> {
-    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))?;
-    for &handle in handles.iter() {
-        // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes qui
-        // utilisent ce protocole ne sont pas déconnectés ; il n'est que lu,
-        // pendant que `path` existe.
-        let opened = unsafe {
-            boot::open_protocol::<DevicePath>(
-                OpenProtocolParams {
-                    handle,
-                    agent: boot::image_handle(),
-                    controller: None,
-                },
-                OpenProtocolAttributes::GetProtocol,
-            )
-        };
-        let Ok(path) = opened else {
-            continue;
-        };
-        if matches_partition(short_form, path.as_bytes()) {
-            return expand_short_form(short_form, path.as_bytes(), out).map_err(|err| match err {
-                LoadOptionError::BufferTooSmall => Status::BUFFER_TOO_SMALL.into(),
-                _ => Status::INVALID_PARAMETER.into(),
-            });
+    find_partition(&mut Partitions { short_form, out }).unwrap_or(Err(Status::NOT_FOUND.into()))
+}
+
+/// Recherche de la partition d'un chemin court parmi les volumes UEFI.
+struct Partitions<'a> {
+    short_form: &'a [u8],
+    out: &'a mut [u8],
+}
+
+impl PartitionSearch for Partitions<'_> {
+    /// Longueur du chemin développé, ou échec du développement.
+    type Found = uefi::Result<usize>;
+
+    fn search(&mut self) -> Option<uefi::Result<usize>> {
+        // Aucun volume (`NOT_FOUND`) ou liste illisible : rien de trouvé.
+        let handles =
+            boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)).ok()?;
+        for &handle in handles.iter() {
+            // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes
+            // qui utilisent ce protocole ne sont pas déconnectés ; il n'est
+            // que lu, pendant que `path` existe.
+            let opened = unsafe {
+                boot::open_protocol::<DevicePath>(
+                    OpenProtocolParams {
+                        handle,
+                        agent: boot::image_handle(),
+                        controller: None,
+                    },
+                    OpenProtocolAttributes::GetProtocol,
+                )
+            };
+            let Ok(path) = opened else {
+                continue;
+            };
+            if matches_partition(self.short_form, path.as_bytes()) {
+                let expanded = expand_short_form(self.short_form, path.as_bytes(), self.out)
+                    .map_err(|err| match err {
+                        LoadOptionError::BufferTooSmall => Status::BUFFER_TOO_SMALL.into(),
+                        _ => Status::INVALID_PARAMETER.into(),
+                    });
+                return Some(expanded);
+            }
         }
+        None
     }
-    Err(Status::NOT_FOUND.into())
+
+    fn connect_all(&mut self) {
+        connect_all_controllers();
+    }
+}
+
+/// Connecte récursivement les pilotes de chaque poignée, comme le
+/// « connect all » du micrologiciel ; un échec (liste illisible, poignée
+/// sans pilote) est ignoré.
+fn connect_all_controllers() {
+    let Ok(handles) = boot::locate_handle_buffer(SearchType::AllHandles) else {
+        return;
+    };
+    for &handle in handles.iter() {
+        let _ = boot::connect_controller(handle, &[], None, true);
+    }
 }
 
 /// Donne `data` comme options de chargement à l'image `image` (non démarrée).

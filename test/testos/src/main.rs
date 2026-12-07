@@ -20,7 +20,11 @@
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
 //! `silex-testos-return` → écrit `testos: started (options ok), returning`
-//! et rend la main à l'image qui l'a lancé ; autre chose → écrit
+//! et rend la main à l'image qui l'a lancé ; `silex-testos-disconnect`
+//! (inscrit avec `register-disconnect`) → déconnecte les pilotes de son
+//! volume (sa partition, qui est aussi celle de Silex), vérifie qu'il
+//! n'offre plus de système de fichiers, écrit `testos: started (options
+//! ok), volume disconnected, returning` et rend la main ; autre chose → écrit
 //! `testos: started (options MISSING)` et arrête QEMU (code 33).
 //!
 //! Description, identifiants de rembourrage et lignes écrites sont définis
@@ -35,7 +39,7 @@ use core::panic::PanicInfo;
 use silex_arch::qemu;
 use silex_bootmenu::testos::{
     BOOT_ORDER_HOLDS, DESCRIPTION, FILE_PATH, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
-    STARTED_MISSING, STARTED_OK, STARTED_RETURNING, other_partition,
+    STARTED_DISCONNECTED, STARTED_MISSING, STARTED_OK, STARTED_RETURNING, other_partition,
 };
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
@@ -45,6 +49,7 @@ use silex_bootmenu::{
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
+use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
 use uefi::{CStr16, Status, cstr16, entry, println};
 
@@ -63,10 +68,14 @@ const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
 const OPTIONS_EXIT: &str = "silex-testos";
 /// Options de chargement qui font rendre la main au lanceur.
 const OPTIONS_RETURN: &str = "silex-testos-return";
+/// Options de chargement qui font déconnecter son volume puis rendre la main.
+const OPTIONS_DISCONNECT: &str = "silex-testos-disconnect";
 /// Données optionnelles inscrites dans `Boot0100` : le chargeur doit les
 /// transmettre comme options de chargement.
 const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {
     OPTIONS_RETURN
+} else if cfg!(feature = "register-disconnect") {
+    OPTIONS_DISCONNECT
 } else {
     OPTIONS_EXIT
 };
@@ -85,6 +94,21 @@ fn main() -> Status {
         if received_options(OPTIONS_RETURN) {
             println!("{STARTED_RETURNING}");
             return Status::SUCCESS;
+        }
+        if received_options(OPTIONS_DISCONNECT) {
+            match disconnect_own_volume() {
+                Ok(()) => {
+                    println!("{STARTED_DISCONNECTED}");
+                    return Status::SUCCESS;
+                }
+                Err(err) => {
+                    println!(
+                        "testos: error: cannot disconnect its volume ({:?})",
+                        err.status()
+                    );
+                    exit_qemu(qemu::EXIT_FAILURE);
+                }
+            }
         }
         if received_options(OPTIONS_EXIT) {
             println!("{STARTED_OK}");
@@ -384,6 +408,27 @@ impl Writer<'_> {
 /// Taille en octets de `text` (ASCII) en UTF-16LE avec son zéro final.
 fn utf16_with_nul_len(text: &str) -> usize {
     (text.len() + 1) * 2
+}
+
+/// Déconnecte tous les pilotes du volume d'où testos a été chargé (sa
+/// partition, qui est aussi celle de Silex), comme un micrologiciel en
+/// démarrage « rapide » qui ne l'aurait pas connecté, puis vérifie que ce
+/// volume n'offre plus de système de fichiers (`ABORTED` sinon).
+fn disconnect_own_volume() -> uefi::Result {
+    let device = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?
+        .device()
+        .ok_or(Status::NOT_FOUND)?;
+    boot::disconnect_controller(device, None, None)?;
+    let still_there = boot::test_protocol::<SimpleFileSystem>(OpenProtocolParams {
+        handle: device,
+        agent: boot::image_handle(),
+        controller: None,
+    })
+    .unwrap_or(false);
+    if still_there {
+        return Err(Status::ABORTED.into());
+    }
+    Ok(())
 }
 
 /// Appelle `f` avec le nœud « Hard Drive » de la partition de testos.

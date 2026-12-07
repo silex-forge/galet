@@ -537,6 +537,38 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "reconnect",
+            purpose: "une partition déconnectée est retrouvée après la connexion de tous les contrôleurs",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains(&TESTOS_ENTRY),
+                // Premier lancement : testos déconnecte les pilotes de son
+                // volume (plus de système de fichiers) et rend la main…
+                contains(testos::STARTED_DISCONNECTED),
+                contains(&TESTOS_RETURNED),
+                // … relancé, il n'est trouvé qu'après la connexion de tous
+                // les contrôleurs par le chargeur.
+                contains(testos::STARTED_DISCONNECTED),
+                contains(&TESTOS_RETURNED),
+            ],
+            // Le volume de Silex est de nouveau déconnecté : le menu attend,
+            // QEMU est arrêté après les attentes.
+            exit_code: None,
+            forbids_before_input: &[],
+            forbids: vec![CANNOT_START_TESTOS.as_str(), "testos: error"],
+            testos: Some(Testos {
+                features: &["register-disconnect"],
+                on_esp: true,
+            }),
+            input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_RETURNED, "2")],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "large-bootorder",
             purpose: "un BootOrder de plus de 128 identifiants est lu en entier",
             kernel_features: &[],
@@ -858,6 +890,7 @@ mod tests {
                 "la57",
                 "chainload-fail",
                 "returns",
+                "reconnect",
                 "large-bootorder",
                 "self-entries",
                 "truncate",
@@ -1053,6 +1086,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn reconnect_scenario_launches_testos_twice_and_refuses_a_failed_launch() {
+        let s = named("reconnect");
+        assert_eq!(
+            s.testos,
+            Some(Testos {
+                features: &["register-disconnect"],
+                on_esp: true
+            })
+        );
+        let ran = "testos: started (options ok), volume disconnected, returning\n\
+                   boot: Silex test OS returned\n";
+        let twice = format!("Silex boot menu\n  2. Silex test OS\n{ran}> 2. Silex test OS\n{ran}");
+        assert_eq!(verdict(&s, &twice, &RunEnd::Matched, &[]), Ok(()));
+        // Sans la connexion de tous les contrôleurs, le second lancement
+        // échoue : refusé.
+        let failed = format!(
+            "Silex boot menu\n  2. Silex test OS\n{ran}\
+             boot: error: cannot start Silex test OS\n"
+        );
+        assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_err());
+        assert_eq!(s.input.len(), 2);
+        assert_eq!(s.input[1].text, "2");
+        assert_eq!(s.input[1].trigger, "boot: Silex test OS returned");
     }
 
     #[test]

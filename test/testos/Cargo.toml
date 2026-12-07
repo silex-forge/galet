@@ -27,6 +27,11 @@ register-large-bootorder = []
 # celle de Silex (le menu doit la cacher), l'autre sur une partition à la
 # signature forgée (le menu doit la proposer) ; scénario `self-entries`.
 register-self-entries = []
+# Inscription avec les données optionnelles `silex-testos-disconnect` :
+# lancé par le menu, testos déconnecte les pilotes de son volume puis rend
+# la main ; relancé, il n'est trouvé qu'après la connexion de tous les
+# contrôleurs par le chargeur (scénario `reconnect`).
+register-disconnect = []
 
 [dependencies]
 silex-arch = { path = "../../lib/arch" }

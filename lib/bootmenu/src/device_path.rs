@@ -105,6 +105,32 @@ pub fn matches_partition(short_form: &[u8], candidate: &[u8]) -> bool {
             .is_some_and(|(wanted, found)| same_partition(wanted, found))
 }
 
+/// Services de recherche de la partition d'un chemin court, injectés dans
+/// [`find_partition`].
+pub trait PartitionSearch {
+    /// Ce que rend une recherche fructueuse.
+    type Found;
+    /// Cherche, parmi les volumes présents, la partition voulue ; `None` si
+    /// aucun ne convient.
+    fn search(&mut self) -> Option<Self::Found>;
+    /// Connecte récursivement les pilotes de tous les contrôleurs ; un échec
+    /// sur un contrôleur est ignoré.
+    fn connect_all(&mut self);
+}
+
+/// Cherche la partition ; si elle est introuvable, connecte tous les
+/// contrôleurs une fois puis cherche de nouveau, une seule fois. Avec un
+/// démarrage « rapide », le micrologiciel ne connecte que le périphérique
+/// de démarrage : la partition d'un autre disque n'a pas encore de volume
+/// (le micrologiciel de référence, EDK2, fait de même pour ses propres
+/// entrées en forme courte).
+pub fn find_partition<S: PartitionSearch>(services: &mut S) -> Option<S::Found> {
+    services.search().or_else(|| {
+        services.connect_all();
+        services.search()
+    })
+}
+
 /// Nœuds qui suivent le premier nœud de `short_form`, nœud de fin exclu
 /// (la liste s'arrête au nœud de fin ou, s'il manque, au bout).
 fn nodes_after_first(short_form: &[u8]) -> Result<&[u8], LoadOptionError> {
@@ -447,6 +473,77 @@ mod tests {
         assert_eq!(
             expand_short_form(&short(5), &partition(5), &mut small),
             Err(LoadOptionError::BufferTooSmall)
+        );
+    }
+
+    /// Appel enregistré par [`FakeSearch`].
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum SearchCall {
+        Search,
+        ConnectAll,
+    }
+
+    /// Recherche simulée : résultats successifs imposés, appels enregistrés.
+    struct FakeSearch {
+        results: Vec<Option<u8>>,
+        calls: Vec<SearchCall>,
+    }
+
+    impl FakeSearch {
+        fn new(results: &[Option<u8>]) -> Self {
+            Self {
+                results: results.iter().rev().copied().collect(),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl PartitionSearch for FakeSearch {
+        type Found = u8;
+        fn search(&mut self) -> Option<u8> {
+            self.calls.push(SearchCall::Search);
+            self.results.pop().expect("recherche de trop")
+        }
+        fn connect_all(&mut self) {
+            self.calls.push(SearchCall::ConnectAll);
+        }
+    }
+
+    #[test]
+    fn a_partition_found_at_once_connects_nothing() {
+        let mut fake = FakeSearch::new(&[Some(4)]);
+        assert_eq!(find_partition(&mut fake), Some(4));
+        assert_eq!(fake.calls, [SearchCall::Search]);
+    }
+
+    #[test]
+    fn a_partition_not_found_connects_every_controller_then_searches_again() {
+        // Démarrage rapide : le micrologiciel n'a connecté que le disque de
+        // démarrage ; la partition d'un autre disque n'apparaît qu'une fois
+        // ses pilotes connectés.
+        let mut fake = FakeSearch::new(&[None, Some(9)]);
+        assert_eq!(find_partition(&mut fake), Some(9));
+        assert_eq!(
+            fake.calls,
+            [
+                SearchCall::Search,
+                SearchCall::ConnectAll,
+                SearchCall::Search
+            ]
+        );
+    }
+
+    #[test]
+    fn controllers_are_connected_at_most_once() {
+        let mut fake = FakeSearch::new(&[None, None]);
+        assert_eq!(find_partition(&mut fake), None);
+        assert_eq!(
+            fake.calls,
+            [
+                SearchCall::Search,
+                SearchCall::ConnectAll,
+                SearchCall::Search
+            ]
         );
     }
 

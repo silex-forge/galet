@@ -61,6 +61,10 @@ pub const STARTED: &str = "testos: started";
 pub const STARTED_OK: &str = "testos: started (options ok)";
 /// Démarré avec les options `silex-testos-return` : il rend la main.
 pub const STARTED_RETURNING: &str = "testos: started (options ok), returning";
+/// Démarré avec les options `silex-testos-disconnect` : les pilotes de son
+/// volume sont déconnectés (plus de système de fichiers), il rend la main.
+pub const STARTED_DISCONNECTED: &str =
+    "testos: started (options ok), volume disconnected, returning";
 /// Démarré sans les options attendues.
 pub const STARTED_MISSING: &str = "testos: started (options MISSING)";
 /// Début de la ligne qui donne le nombre d'identifiants de `BootOrder`
@@ -73,10 +77,16 @@ mod tests {
 
     #[test]
     fn every_start_line_begins_with_the_common_prefix() {
-        for line in [STARTED_OK, STARTED_RETURNING, STARTED_MISSING] {
+        for line in [
+            STARTED_OK,
+            STARTED_RETURNING,
+            STARTED_DISCONNECTED,
+            STARTED_MISSING,
+        ] {
             assert!(line.starts_with(STARTED), "{line}");
         }
         assert!(STARTED_RETURNING.starts_with(STARTED_OK));
+        assert!(STARTED_DISCONNECTED.starts_with(STARTED_OK));
     }
 
     #[test]
