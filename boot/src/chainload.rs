@@ -1,11 +1,13 @@
 //! Lancement d'une autre application UEFI (autre système) désignée par une
 //! entrée `Boot####` du micrologiciel.
 
+use core::ptr;
+
 use silex_bootmenu::{
-    Launch, LoadOption, LoadOptionError, expand_short_form, is_short_form, matches_partition,
-    start_image_outcome,
+    Launch, LoadImage, LoadOption, LoadOptionError, expand_short_form, is_short_form,
+    load_image_outcome, matches_partition, start_image_outcome,
 };
-use uefi::boot::{self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, SearchType};
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
@@ -69,13 +71,52 @@ fn load(option: &LoadOption<'_>, expanded: &mut [u8]) -> uefi::Result<Handle> {
     };
     let device_path =
         <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
-    boot::load_image(
-        boot::image_handle(),
-        LoadImageSource::FromDevicePath {
-            device_path,
-            boot_policy: BootPolicy::BootSelection,
-        },
-    )
+    load_image(device_path)
+}
+
+/// `LoadImage` depuis `device_path`, par l'appel brut : `boot::load_image`
+/// de la crate `uefi` jette la poignée rendue avec une erreur, or avec
+/// `EFI_SECURITY_VIOLATION` le firmware a bel et bien chargé l'image et
+/// créé sa poignée (spécification UEFI, `LoadImage`). Elle est alors
+/// déchargée ici, sans quoi l'image resterait en mémoire.
+fn load_image(device_path: &DevicePath) -> uefi::Result<Handle> {
+    let system_table = uefi::table::system_table_raw().ok_or(Status::UNSUPPORTED)?;
+    // SAFETY: table système enregistrée par le point d'entrée de la crate
+    // `uefi`, valide tant que les services de démarrage le sont (le menu
+    // s'exécute avant leur sortie) ; seule une lecture de champ.
+    let boot_services = unsafe { system_table.as_ref() }.boot_services;
+    // SAFETY: pointeur non nul (vérifié par `as_ref`) vers la table des
+    // services de démarrage du firmware, valide jusqu'à leur sortie ; lue
+    // seulement.
+    let boot_services = unsafe { boot_services.as_ref() }.ok_or(Status::UNSUPPORTED)?;
+    let mut raw_handle = ptr::null_mut();
+    // SAFETY: `device_path` est un chemin valide (vérifié par
+    // `DevicePath::try_from`) qui vit pendant l'appel ; pas de tampon source
+    // (pointeur nul, taille 0) ; `raw_handle` est une variable locale où le
+    // firmware écrit la poignée.
+    let status = unsafe {
+        (boot_services.load_image)(
+            BootPolicy::BootSelection.into(),
+            boot::image_handle().as_ptr(),
+            ptr::from_ref(device_path).cast(),
+            ptr::null(),
+            0,
+            &mut raw_handle,
+        )
+    };
+    // SAFETY: `raw_handle` est nul ou une poignée d'image que le firmware
+    // vient de créer.
+    let handle = unsafe { Handle::from_ptr(raw_handle) };
+    match load_image_outcome(status.0) {
+        LoadImage::Loaded => handle.ok_or_else(|| Status::LOAD_ERROR.into()),
+        LoadImage::Refused => {
+            if let Some(handle) = handle {
+                let _ = boot::unload_image(handle);
+            }
+            Err(status.into())
+        }
+        LoadImage::Failed => Err(status.into()),
+    }
 }
 
 /// Développe le chemin court `short_form` dans `out` avec la première

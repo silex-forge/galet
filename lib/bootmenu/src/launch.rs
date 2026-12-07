@@ -18,6 +18,28 @@ const ERROR_BIT: usize = 1 << (usize::BITS - 1);
 /// refuse l'image.
 pub const SECURITY_VIOLATION: usize = ERROR_BIT | 26;
 
+/// Issue d'un `LoadImage`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoadImage {
+    /// Image chargée, prête à démarrer.
+    Loaded,
+    /// `EFI_SECURITY_VIOLATION` : l'image est chargée et sa poignée créée,
+    /// mais la politique de sécurité interdit de la démarrer ; il faut la
+    /// décharger (`UnloadImage`).
+    Refused,
+    /// Aucune image chargée, aucune poignée.
+    Failed,
+}
+
+/// Issue d'un `LoadImage` revenu avec `status`.
+pub fn load_image_outcome(status: usize) -> LoadImage {
+    match status {
+        0 => LoadImage::Loaded,
+        SECURITY_VIOLATION => LoadImage::Refused,
+        _ => LoadImage::Failed,
+    }
+}
+
 /// Issue d'un `StartImage` revenu avec `status`. Seul
 /// `EFI_SECURITY_VIOLATION` vient du micrologiciel avant toute exécution
 /// (politique de sécurité) ; `EFI_INVALID_PARAMETER` (poignée invalide ou
@@ -73,6 +95,16 @@ mod tests {
         // Succès, ou erreur rendue par l'image elle-même.
         for status in [0, ERROR_BIT | 1, ERROR_BIT | 2, ERROR_BIT | 14, 3] {
             assert_eq!(start_image_outcome(status), Launch::Returned, "{status:#x}");
+        }
+    }
+
+    #[test]
+    fn a_load_refused_by_security_policy_leaves_an_image_to_unload() {
+        assert_eq!(load_image_outcome(0), LoadImage::Loaded);
+        assert_eq!(load_image_outcome(SECURITY_VIOLATION), LoadImage::Refused);
+        // NOT_FOUND, ACCESS_DENIED, LOAD_ERROR, UNSUPPORTED : pas d'image.
+        for status in [ERROR_BIT | 14, ERROR_BIT | 15, ERROR_BIT | 1, ERROR_BIT | 3] {
+            assert_eq!(load_image_outcome(status), LoadImage::Failed, "{status:#x}");
         }
     }
 

@@ -22,7 +22,10 @@ pub use boot_order::{
 pub use device_path::{
     expand_short_form, hard_drive_node, is_short_form, matches_partition, same_partition,
 };
-pub use launch::{Launch, SECURITY_VIOLATION, start_image_outcome, write_launch_outcome};
+pub use launch::{
+    Launch, LoadImage, SECURITY_VIOLATION, load_image_outcome, start_image_outcome,
+    write_launch_outcome,
+};
 pub use load_option::{
     LoadOption, LoadOptionError, OwnImage, description_to_ascii, file_path_of, is_bootable_entry,
     parse_load_option,
