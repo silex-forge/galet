@@ -81,6 +81,8 @@ fn number_after(line: &str, text: &str) -> Option<u64> {
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub name: &'static str,
+    /// Ce que le scénario prouve, en une ligne (`cargo xtask test --list`).
+    pub purpose: &'static str,
     pub kernel_features: &'static [&'static str],
     /// Fonctionnalités du chargeur ; vide : le chargeur commun à tous les
     /// scénarios (`selftest` : bilan des pages après un échec du chargement).
@@ -294,6 +296,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     vec![
         Scenario {
             name: "boot",
+            purpose: "démarrage complet : bannière, mémoire, contrôles de pagination, sans menu",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -321,6 +324,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "panic",
+            purpose: "une panique du noyau sort sur le port série et arrête QEMU en échec",
             kernel_features: &["selftest-panic"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -336,6 +340,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "corrupt-kernel",
+            purpose: "un noyau invalide est refusé, le micrologiciel reprend la main",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Garbage,
@@ -354,6 +359,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "menu-default",
+            purpose: "le menu montre un autre système ; le compte à rebours démarre Silex",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -377,6 +383,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "chainload",
+            purpose: "l'autre système est lancé depuis le menu, avec ses options",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -396,6 +403,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "lowhalf",
+            purpose: "la moitié basse n'est plus projetée : lire 0x1000 fait une triple faute",
             kernel_features: &["selftest-lowhalf"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -414,6 +422,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "lowhalf-segment",
+            purpose: "un segment du noyau dans la moitié basse est refusé, la mémoire rendue",
             kernel_features: &[],
             boot_features: &["selftest"],
             kernel_image: KernelImage::LowerHalfSegment,
@@ -433,6 +442,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "wx-segment",
+            purpose: "un segment inscriptible et exécutable est refusé",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::WritableExecutableSegment,
@@ -448,6 +458,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "la57",
+            purpose: "un micrologiciel en pagination à 5 niveaux est refusé",
             kernel_features: &[],
             // CR4 lu par le chargeur marqué LA57 : seule l'entrée de la
             // décision change, le refus lui-même est le vrai.
@@ -468,6 +479,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "chainload-fail",
+            purpose: "un lancement manqué est signalé, le menu revient sans compte à rebours",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -496,6 +508,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "returns",
+            purpose: "une image qui rend la main ramène au menu, sans erreur",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -525,6 +538,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "large-bootorder",
+            purpose: "un BootOrder de plus de 128 identifiants est lu en entier",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -554,6 +568,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "self-entries",
+            purpose: "Silex est caché de son menu, le chargeur d'un autre volume proposé",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -579,6 +594,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "truncate",
+            purpose: "une carte mémoire tronquée est signalée sans empêcher le démarrage",
             kernel_features: &[],
             // Tableau des régions réduit à quelques entrées par le chargeur :
             // le noyau reçoit une carte tronquée, l'annonce, et démarre.
@@ -606,6 +622,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "unmapped",
+            purpose: "une région de mémoire vive non projetée est transmise réservée",
             kernel_features: &[],
             // Plus grande région `Usable` de la carte finale donnée pour non
             // projetée par le chargeur : seule l'entrée de la décision
@@ -638,6 +655,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         Scenario {
             name: "watchdog",
+            purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
             kernel_features: &[],
             boot_features: &[],
             kernel_image: KernelImage::Built,
@@ -742,6 +760,20 @@ mod tests {
 
     fn contains(s: &str) -> Expect {
         Expect::Contains(s.to_string())
+    }
+
+    #[test]
+    fn every_scenario_has_a_unique_name_and_a_one_line_purpose() {
+        let all = scenarios("1.2.3");
+        for (i, s) in all.iter().enumerate() {
+            assert!(!s.purpose.trim().is_empty(), "{}", s.name);
+            assert!(!s.purpose.contains('\n'), "{}", s.name);
+            assert!(
+                all[..i].iter().all(|other| other.name != s.name),
+                "{} en double",
+                s.name
+            );
+        }
     }
 
     /// Ligne d'OVMF après le retour du chargeur avec `LOAD_ERROR`.

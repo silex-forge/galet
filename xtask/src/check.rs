@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use crate::changed::Plan;
+
 /// Nightly figé, utilisé uniquement pour Miri (voir `docs/dependencies.md`).
 pub const MIRI_TOOLCHAIN: &str = "nightly-2026-12-06";
 
@@ -85,6 +87,107 @@ fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &P
     }
 }
 
+/// Étape lancée sans condition sur ce qui existe dans le dépôt.
+fn plain_step(name: &'static str, args: Vec<String>) -> Step {
+    Step {
+        name,
+        program: "cargo",
+        args,
+        needs_libs: false,
+        needs_manual: false,
+    }
+}
+
+/// `-p <package>` pour chaque paquet.
+fn package_args(packages: &[String]) -> Vec<String> {
+    packages
+        .iter()
+        .flat_map(|p| ["-p".to_string(), p.clone()])
+        .collect()
+}
+
+fn fmt_step() -> Step {
+    plain_step("fmt", strings(&["fmt", "--all", "--check"]))
+}
+
+/// Clippy sur l'hôte : tout l'espace de travail si `packages` est vide,
+/// sinon ces seuls paquets.
+fn clippy_host_step(packages: &[String], target_dir: &Path) -> Step {
+    let mut rest = if packages.is_empty() {
+        strings(&["--workspace"])
+    } else {
+        package_args(packages)
+    };
+    rest.extend(strings(&["--all-targets", "--", "-D", "warnings"]));
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    plain_step("clippy-host", cargo_args(&["clippy"], target_dir, &rest))
+}
+
+/// Tests sur l'hôte : les membres par défaut si `packages` est vide, sinon
+/// ces seuls paquets.
+fn test_host_step(packages: &[String], target_dir: &Path) -> Step {
+    let mut args = cargo_args(&["test"], target_dir, &[]);
+    args.extend(package_args(packages));
+    plain_step("test-host", args)
+}
+
+fn docs_step(target_dir: &Path) -> Step {
+    Step {
+        needs_manual: true,
+        ..plain_step(
+            "docs",
+            cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "docs"]),
+        )
+    }
+}
+
+fn miri_step(packages: &[String], target_dir: &Path) -> Step {
+    let mut args = cargo_args(
+        &[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"],
+        target_dir,
+        &[],
+    );
+    args.extend(package_args(packages));
+    Step {
+        needs_libs: true,
+        ..plain_step("miri", args)
+    }
+}
+
+fn clippy_kernel_step(target_dir: &Path) -> Step {
+    clippy_target(
+        "clippy-kernel",
+        crate::changed::KERNEL,
+        "x86_64-unknown-none",
+        target_dir,
+    )
+}
+
+fn clippy_boot_step(target_dir: &Path) -> Step {
+    clippy_target(
+        "clippy-boot",
+        crate::changed::BOOT,
+        "x86_64-unknown-uefi",
+        target_dir,
+    )
+}
+
+fn clippy_testos_step(target_dir: &Path) -> Step {
+    clippy_target(
+        "clippy-testos",
+        crate::changed::TESTOS,
+        "x86_64-unknown-uefi",
+        target_dir,
+    )
+}
+
+fn qemu_step(target_dir: &Path) -> Step {
+    plain_step(
+        "qemu-test",
+        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
+    )
+}
+
 /// Étapes dans l'ordre d'exécution, en fonction des dossiers `lib/<dir>`
 /// existants. Les étapes Miri et `docs` sont toujours présentes ; `run`
 /// saute la première s'il n'y a aucune crate de bibliothèque, la seconde
@@ -95,92 +198,96 @@ fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &P
 /// `test/testos/` existe. Toutes sauf `fmt` passent `--locked` et
 /// `--target-dir <target_dir>` à cargo.
 pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<Step> {
-    let mut miri = cargo_args(
-        &[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"],
-        target_dir,
-        &[],
-    );
-    for dir in lib_dirs {
-        miri.push("-p".to_string());
-        miri.push(package_name(dir));
-    }
+    let libs: Vec<String> = lib_dirs.iter().map(|d| package_name(d)).collect();
     let mut steps = vec![
-        Step {
-            name: "fmt",
-            program: "cargo",
-            args: strings(&["fmt", "--all", "--check"]),
-            needs_libs: false,
-            needs_manual: false,
-        },
-        Step {
-            name: "clippy-host",
-            program: "cargo",
-            args: cargo_args(
-                &["clippy"],
-                target_dir,
-                &["--workspace", "--all-targets", "--", "-D", "warnings"],
-            ),
-            needs_libs: false,
-            needs_manual: false,
-        },
-        Step {
-            name: "test-host",
-            program: "cargo",
-            args: cargo_args(&["test"], target_dir, &[]),
-            needs_libs: false,
-            needs_manual: false,
-        },
-        Step {
-            name: "docs",
-            program: "cargo",
-            args: cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "docs"]),
-            needs_libs: false,
-            needs_manual: true,
-        },
-        Step {
-            name: "miri",
-            program: "cargo",
-            args: miri,
-            needs_libs: true,
-            needs_manual: false,
-        },
+        fmt_step(),
+        clippy_host_step(&[], target_dir),
+        test_host_step(&[], target_dir),
+        docs_step(target_dir),
+        miri_step(&libs, target_dir),
     ];
     if binaries.kernel_and_boot {
-        steps.push(clippy_target(
-            "clippy-kernel",
-            "silex-kernel",
-            "x86_64-unknown-none",
-            target_dir,
-        ));
-        steps.push(clippy_target(
-            "clippy-boot",
-            "silex-boot",
-            "x86_64-unknown-uefi",
-            target_dir,
-        ));
+        steps.push(clippy_kernel_step(target_dir));
+        steps.push(clippy_boot_step(target_dir));
     }
     if binaries.testos {
-        steps.push(clippy_target(
-            "clippy-testos",
-            "silex-testos",
-            "x86_64-unknown-uefi",
-            target_dir,
-        ));
+        steps.push(clippy_testos_step(target_dir));
     }
     if binaries.kernel_and_boot {
-        steps.push(Step {
-            name: "qemu-test",
-            program: "cargo",
-            args: cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
-            needs_libs: false,
-            needs_manual: false,
-        });
+        steps.push(qemu_step(target_dir));
     }
     steps
 }
 
+/// Étapes de `check --changed` pour `plan`, dans l'ordre de [`steps`] :
+/// toutes celles de `check` si le plan touche tout ; sinon `fmt`, puis
+/// clippy et les tests de l'hôte et Miri limités aux paquets du plan, la
+/// vérification du manuel, les clippy des cibles et les scénarios QEMU que
+/// le plan demande (et dont les crates existent).
+pub fn changed_steps(
+    plan: &Plan,
+    lib_dirs: &[String],
+    binaries: Binaries,
+    target_dir: &Path,
+) -> Vec<Step> {
+    if plan.everything.is_some() {
+        return steps(lib_dirs, binaries, target_dir);
+    }
+    let mut steps = vec![fmt_step()];
+    if !plan.host.is_empty() {
+        steps.push(clippy_host_step(&plan.host, target_dir));
+        steps.push(test_host_step(&plan.host, target_dir));
+    }
+    if plan.docs {
+        steps.push(docs_step(target_dir));
+    }
+    if !plan.miri.is_empty() {
+        steps.push(miri_step(&plan.miri, target_dir));
+    }
+    let kernel_and_boot = binaries.kernel_and_boot;
+    if plan.clippy_kernel && kernel_and_boot {
+        steps.push(clippy_kernel_step(target_dir));
+    }
+    if plan.clippy_boot && kernel_and_boot {
+        steps.push(clippy_boot_step(target_dir));
+    }
+    if plan.clippy_testos && binaries.testos {
+        steps.push(clippy_testos_step(target_dir));
+    }
+    if plan.qemu && kernel_and_boot {
+        steps.push(qemu_step(target_dir));
+    }
+    steps
+}
+
+/// Ce que demande `cargo xtask check` d'après ses arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// `check` : toutes les étapes, la porte avant chaque commit.
+    Full,
+    /// `check --changed [<git-ref>]` : les étapes que touchent les fichiers
+    /// modifiés depuis cette référence (`HEAD` par défaut).
+    Changed(String),
+}
+
+/// Mode de `check <args>` ; une référence ne peut pas commencer par `-`
+/// (elle serait prise pour une option de git).
+pub fn mode(args: &[String]) -> Result<Mode, String> {
+    match args {
+        [] => Ok(Mode::Full),
+        [flag] if flag == "--changed" => Ok(Mode::Changed("HEAD".to_string())),
+        [flag, reference] if flag == "--changed" && !reference.starts_with('-') => {
+            Ok(Mode::Changed(reference.clone()))
+        }
+        _ => Err(format!(
+            "arguments de check refusés : {args:?} (usage : cargo xtask check \
+             [--changed [<git-ref>]])"
+        )),
+    }
+}
+
 /// Noms (triés) des sous-dossiers de `dir` contenant un `Cargo.toml`.
-fn lib_crates(dir: &Path) -> Vec<String> {
+pub fn lib_crates(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -219,8 +326,20 @@ fn step_command(step: &Step) -> Command {
     cmd
 }
 
-/// Exécute les étapes, s'arrête à la première qui échoue.
-pub fn run() -> ExitCode {
+/// Dernière ligne de `check --changed`.
+pub const CHANGED_REMINDER: &str =
+    "rappel : --changed est une boucle rapide ; avant chaque commit, `cargo xtask check` complet";
+
+/// `check <args>` : toutes les étapes, ou celles du plan de `--changed`
+/// (affiché d'abord, puis suivi de [`CHANGED_REMINDER`]).
+pub fn run(args: &[String]) -> ExitCode {
+    let mode = match mode(args) {
+        Ok(mode) => mode,
+        Err(err) => {
+            eprintln!("erreur : {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let root = workspace_root();
     let lib_dirs = lib_crates(&root.join("lib"));
     let binaries = Binaries {
@@ -232,8 +351,38 @@ pub fn run() -> ExitCode {
         libs: !lib_dirs.is_empty(),
         manual: root.join(crate::docs::MANUAL_DIR).is_dir(),
     };
-    for step in steps(&lib_dirs, binaries, &crate::build::target_dir()) {
-        if let Some(reason) = skip_reason(&step, present) {
+    let target_dir = crate::build::target_dir();
+    match mode {
+        Mode::Full => run_steps(&steps(&lib_dirs, binaries, &target_dir), present),
+        Mode::Changed(reference) => {
+            let plan = crate::changed::changed_files(&root, &reference).and_then(|changed| {
+                let members = crate::changed::members(&root, &lib_dirs)?;
+                let plan = crate::changed::plan(&changed, &members);
+                for line in crate::changed::describe(&plan, changed.len()) {
+                    println!("{line}");
+                }
+                Ok(plan)
+            });
+            let code = match plan {
+                Ok(plan) => run_steps(
+                    &changed_steps(&plan, &lib_dirs, binaries, &target_dir),
+                    present,
+                ),
+                Err(err) => {
+                    eprintln!("erreur : {err}");
+                    ExitCode::FAILURE
+                }
+            };
+            println!("{CHANGED_REMINDER}");
+            code
+        }
+    }
+}
+
+/// Exécute les étapes, s'arrête à la première qui échoue.
+fn run_steps(steps: &[Step], present: Present) -> ExitCode {
+    for step in steps {
+        if let Some(reason) = skip_reason(step, present) {
             println!("==> {} : sautée ({reason})", step.name);
             continue;
         }
@@ -243,7 +392,7 @@ pub fn run() -> ExitCode {
             step.program,
             step.args.join(" ")
         );
-        let status = step_command(&step).status();
+        let status = step_command(step).status();
         match status {
             Ok(status) if status.success() => {}
             Ok(status) => {
@@ -424,6 +573,121 @@ mod tests {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
             assert_eq!(nightly, s.name == "miri");
         }
+    }
+
+    fn strings_of(args: &[&str]) -> Vec<String> {
+        strings(args)
+    }
+
+    #[test]
+    fn check_arguments_choose_the_full_check_or_the_changed_files() {
+        assert_eq!(mode(&[]), Ok(Mode::Full));
+        assert_eq!(
+            mode(&strings_of(&["--changed"])),
+            Ok(Mode::Changed("HEAD".to_string()))
+        );
+        assert_eq!(
+            mode(&strings_of(&["--changed", "main"])),
+            Ok(Mode::Changed("main".to_string()))
+        );
+        for bad in [
+            &["--fast"][..],
+            &["main"],
+            &["--changed", "--cached"],
+            &["--changed", "main", "x"],
+        ] {
+            let err = mode(&strings_of(bad)).unwrap_err();
+            assert!(err.contains("--changed"), "{err}");
+        }
+    }
+
+    fn step_names(plan: &Plan) -> Vec<&'static str> {
+        let libs = vec!["arch".to_string(), "uart16550".to_string()];
+        changed_steps(plan, &libs, ALL, Path::new("/w/target"))
+            .iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_plan_runs_fmt_only() {
+        assert_eq!(step_names(&Plan::default()), ["fmt"]);
+    }
+
+    #[test]
+    fn a_plan_touching_everything_is_the_full_check() {
+        let plan = Plan {
+            everything: Some("Cargo.lock".to_string()),
+            ..Plan::default()
+        };
+        let libs = vec!["arch".to_string()];
+        assert_eq!(
+            changed_steps(&plan, &libs, ALL, Path::new("/w/target")),
+            steps(&libs, ALL, Path::new("/w/target"))
+        );
+    }
+
+    #[test]
+    fn a_lib_plan_runs_its_packages_only_then_its_targets_and_qemu() {
+        let plan = Plan {
+            host: vec!["silex-uart16550".to_string(), "xtask".to_string()],
+            miri: vec!["silex-uart16550".to_string()],
+            clippy_kernel: true,
+            qemu: true,
+            ..Plan::default()
+        };
+        assert_eq!(
+            step_names(&plan),
+            [
+                "fmt",
+                "clippy-host",
+                "test-host",
+                "miri",
+                "clippy-kernel",
+                "qemu-test"
+            ]
+        );
+        let all = changed_steps(&plan, &[], ALL, Path::new("/w/target"));
+        let args = |name: &str| all.iter().find(|s| s.name == name).unwrap().args.join(" ");
+        assert_eq!(
+            args("clippy-host"),
+            "clippy --locked --target-dir /w/target -p silex-uart16550 -p xtask \
+             --all-targets -- -D warnings"
+        );
+        assert_eq!(
+            args("test-host"),
+            "test --locked --target-dir /w/target -p silex-uart16550 -p xtask"
+        );
+        assert!(args("miri").ends_with("test --locked --target-dir /w/target -p silex-uart16550"));
+        assert_eq!(
+            args("qemu-test"),
+            "run --locked --target-dir /w/target -p xtask -- test"
+        );
+    }
+
+    #[test]
+    fn a_manual_plan_runs_fmt_and_docs() {
+        let plan = Plan {
+            docs: true,
+            ..Plan::default()
+        };
+        assert_eq!(step_names(&plan), ["fmt", "docs"]);
+    }
+
+    #[test]
+    fn target_lints_follow_the_plan_and_the_existing_crates() {
+        let plan = Plan {
+            clippy_boot: true,
+            clippy_testos: true,
+            qemu: true,
+            ..Plan::default()
+        };
+        assert_eq!(
+            step_names(&plan),
+            ["fmt", "clippy-boot", "clippy-testos", "qemu-test"]
+        );
+        let none = changed_steps(&plan, &[], NONE, Path::new("/w/target"));
+        assert_eq!(none.iter().map(|s| s.name).collect::<Vec<_>>(), ["fmt"]);
     }
 
     #[test]

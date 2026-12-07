@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod changed;
 mod check;
 mod docs;
 mod env;
@@ -24,7 +25,7 @@ use scenario::{Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check|build|run|test [--slow]|dist|docs|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--slow|--list|<scénario>…]|dist|docs|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -40,15 +41,10 @@ fn report(result: Result<(), String>) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("check") => return check::run(),
+        Some("check") => return check::run(&args[1..]),
         Some("build") => build_esp(),
         Some("run") => run_window(),
-        Some("test") => {
-            return match slow_flag(&args[1..]) {
-                Ok(slow) => test_all(slow),
-                Err(err) => report(Err(err)),
-            };
-        }
+        Some("test") => return test(&args[1..]),
         Some("dist") => dist(),
         Some("docs") => {
             return report(docs::run(&check::workspace_root()));
@@ -233,22 +229,68 @@ fn register_testos(
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
-/// Arguments de `test` : rien, ou `--slow` pour les seuls scénarios lents.
-fn slow_flag(args: &[String]) -> Result<bool, String> {
-    match args {
-        [] => Ok(false),
-        [flag] if flag == "--slow" => Ok(true),
-        _ => Err(format!(
-            "arguments de test inconnus : {args:?} (seul --slow est admis)"
-        )),
-    }
+/// Ce que demande `cargo xtask test` d'après ses arguments.
+#[derive(Debug)]
+enum TestRequest {
+    /// `--list` : afficher chaque scénario, son objet et s'il est lent.
+    List,
+    /// Exécuter ces scénarios, dans cet ordre.
+    Run(Vec<Scenario>),
 }
 
-/// Scénarios lancés par `test` (`slow` faux) ou `test --slow` (vrai).
-fn selected_scenarios(slow: bool) -> Vec<Scenario> {
-    scenarios(VERSION)
-        .into_iter()
-        .filter(|s| s.slow == slow)
+/// Requête de `test <args>` parmi les scénarios `all` : rien, tous les
+/// scénarios sauf les lents ; `--slow`, les seuls lents ; `--list`, la
+/// liste ; sinon des noms de scénarios (lents compris), exécutés dans
+/// l'ordre donné, chacun une fois. Un nom inconnu est une erreur qui donne
+/// les noms valides ; une option ne se combine avec rien.
+fn test_request(args: &[String], all: Vec<Scenario>) -> Result<TestRequest, String> {
+    match args {
+        [] => {
+            return Ok(TestRequest::Run(
+                all.into_iter().filter(|s| !s.slow).collect(),
+            ));
+        }
+        [flag] if flag == "--slow" => {
+            return Ok(TestRequest::Run(
+                all.into_iter().filter(|s| s.slow).collect(),
+            ));
+        }
+        [flag] if flag == "--list" => return Ok(TestRequest::List),
+        _ => {}
+    }
+    if let Some(option) = args.iter().find(|a| a.starts_with('-')) {
+        return Err(format!(
+            "option de test refusée : « {option} » (seules --slow ou --list, \
+             employées seules, sont admises ; sinon des noms de scénarios)"
+        ));
+    }
+    let mut selected: Vec<Scenario> = Vec::new();
+    for name in args {
+        if selected.iter().any(|s| s.name == name) {
+            continue;
+        }
+        match all.iter().find(|s| s.name == name) {
+            Some(scenario) => selected.push(scenario.clone()),
+            None => {
+                let valid: Vec<&str> = all.iter().map(|s| s.name).collect();
+                return Err(format!(
+                    "scénario inconnu : « {name} » ; scénarios valides : {}",
+                    valid.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(TestRequest::Run(selected))
+}
+
+/// Lignes de `test --list` : nom, `lent` ou `normal`, objet, en colonnes.
+fn list_lines(all: &[Scenario]) -> Vec<String> {
+    let width = all.iter().map(|s| s.name.len()).max().unwrap_or(0);
+    all.iter()
+        .map(|s| {
+            let speed = if s.slow { "lent" } else { "normal" };
+            format!("{:width$}  {speed:6}  {}", s.name, s.purpose)
+        })
         .collect()
 }
 
@@ -290,9 +332,23 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
-/// `test` : tous les scénarios (les lents seuls si `slow`), sans s'arrêter
-/// au premier échec.
-fn test_all(slow: bool) -> ExitCode {
+/// `test <args>` : liste les scénarios, ou exécute ceux que désignent les
+/// arguments (`test_request`).
+fn test(args: &[String]) -> ExitCode {
+    match test_request(args, scenarios(VERSION)) {
+        Ok(TestRequest::List) => {
+            for line in list_lines(&scenarios(VERSION)) {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(TestRequest::Run(selected)) => test_scenarios(&selected),
+        Err(err) => report(Err(err)),
+    }
+}
+
+/// Exécute `selected` sans s'arrêter au premier échec.
+fn test_scenarios(selected: &[Scenario]) -> ExitCode {
     // Le délai d'abord : une valeur refusée arrête tout avant de compiler.
     let timeout = match timeout() {
         Ok(timeout) => timeout,
@@ -309,8 +365,8 @@ fn test_all(slow: bool) -> ExitCode {
         }
     };
     let mut failed = 0;
-    for scenario in selected_scenarios(slow) {
-        match run_scenario(&scenario, &boot, timeout) {
+    for scenario in selected {
+        match run_scenario(scenario, &boot, timeout) {
             Ok(()) => println!("scénario {} ... ok", scenario.name),
             Err(reason) => {
                 failed += 1;
@@ -359,33 +415,91 @@ fn dist() -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn names(slow: bool) -> Vec<&'static str> {
-        selected_scenarios(slow).iter().map(|s| s.name).collect()
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    /// Noms des scénarios que `test <args>` exécuterait.
+    fn names(raw: &[&str]) -> Vec<&'static str> {
+        match test_request(&args(raw), scenarios(VERSION)) {
+            Ok(TestRequest::Run(selected)) => selected.iter().map(|s| s.name).collect(),
+            other => panic!("{raw:?} : {other:?}"),
+        }
     }
 
     #[test]
     fn test_runs_every_scenario_but_the_slow_ones() {
-        let normal = names(false);
+        let normal = names(&[]);
         assert!(normal.contains(&"boot") && normal.contains(&"chainload"));
         assert!(!normal.contains(&"watchdog"));
+        assert_eq!(normal.len(), scenarios(VERSION).len() - 1);
     }
 
     #[test]
     fn test_slow_runs_only_the_slow_scenarios() {
-        assert_eq!(names(true), ["watchdog"]);
+        assert_eq!(names(&["--slow"]), ["watchdog"]);
     }
 
     #[test]
-    fn test_arguments_select_the_slow_scenarios_or_fail() {
-        assert_eq!(slow_flag(&[]), Ok(false));
-        assert_eq!(slow_flag(&["--slow".to_string()]), Ok(true));
-        for bad in [
-            vec!["--fast".to_string()],
-            vec!["--slow".into(), "x".into()],
-        ] {
-            let err = slow_flag(&bad).unwrap_err();
-            assert!(err.contains("--slow"), "{err}");
+    fn test_with_names_runs_exactly_those_in_the_given_order() {
+        assert_eq!(names(&["chainload", "boot"]), ["chainload", "boot"]);
+        assert_eq!(names(&["boot", "boot"]), ["boot"]);
+    }
+
+    #[test]
+    fn a_slow_scenario_runs_when_named() {
+        assert_eq!(names(&["watchdog", "boot"]), ["watchdog", "boot"]);
+    }
+
+    #[test]
+    fn an_unknown_name_is_an_error_listing_the_valid_names() {
+        let err = test_request(&args(&["boot", "bot"]), scenarios(VERSION)).unwrap_err();
+        assert!(err.contains("« bot »"), "{err}");
+        for s in scenarios(VERSION) {
+            assert!(err.contains(s.name), "{err}");
         }
+    }
+
+    #[test]
+    fn options_do_not_combine_with_anything_else() {
+        for bad in [
+            &["--fast"][..],
+            &["--slow", "boot"],
+            &["boot", "--slow"],
+            &["--list", "boot"],
+            &["--slow", "--list"],
+        ] {
+            let err = test_request(&args(bad), scenarios(VERSION)).unwrap_err();
+            assert!(err.contains("--slow") && err.contains("--list"), "{err}");
+        }
+    }
+
+    #[test]
+    fn list_is_a_request_of_its_own() {
+        assert!(matches!(
+            test_request(&args(&["--list"]), scenarios(VERSION)),
+            Ok(TestRequest::List)
+        ));
+    }
+
+    #[test]
+    fn the_list_names_every_scenario_with_its_purpose_and_speed() {
+        let all = scenarios(VERSION);
+        let lines = list_lines(&all);
+        assert_eq!(lines.len(), all.len());
+        for (line, s) in lines.iter().zip(&all) {
+            assert!(line.starts_with(s.name), "{line}");
+            assert!(line.ends_with(s.purpose), "{line}");
+            let speed = line[s.name.len()..].split_whitespace().next().unwrap();
+            assert_eq!(speed, if s.slow { "lent" } else { "normal" }, "{line}");
+        }
+        // Colonnes alignées : l'objet commence au même endroit partout.
+        let starts: Vec<usize> = lines
+            .iter()
+            .zip(&all)
+            .map(|(line, s)| line.len() - s.purpose.len())
+            .collect();
+        assert!(starts.windows(2).all(|w| w[0] == w[1]), "{lines:#?}");
     }
 
     #[test]
