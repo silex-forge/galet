@@ -84,11 +84,13 @@ const OPTIONS_EXIT: &str = "silex-testos";
 /// Options de chargement qui font rendre la main au lanceur.
 const OPTIONS_RETURN: &str = "silex-testos-return";
 /// Options de chargement qui font déconnecter son volume puis rendre la main.
-/// Couleurs (texte, fond) dans lesquelles testos laisse la console quand
-/// il rend la main : ni le texte ni le fond par défaut (gris clair sur noir).
-const RETURN_FOREGROUND: Color = Color::Yellow;
-const RETURN_BACKGROUND: Color = Color::Blue;
 const OPTIONS_DISCONNECT: &str = "silex-testos-disconnect";
+/// Couleur du texte dans laquelle testos laisse la console quand il rend la
+/// main : pas celle par défaut (gris clair).
+const RETURN_FOREGROUND: Color = Color::Yellow;
+/// Couleur du fond dans laquelle testos laisse la console quand il rend la
+/// main : pas celle par défaut (noir).
+const RETURN_BACKGROUND: Color = Color::Blue;
 /// Données optionnelles inscrites dans `Boot0100` : le chargeur doit les
 /// transmettre comme options de chargement.
 const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {

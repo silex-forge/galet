@@ -103,14 +103,18 @@ fn load_full_path(device_path: &[u8]) -> (usize, Option<Handle>) {
 }
 
 /// `LoadImage` d'une entrée qui ne nomme que son fichier (`file_only`,
-/// premier nœud « File Path ») : le fichier est cherché sur chaque volume,
-/// dans l'ordre d'EDK2 (`in_expansion_order` : supports amovibles, puis
-/// fixes, puis volumes sans périphérique bloc ; dans chaque classe, l'ordre
-/// des poignées du micrologiciel), et le premier dont le chargement
-/// n'échoue pas gagne (`load_from_first`). Si aucun ne convient, tous les
-/// contrôleurs sont connectés une fois et la recherche refaite une fois
-/// (`load_connecting_once`) : avec un démarrage « rapide », le volume du
-/// fichier n'a peut-être pas encore de pilote. Le chemin essayé (volume
+/// premier nœud « File Path ») : le fichier est cherché sur chaque volume
+/// déjà connecté, dans l'ordre d'EDK2 (`in_expansion_order` : supports
+/// amovibles, puis fixes, puis volumes sans périphérique bloc ; dans chaque
+/// classe, l'ordre des poignées du micrologiciel), et le premier dont le
+/// chargement n'échoue pas gagne (`load_from_first`). Si aucun ne convient,
+/// tous les contrôleurs sont connectés une fois et la recherche refaite une
+/// fois (`load_connecting_once`) : avec un démarrage « rapide », le volume
+/// du fichier n'a peut-être pas encore de pilote. Contrairement à EDK2, qui
+/// connecte tout avant d'ordonner, l'ordre ne vaut donc que parmi les
+/// volumes déjà connectés : un volume fixe connecté qui porte le fichier
+/// passe avant un support amovible pas encore connecté qui le porte aussi.
+/// Le chemin essayé (volume
 /// puis fichier) est écrit dans `out`, qui garde celui de l'image chargée
 /// jusqu'au retour de `StartImage`.
 fn load_file_only(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
@@ -120,13 +124,27 @@ fn load_file_only(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
     )
 }
 
+/// Nombre de volumes dont `load_file_only_once` garde la classe
+/// (`media_kind`) sur la pile, pour ne la lire qu'une fois.
+const CLASSIFIED_VOLUMES: usize = 64;
+
 /// Une recherche de `load_file_only`, sur les volumes présents.
 fn load_file_only_once(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))
     else {
         return (Status::NOT_FOUND.0, None);
     };
-    let by_media = handles.iter().map(|&handle| (media_kind(handle), handle));
+    // Chaque volume est classé une seule fois (une ouverture de BlockIO),
+    // puis `in_expansion_order` repasse sur les classes déjà connues. Au-delà
+    // de `CLASSIFIED_VOLUMES` volumes, la classe est relue à chaque passe.
+    let mut kinds = [MediaKind::NoBlockIo; CLASSIFIED_VOLUMES];
+    for (kind, &handle) in kinds.iter_mut().zip(handles.iter()) {
+        *kind = media_kind(handle);
+    }
+    let by_media = handles.iter().enumerate().map(|(index, &handle)| {
+        let kind = kinds.get(index).copied();
+        (kind.unwrap_or_else(|| media_kind(handle)), handle)
+    });
     let volumes = in_expansion_order(by_media).filter_map(volume_path);
     load_from_first(volumes, |volume| {
         let path = expand_file_only(volume.as_ref(), file_only, out)

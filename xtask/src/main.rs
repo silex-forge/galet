@@ -437,13 +437,11 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
 /// (`build::create_archive`) ; elle est reproductible, chaque entrée datée
 /// du commit `HEAD` (`build::head_commit_time`). Un arbre de travail qui
 /// diffère de `HEAD` (fichier suivi modifié, ou nouveau fichier non
-/// ignoré) est refusé avant toute construction (`dirty_tree_refusal`) :
+/// ignoré) est refusé avant toute construction (`refuse_dirty_tree`) :
 /// même commit, même archive.
 fn dist() -> io::Result<()> {
     let root = check::workspace_root();
-    changed::changed_files(&root, "HEAD")
-        .and_then(|changed| dirty_tree_refusal(&changed))
-        .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
+    refuse_dirty_tree(&root).map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let boot = build::build_boot(&[])?;
     let kernel = build::build_kernel(&[])?;
     let dist_dir = build::target_dir().join("dist");
@@ -462,6 +460,14 @@ fn dist() -> io::Result<()> {
     build::create_archive(&archive, &esp, &root, build::head_commit_time())?;
     println!("archive : {}", archive.display());
     Ok(())
+}
+
+/// Refus de `dist` quand l'arbre de travail du dépôt `root` diffère de
+/// `HEAD` : fichier suivi modifié ou nouveau fichier non ignoré
+/// (`changed::changed_files`, décision de `dirty_tree_refusal`). Une erreur
+/// de git est un refus, jamais un succès silencieux.
+fn refuse_dirty_tree(root: &Path) -> Result<(), String> {
+    changed::changed_files(root, "HEAD").and_then(|changed| dirty_tree_refusal(&changed))
 }
 
 /// Refus de `dist` quand l'arbre de travail diffère de `HEAD` : `changed`
@@ -508,6 +514,45 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("commit"), "{err}");
+    }
+
+    /// Exécute `git` dans `dir` (identité fixée : aucune configuration
+    /// globale requise) et exige sa réussite.
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=silex", "-c", "user.email=silex@localhost"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn dist_checks_the_real_working_tree_against_head() {
+        let dir = std::env::temp_dir().join(format!("silex-xtask-dirty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet"]);
+        fs::write(dir.join("README.md"), "propre\n").unwrap();
+        fs::write(dir.join(".gitignore"), "/target/\n").unwrap();
+        git(&dir, &["add", "README.md", ".gitignore"]);
+        git(&dir, &["commit", "--quiet", "-m", "initial"]);
+
+        // Arbre propre : accepté.
+        assert_eq!(refuse_dirty_tree(&dir), Ok(()));
+
+        // Fichier non suivi mais ignoré : accepté.
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("target/artefact"), "construit").unwrap();
+        assert_eq!(refuse_dirty_tree(&dir), Ok(()));
+
+        // Fichier suivi modifié : refusé, et nommé.
+        fs::write(dir.join("README.md"), "modifié\n").unwrap();
+        let err = refuse_dirty_tree(&dir).unwrap_err();
+        assert!(err.contains("README.md"), "{err}");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
