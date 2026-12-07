@@ -6,6 +6,9 @@ use crate::runner::RunEnd;
 pub const EXIT_SUCCESS: i32 = 33;
 /// Code de sortie QEMU après une écriture de `0x11` sur `isa-debug-exit`.
 pub const EXIT_FAILURE: i32 = 35;
+/// Code de sortie QEMU après une triple faute, avec `-no-reboot` : la
+/// demande de redémarrage devient un arrêt ordinaire.
+pub const EXIT_TRIPLE_FAULT: i32 = 0;
 
 /// Une attente sur la sortie série.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +146,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains(&format!("silex {version}")),
                 Expect::UsableMib { min: 128, max: 256 },
+                contains("paging: lower half unmapped"),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -197,6 +201,19 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &["boot: ok"],
             register_testos: true,
             input: Some("2"),
+        },
+        Scenario {
+            name: "lowhalf",
+            kernel_features: &["selftest-lowhalf"],
+            corrupt_kernel: false,
+            expects: vec![
+                contains("paging: lower half unmapped"),
+                contains("lowhalf: probing"),
+            ],
+            exit_code: Some(EXIT_TRIPLE_FAULT),
+            forbids: &["lowhalf: STILL MAPPED", "boot: ok"],
+            register_testos: false,
+            input: None,
         },
     ]
 }
@@ -257,7 +274,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE)).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut).is_err());
@@ -271,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn scenarios_are_the_five_known_ones() {
+    fn scenarios_are_the_known_ones() {
         let names: Vec<_> = scenarios("1.2.3").iter().map(|s| s.name).collect();
         assert_eq!(
             names,
@@ -280,9 +297,37 @@ mod tests {
                 "panic",
                 "corrupt-kernel",
                 "menu-default",
-                "chainload"
+                "chainload",
+                "lowhalf"
             ]
         );
+    }
+
+    #[test]
+    fn boot_scenario_requires_the_lower_half_to_be_unmapped() {
+        let boot = named("boot");
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        assert!(err.contains("paging: lower half unmapped"), "{err}");
+    }
+
+    #[test]
+    fn lowhalf_scenario_expects_a_triple_fault_after_the_probe() {
+        let s = named("lowhalf");
+        assert_eq!(s.kernel_features, ["selftest-lowhalf"]);
+        let out = "silex 1.2.3\npaging: lower half unmapped\nlowhalf: probing\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_TRIPLE_FAULT)).is_ok());
+        // La lecture a abouti : la moitié basse est encore projetée.
+        let mapped = format!("{out}lowhalf: STILL MAPPED\n");
+        let err = verdict(&s, &mapped, &RunEnd::Exited(EXIT_FAILURE)).unwrap_err();
+        assert!(err.contains("STILL MAPPED"), "{err}");
+        let booted = format!("{out}boot: ok\n");
+        assert!(verdict(&s, &booted, &RunEnd::Exited(EXIT_TRIPLE_FAULT)).is_err());
+        // Ni délai dépassé ni autre code de sortie.
+        assert!(verdict(&s, out, &RunEnd::TimedOut).is_err());
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        let unprobed = "silex 1.2.3\npaging: lower half unmapped\n";
+        assert!(verdict(&s, unprobed, &RunEnd::Exited(EXIT_TRIPLE_FAULT)).is_err());
     }
 
     #[test]
@@ -311,7 +356,7 @@ mod tests {
     #[test]
     fn boot_scenario_forbids_the_menu() {
         let boot = named("boot");
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nboot: ok\n";
         assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         let with_menu = format!("Silex boot menu\n{out}");
         assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS)).is_err());

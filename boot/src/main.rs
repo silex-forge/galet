@@ -111,7 +111,8 @@ fn boot() -> Result<Infallible, BootError> {
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
     // et toute la mémoire physique à `PHYS_OFFSET` (dont le `BootInfo` et les
     // régions, en mémoire `LOADER_DATA` qui reste réservée) ; la moitié basse
-    // recopiée du firmware garde le chargeur projeté jusqu'au saut.
+    // recopiée du firmware garde le chargeur projeté jusqu'au saut, et le
+    // noyau la retire dès son entrée (rien de ce qu'il reçoit n'y pointe).
     unsafe { handoff::enter_kernel(root, entry, info_virt) }
 }
 
