@@ -8,10 +8,11 @@
 use core::time::Duration;
 
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, Event, Key, Launch, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
-    Outcome, OwnImage, TICK_MS, VariableRead, boot_order_ids, boot_variable_name,
-    description_to_ascii, file_path_of, hard_drive_node, is_bootable_entry, key_from_uefi,
-    parse_load_option, read_growing, render_menu, write_launch_outcome,
+    BOOT_ORDER_MAX_BYTES, Event, Key, Launch, LoadOption, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS,
+    Menu, Outcome, OwnImage, Redraw, TICK_MS, VariableRead, ascii_to_utf16le, boot_order_ids,
+    boot_variable_name, description_to_ascii, file_path_of, hard_drive_node, is_bootable_entry,
+    key_from_uefi, parse_load_option, read_growing, redraw, render_countdown, render_menu,
+    write_launch_outcome,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -38,8 +39,6 @@ const OWN_PATH_MAX: usize = 512;
 const OWN_PARTITION_MAX: usize = 64;
 /// Chemin supposé du chargeur si le micrologiciel ne le donne pas.
 const FALLBACK_OWN_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
-/// Autres systèmes affichables : une entrée est réservée à Silex.
-const OTHERS_MAX: usize = MAX_ENTRIES - 1;
 
 /// Une entrée `Boot####` retenue : la variable brute et sa description ASCII.
 struct Entry {
@@ -71,7 +70,7 @@ impl Entry {
 
 /// Autres systèmes amorçables, dans l'ordre de `BootOrder`.
 struct Entries {
-    items: [Entry; OTHERS_MAX],
+    items: [Entry; MAX_OTHER_ENTRIES],
     count: usize,
 }
 
@@ -123,12 +122,9 @@ fn own_image<'a>(
         path_buf.get_mut(..path.len())?.copy_from_slice(path);
         Some(path.len())
     });
-    let path_len = found.unwrap_or_else(|| {
-        for (unit, byte) in path_buf.chunks_exact_mut(2).zip(FALLBACK_OWN_PATH.bytes()) {
-            unit.copy_from_slice(&u16::from(byte).to_le_bytes());
-        }
-        FALLBACK_OWN_PATH.len() * 2
-    });
+    let path_len = found
+        .or_else(|| ascii_to_utf16le(FALLBACK_OWN_PATH, path_buf))
+        .unwrap_or(0);
     let partition_len = image
         .as_ref()
         .and_then(|image| image.device())
@@ -164,7 +160,7 @@ fn copy_partition_node(device: Handle, buf: &mut [u8]) -> Option<usize> {
 /// Lit `BootOrder` puis chaque `Boot####`, et garde les autres systèmes.
 fn read_entries(own: &OwnImage<'_>) -> Entries {
     let mut entries = Entries {
-        items: [Entry::EMPTY; OTHERS_MAX],
+        items: [Entry::EMPTY; MAX_OTHER_ENTRIES],
         count: 0,
     };
     let mut inline = [0; BOOT_ORDER_INLINE];
@@ -255,55 +251,68 @@ fn read_entry(id: u16, own: &OwnImage<'_>, slot: &mut Entry) -> bool {
 /// Affiche le menu et traite les événements jusqu'au choix d'une entrée,
 /// dont l'indice est renvoyé (0 = Silex).
 fn choose(menu: &mut Menu, entries: &Entries, version: &str) -> usize {
-    let labels: [&str; OTHERS_MAX] =
+    let labels: [&str; MAX_OTHER_ENTRIES] =
         core::array::from_fn(|i| entries.get(i).map_or("", Entry::label));
     let labels = labels.get(..entries.count).unwrap_or_default();
     let mut shown = None;
     loop {
-        // Réaffichage complet quand la sélection ou la seconde affichée change.
-        let state = (menu.selected(), menu.seconds_left());
-        if shown != Some(state) {
-            system::with_stdout(|out| {
-                let _ = render_menu(out, menu, version, labels);
-            });
-            shown = Some(state);
-        }
+        let view = menu.view();
+        system::with_stdout(|out| {
+            let _ = match redraw(shown, view) {
+                Redraw::Nothing => Ok(()),
+                Redraw::Countdown => render_countdown(out, menu),
+                Redraw::Full => render_menu(out, menu, version, labels),
+            };
+        });
+        shown = Some(view);
         if let Outcome::Boot(index) = menu.handle(next_event()) {
             return index;
         }
     }
 }
 
-/// Attend une touche ou la fin d'un tick de [`TICK_MS`] millisecondes.
+/// Attend une touche ou la fin d'un tick de [`TICK_MS`] millisecondes ;
+/// attente active d'un tick si la minuterie UEFI est indisponible.
 fn next_event() -> Event {
     if let Some(key) = read_key() {
         return Event::Key(key);
     }
-    wait_key_or_tick();
-    read_key().map_or(Event::Tick, Event::Key)
-}
-
-/// Attend qu'une touche soit disponible ou qu'un tick s'écoule ; attente
-/// active d'un tick si la minuterie UEFI est indisponible.
-fn wait_key_or_tick() {
     let tick = Duration::from_millis(TICK_MS);
-    if wait_with_timer(tick).is_err() {
+    wait_key_or_tick(tick).unwrap_or_else(|_| {
         boot::stall(tick);
-    }
+        read_key().map_or(Event::Tick, Event::Key)
+    })
 }
 
-/// Attend l'événement clavier ou une minuterie de durée `tick`.
-fn wait_with_timer(tick: Duration) -> uefi::Result {
+/// Attend une touche lisible ou l'échéance d'une minuterie de durée `tick`.
+/// Un événement clavier sans touche à lire (parasite) ne compte pas pour un
+/// tick : l'attente reprend, sur la même minuterie, jusqu'à son échéance.
+fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event> {
     let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event())?;
     // SAFETY: événement minuterie sans fonction de notification : aucun
     // rappel ne s'exécute, ni avant ni après la sortie des services.
     let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::CALLBACK, None, None) }?;
-    let armed = boot::set_timer(&timer, TimerTrigger::Relative(tick));
     let events = [key_event, timer];
-    let waited = armed.and_then(|()| {
-        boot::wait_for_event(&events)
-            .map(|_| ())
-            .map_err(|err| uefi::Error::from(err.status()))
+    let [_, timer] = &events;
+    let waited = boot::set_timer(timer, TimerTrigger::Relative(tick)).and_then(|()| {
+        loop {
+            match boot::wait_for_event(&events) {
+                // Événement clavier (indice 0) : une touche, ou rien à lire.
+                Ok(0) => {
+                    if let Some(key) = read_key() {
+                        break Ok(Event::Key(key));
+                    }
+                    // Parasite : le tick n'est fini que si la minuterie a sonné
+                    // (sinon `WaitForEvent` reprendrait sans fin sur le clavier
+                    // s'il restait signalé).
+                    if boot::check_event(timer).unwrap_or(true) {
+                        break Ok(Event::Tick);
+                    }
+                }
+                Ok(_) => break Ok(read_key().map_or(Event::Tick, Event::Key)),
+                Err(err) => break Err(uefi::Error::from(err.status())),
+            }
+        }
     });
     let [_, timer] = events;
     let _ = boot::close_event(timer);

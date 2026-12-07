@@ -28,6 +28,7 @@ pub use load_option::{
     parse_load_option,
 };
 pub use menu::{
-    Event, Key, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, TICK_MS, key_from_uefi,
+    Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, MenuView, Outcome,
+    Redraw, TICK_MS, key_from_uefi, redraw,
 };
-pub use render::{MENU_TITLE, boot_variable_name, render_menu};
+pub use render::{MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown, render_menu};

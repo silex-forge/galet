@@ -6,6 +6,9 @@ pub const TICK_MS: u64 = 100;
 pub const MENU_TIMEOUT_TICKS: u32 = 30;
 /// Nombre maximal d'entrées : une touche chiffre par entrée.
 pub const MAX_ENTRIES: usize = 9;
+/// Nombre maximal d'autres systèmes affichés : la première entrée est
+/// réservée à Silex.
+pub const MAX_OTHER_ENTRIES: usize = MAX_ENTRIES - 1;
 
 /// Touche reconnue par le menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +57,39 @@ pub enum Outcome {
     Boot(usize),
 }
 
+/// Ce que le menu affiche : entrée sélectionnée et secondes restantes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MenuView {
+    pub selected: usize,
+    /// `None` une fois le compte à rebours arrêté.
+    pub seconds_left: Option<u32>,
+}
+
+/// Ce qu'il faut réécrire pour que l'écran montre la nouvelle vue.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Redraw {
+    /// Rien n'a changé.
+    Nothing,
+    /// Seule la seconde a changé : la ligne du compte à rebours suffit.
+    Countdown,
+    /// Premier affichage, autre sélection ou compte à rebours arrêté : le
+    /// menu entier (lignes simples, sans séquence d'échappement).
+    Full,
+}
+
+/// Réaffichage nécessaire pour passer de `shown` (`None` : rien d'affiché)
+/// à `now`.
+pub fn redraw(shown: Option<MenuView>, now: MenuView) -> Redraw {
+    match shown {
+        None => Redraw::Full,
+        Some(shown) if shown == now => Redraw::Nothing,
+        Some(shown) if shown.selected == now.selected && now.seconds_left.is_some() => {
+            Redraw::Countdown
+        }
+        Some(_) => Redraw::Full,
+    }
+}
+
 /// État du menu : entrée sélectionnée et compte à rebours éventuel.
 #[derive(Clone, Copy, Debug)]
 pub struct Menu {
@@ -95,6 +131,14 @@ impl Menu {
             let seconds = (u64::from(ticks) * TICK_MS).div_ceil(1000);
             u32::try_from(seconds).unwrap_or(u32::MAX)
         })
+    }
+
+    /// Ce que le menu affiche maintenant.
+    pub fn view(&self) -> MenuView {
+        MenuView {
+            selected: self.selected,
+            seconds_left: self.seconds_left(),
+        }
     }
 
     /// Applique un événement.
@@ -259,6 +303,76 @@ mod tests {
         for (unicode, scan) in [(u16::from(b'a'), 0), (0, 0x17), (0, 0), (0x00E9, 0)] {
             assert_eq!(key_from_uefi(unicode, scan), Key::Other);
         }
+    }
+
+    #[test]
+    fn other_entries_leave_one_digit_for_silex() {
+        assert_eq!(MAX_OTHER_ENTRIES, MAX_ENTRIES - 1);
+        let mut m = Menu::new(MAX_OTHER_ENTRIES + 1, 30);
+        assert_eq!(
+            m.handle(key(Key::Digit(MAX_ENTRIES as u8))),
+            Outcome::Boot(MAX_OTHER_ENTRIES)
+        );
+    }
+
+    #[test]
+    fn view_is_the_selection_and_the_seconds_left() {
+        let mut m = Menu::new(3, 30);
+        assert_eq!(
+            m.view(),
+            MenuView {
+                selected: 0,
+                seconds_left: Some(3)
+            }
+        );
+        m.handle(key(Key::Down));
+        assert_eq!(
+            m.view(),
+            MenuView {
+                selected: 1,
+                seconds_left: None
+            }
+        );
+    }
+
+    fn view(selected: usize, seconds_left: Option<u32>) -> MenuView {
+        MenuView {
+            selected,
+            seconds_left,
+        }
+    }
+
+    #[test]
+    fn the_first_draw_is_the_whole_menu() {
+        assert_eq!(redraw(None, view(0, Some(3))), Redraw::Full);
+    }
+
+    #[test]
+    fn an_unchanged_view_draws_nothing() {
+        assert_eq!(
+            redraw(Some(view(0, Some(3))), view(0, Some(3))),
+            Redraw::Nothing
+        );
+        assert_eq!(redraw(Some(view(1, None)), view(1, None)), Redraw::Nothing);
+    }
+
+    #[test]
+    fn a_new_second_redraws_only_the_countdown_line() {
+        assert_eq!(
+            redraw(Some(view(0, Some(3))), view(0, Some(2))),
+            Redraw::Countdown
+        );
+    }
+
+    #[test]
+    fn a_new_selection_redraws_the_whole_menu() {
+        assert_eq!(redraw(Some(view(0, None)), view(1, None)), Redraw::Full);
+        assert_eq!(redraw(Some(view(0, Some(3))), view(1, None)), Redraw::Full);
+    }
+
+    #[test]
+    fn a_stopped_countdown_redraws_the_menu_without_its_line() {
+        assert_eq!(redraw(Some(view(0, Some(2))), view(0, None)), Redraw::Full);
     }
 
     #[test]

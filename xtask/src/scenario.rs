@@ -246,7 +246,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             forbids: &[],
             testos: Some(TESTOS),
             input: &[],
-            max_count: &[],
+            max_count: &[(MENU_TITLE, 1)],
             slow: false,
             timeout: None,
         },
@@ -694,8 +694,12 @@ mod tests {
         let s = named("menu-default");
         assert_eq!(s.testos, Some(TESTOS));
         assert!(s.input.is_empty());
-        let out = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
+        let out = "Silex boot menu\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
+                   Booting 1 in 2 s - press a number\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        // Le menu n'est pas réécrit en entier à chaque seconde.
+        let repeated = format!("Silex boot menu\n{out}");
+        assert!(verdict(&s, &repeated, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
     }
 
     #[test]

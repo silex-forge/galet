@@ -23,14 +23,33 @@ pub fn render_menu(
     for (index, label) in (1..).zip(others) {
         writeln!(out, "{} {}. {label}", marker(index), index + 1)?;
     }
-    if let Some(seconds) = menu.seconds_left() {
-        writeln!(
+    render_countdown(out, menu)
+}
+
+/// Écrit la ligne du compte à rebours tant qu'il court, rien sinon.
+pub fn render_countdown(out: &mut impl fmt::Write, menu: &Menu) -> fmt::Result {
+    match menu.seconds_left() {
+        Some(seconds) => writeln!(
             out,
             "Booting {} in {seconds} s - press a number",
             menu.selected() + 1
-        )?;
+        ),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Écrit `text` (ASCII) en UTF-16LE, sans zéro final, au début de `out` ;
+/// renvoie le nombre d'octets écrits, `None` si `out` est trop petit ou si
+/// `text` n'est pas ASCII.
+pub fn ascii_to_utf16le(text: &str, out: &mut [u8]) -> Option<usize> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let len = text.len().checked_mul(2)?;
+    for (unit, byte) in out.get_mut(..len)?.chunks_exact_mut(2).zip(text.bytes()) {
+        unit.copy_from_slice(&u16::from(byte).to_le_bytes());
+    }
+    Some(len)
 }
 
 /// Nom UTF-16 (zéro final compris) de la variable `Boot####` d'identifiant
@@ -89,6 +108,45 @@ mod tests {
             rendered(&menu, &["a", "b"]),
             "Silex boot menu\n  1. Silex 1.2.3\n> 2. a\n  3. b\n"
         );
+    }
+
+    #[test]
+    fn countdown_line_alone() {
+        let mut menu = Menu::new(2, 30);
+        for _ in 0..10 {
+            menu.handle(Event::Tick);
+        }
+        let mut out = String::new();
+        render_countdown(&mut out, &menu).unwrap();
+        assert_eq!(out, "Booting 1 in 2 s - press a number\n");
+        menu.handle(Event::Key(Key::Other));
+        let mut out = String::new();
+        render_countdown(&mut out, &menu).unwrap();
+        assert_eq!(out, "");
+    }
+
+    fn encoded(text: &str, capacity: usize) -> Option<std::vec::Vec<u8>> {
+        let mut out = std::vec![0xEE; capacity];
+        ascii_to_utf16le(text, &mut out).map(|len| out[..len].to_vec())
+    }
+
+    #[test]
+    fn ascii_is_encoded_as_utf16le_without_terminator() {
+        assert_eq!(
+            encoded("\\A.b", 16),
+            Some(std::vec![b'\\', 0, b'A', 0, b'.', 0, b'b', 0])
+        );
+        assert_eq!(encoded("", 0), Some(std::vec![]));
+        let path = "\\EFI\\BOOT\\BOOTX64.EFI";
+        let expected: std::vec::Vec<u8> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(encoded(path, 64), Some(expected));
+    }
+
+    #[test]
+    fn ascii_encoding_needs_room_and_ascii_text() {
+        assert_eq!(encoded("abc", 5), None);
+        assert_eq!(encoded("abc", 6).map(|v| v.len()), Some(6));
+        assert_eq!(encoded("é", 16), None);
     }
 
     #[test]
