@@ -10,6 +10,7 @@ mod ovmf;
 mod qemu;
 mod runner;
 mod scenario;
+mod timing;
 mod version;
 
 use std::fs;
@@ -17,7 +18,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use env::QemuSettings;
 use qemu::QemuCommand;
@@ -385,6 +386,17 @@ fn test(args: &[String]) -> ExitCode {
     }
 }
 
+/// Ligne de résultat du scénario `name`, avec sa durée `elapsed`
+/// (compilations, inscription et exécution vérifiée comprises) :
+/// `scénario <nom> ... ok (<durée>)`, ou `… FAILED (<durée>) : <raison>`.
+fn scenario_line(name: &str, result: &Result<(), String>, elapsed: Duration) -> String {
+    let elapsed = timing::seconds(elapsed);
+    match result {
+        Ok(()) => format!("scénario {name} ... ok ({elapsed})"),
+        Err(reason) => format!("scénario {name} ... FAILED ({elapsed}) : {reason}"),
+    }
+}
+
 /// Exécute `selected` sans s'arrêter au premier échec.
 fn test_scenarios(selected: &[Scenario]) -> ExitCode {
     // Toutes les variables `SILEX_*` d'abord : une valeur refusée arrête
@@ -408,13 +420,12 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
     };
     let mut failed = 0;
     for scenario in selected {
-        match run_scenario(&settings, scenario, &boot, timeout) {
-            Ok(()) => println!("scénario {} ... ok", scenario.name),
-            Err(reason) => {
-                failed += 1;
-                println!("scénario {} ... FAILED : {reason}", scenario.name);
-            }
+        let start = Instant::now();
+        let result = run_scenario(&settings, scenario, &boot, timeout);
+        if result.is_err() {
+            failed += 1;
         }
+        println!("{}", scenario_line(scenario.name, &result, start.elapsed()));
     }
     if failed == 0 {
         ExitCode::SUCCESS
@@ -685,6 +696,19 @@ mod tests {
             .map(|(line, s)| line.len() - s.purpose.len())
             .collect();
         assert!(starts.windows(2).all(|w| w[0] == w[1]), "{lines:#?}");
+    }
+
+    #[test]
+    fn each_scenario_line_gives_its_duration() {
+        let elapsed = Duration::from_millis(2_340);
+        assert_eq!(
+            scenario_line("boot", &Ok(()), elapsed),
+            "scénario boot ... ok (2,4 s)"
+        );
+        assert_eq!(
+            scenario_line("panic", &Err("délai dépassé".to_string()), elapsed),
+            "scénario panic ... FAILED (2,4 s) : délai dépassé"
+        );
     }
 
     #[test]

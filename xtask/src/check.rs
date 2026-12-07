@@ -3,8 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::changed::Plan;
+use crate::timing;
 
 /// Nightly figé, utilisé uniquement pour Miri (voir `docs/dependencies.md`).
 pub const MIRI_TOOLCHAIN: &str = "nightly-2026-12-06";
@@ -387,7 +389,10 @@ pub fn launches_qemu(steps: &[Step]) -> bool {
 }
 
 /// Exécute les étapes, s'arrête à la première qui échoue ; si l'une lance
-/// QEMU, les variables `SILEX_*` sont validées avant toute étape.
+/// QEMU, les variables `SILEX_*` sont validées avant toute étape. Chaque
+/// étape exécutée affiche sa durée ; le tableau `==> durées` (étapes
+/// exécutées, de la plus coûteuse à la moins coûteuse, puis le total) suit
+/// la dernière, réussie ou non.
 fn run_steps(steps: &[Step], present: Present) -> ExitCode {
     if launches_qemu(steps)
         && let Err(err) = crate::env::process_qemu_settings(true)
@@ -395,6 +400,9 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
         eprintln!("erreur : {err}");
         return ExitCode::FAILURE;
     }
+    let start = Instant::now();
+    let mut durations: Vec<(&str, Duration)> = Vec::new();
+    let mut code = ExitCode::SUCCESS;
     for step in steps {
         if let Some(reason) = skip_reason(step, present) {
             println!("==> {} : sautée ({reason})", step.name);
@@ -406,20 +414,29 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
             step.program,
             step.args.join(" ")
         );
+        let step_start = Instant::now();
         let status = step_command(step).status();
-        match status {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                eprintln!("étape {} en échec ({status})", step.name);
-                return ExitCode::FAILURE;
-            }
-            Err(err) => {
-                eprintln!("étape {} : lancement impossible ({err})", step.name);
-                return ExitCode::FAILURE;
-            }
+        let elapsed = step_start.elapsed();
+        durations.push((step.name, elapsed));
+        let failure = match status {
+            Ok(status) if status.success() => None,
+            Ok(status) => Some(format!("étape {} en échec ({status})", step.name)),
+            Err(err) => Some(format!(
+                "étape {} : lancement impossible ({err})",
+                step.name
+            )),
+        };
+        println!("==> {} : {}", step.name, timing::seconds(elapsed));
+        if let Some(failure) = failure {
+            eprintln!("{failure}");
+            code = ExitCode::FAILURE;
+            break;
         }
     }
-    ExitCode::SUCCESS
+    for line in timing::table(&durations, start.elapsed()) {
+        println!("{line}");
+    }
+    code
 }
 
 #[cfg(test)]
