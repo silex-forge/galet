@@ -52,8 +52,12 @@ impl ImageServices for Services<'_, '_> {
     type Image = Handle;
 
     fn load(&mut self) -> (usize, Option<Handle>) {
-        if is_file_only(self.option.device_path) {
-            return load_file_only(self.option.device_path, self.expanded);
+        let device_path = self.option.device_path;
+        if is_file_only(device_path) {
+            return load_file_only(device_path, self.expanded);
+        }
+        if !is_short_form(device_path) {
+            return load_full_path(device_path);
         }
         match image_path(self.option, self.expanded) {
             Ok(path) => load_image(path),
@@ -77,16 +81,25 @@ impl ImageServices for Services<'_, '_> {
     }
 }
 
-/// Chemin de l'image désignée par `option`, développé dans `expanded` s'il
-/// est en forme courte.
+/// Chemin de l'image désignée par `option`, en forme courte, développé
+/// dans `expanded`.
 fn image_path<'p>(option: &LoadOption<'p>, expanded: &'p mut [u8]) -> uefi::Result<&'p DevicePath> {
-    let path = if is_short_form(option.device_path) {
-        let len = expand_with_partition(option.device_path, expanded)?;
-        expanded.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?
-    } else {
-        option.device_path
-    };
+    let len = expand_with_partition(option.device_path, expanded)?;
+    let path = expanded.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
     <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))
+}
+
+/// `LoadImage` d'une entrée au chemin complet (support, partition,
+/// fichier), donnée telle quelle ; en cas d'échec, tous les contrôleurs
+/// sont connectés une fois et le chargement refait une fois
+/// (`load_connecting_once`) : avec un démarrage « rapide », le contrôleur
+/// de ce disque n'a peut-être pas encore de pilote (EDK2 connecte le
+/// chemin de ses propres entrées avant de les charger).
+fn load_full_path(device_path: &[u8]) -> (usize, Option<Handle>) {
+    let Ok(path) = <&DevicePath>::try_from(device_path) else {
+        return (Status::INVALID_PARAMETER.0, None);
+    };
+    load_connecting_once(|| load_image(path), connect_all_controllers)
 }
 
 /// `LoadImage` d'une entrée qui ne nomme que son fichier (`file_only`,

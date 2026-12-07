@@ -610,6 +610,11 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             "une entrée réduite au fichier sur un volume déconnecté est lancée après la connexion de tous les contrôleurs",
             &["register-disconnect", "register-file-only"],
         ),
+        reconnect(
+            "reconnect-full-path",
+            "une entrée au chemin complet sur un volume déconnecté est lancée après la connexion de tous les contrôleurs",
+            &["register-disconnect", "register-full-path"],
+        ),
         Scenario {
             name: "large-bootorder",
             purpose: "un BootOrder de plus de 128 identifiants est lu en entier",
@@ -1231,6 +1236,7 @@ mod tests {
                 "returns",
                 "reconnect",
                 "reconnect-file-only",
+                "reconnect-full-path",
                 "large-bootorder",
                 "self-entries",
                 "many-entries",
@@ -1511,17 +1517,19 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_file_only_scenario_is_reconnect_with_a_file_only_entry() {
-        let s = named("reconnect-file-only");
+    fn reconnect_variants_are_reconnect_with_another_entry_form() {
         let r = named("reconnect");
-        assert_eq!(
-            s.testos.unwrap().features,
-            ["register-disconnect", "register-file-only"]
-        );
-        assert_eq!(s.expects, r.expects);
-        assert_eq!(s.forbids, r.forbids);
-        assert_eq!(s.input, r.input);
-        assert_eq!(s.exit_code, None);
+        for (name, form) in [
+            ("reconnect-file-only", "register-file-only"),
+            ("reconnect-full-path", "register-full-path"),
+        ] {
+            let s = named(name);
+            assert_eq!(s.testos.unwrap().features, ["register-disconnect", form]);
+            assert_eq!(s.expects, r.expects, "{name}");
+            assert_eq!(s.forbids, r.forbids, "{name}");
+            assert_eq!(s.input, r.input, "{name}");
+            assert_eq!(s.exit_code, None, "{name}");
+        }
     }
 
     #[test]

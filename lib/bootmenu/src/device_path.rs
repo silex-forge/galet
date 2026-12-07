@@ -26,24 +26,27 @@ pub fn is_short_form(device_path: &[u8]) -> bool {
     first_node(device_path).is_some_and(|(kind, subkind, _, _)| is_hard_drive(kind, subkind))
 }
 
-/// Chemin jusqu'au premier nœud « Hard Drive » inclus, et ce nœud seul
-/// (octets bruts) ; `None` s'il n'y en a pas avant la fin ou une anomalie.
-fn up_to_hard_drive(device_path: &[u8]) -> Option<(&[u8], &[u8])> {
-    let mut list = device_path;
-    loop {
-        let (kind, subkind, raw, rest) = first_node(list)?;
-        if is_hard_drive(kind, subkind) {
-            let prefix = device_path.get(..device_path.len().checked_sub(rest.len())?)?;
-            return Some((prefix, raw));
+/// Chaque nœud « Hard Drive » de `device_path` (octets bruts, en-tête
+/// compris), dans l'ordre, avec le chemin qui va jusqu'à lui inclus ; la
+/// suite s'arrête au nœud de fin ou à une anomalie.
+fn hard_drive_nodes(device_path: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut list = Some(device_path);
+    core::iter::from_fn(move || {
+        loop {
+            let (kind, subkind, raw, rest) = first_node(list?)?;
+            list = Some(rest);
+            if is_hard_drive(kind, subkind) {
+                let prefix = device_path.get(..device_path.len().checked_sub(rest.len())?)?;
+                return Some((prefix, raw));
+            }
         }
-        list = rest;
-    }
+    })
 }
 
 /// Premier nœud « Hard Drive » de `device_path` (octets bruts, en-tête
 /// compris), s'il existe.
 pub fn hard_drive_node(device_path: &[u8]) -> Option<&[u8]> {
-    up_to_hard_drive(device_path).map(|(_, node)| node)
+    hard_drive_nodes(device_path).next().map(|(_, node)| node)
 }
 
 /// Taille d'un nœud « Hard Drive » (en-tête compris).
@@ -96,13 +99,15 @@ pub fn same_partition(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Vrai si `short_form` est un chemin court et que le chemin complet
-/// `candidate` (celui d'une partition) a un nœud « Hard Drive » qui désigne
-/// la même partition que son premier nœud ([`same_partition`]).
+/// `candidate` (celui d'un volume) a un nœud « Hard Drive » qui désigne la
+/// même partition que son premier nœud ([`same_partition`]). Tous les
+/// nœuds « Hard Drive » de `candidate` sont comparés, ceux d'une partition
+/// imbriquée compris, comme le fait EDK2 (`BmMatchPartitionDevicePathNode`).
 pub fn matches_partition(short_form: &[u8], candidate: &[u8]) -> bool {
     is_short_form(short_form)
-        && hard_drive_node(short_form)
-            .zip(hard_drive_node(candidate))
-            .is_some_and(|(wanted, found)| same_partition(wanted, found))
+        && hard_drive_node(short_form).is_some_and(|wanted| {
+            hard_drive_nodes(candidate).any(|(_, found)| same_partition(wanted, found))
+        })
 }
 
 /// Développe le chemin court `short_form` dans `out` avec le premier
@@ -229,10 +234,12 @@ fn nodes_before_end(list: &[u8]) -> Result<&[u8], LoadOptionError> {
         .ok_or(LoadOptionError::MalformedDevicePath)
 }
 
-/// Écrit dans `out` le chemin court `short_form` développé avec la partition
-/// `candidate` : les nœuds de `candidate` jusqu'à son nœud « Hard Drive »
-/// inclus, puis ceux de `short_form` qui suivent le sien (fichier…), puis un
-/// nœud de fin (ajouté s'il manquait). Renvoie la longueur écrite.
+/// Écrit dans `out` le chemin court `short_form` développé avec le volume
+/// `candidate` : les nœuds de `candidate` jusqu'à son dernier nœud « Hard
+/// Drive » inclus (la partition la plus intérieure, celle qui porte le
+/// volume, même quand la partition voulue est une partition qui la
+/// contient), puis ceux de `short_form` qui suivent le sien (fichier…),
+/// puis un nœud de fin (ajouté s'il manquait). Renvoie la longueur écrite.
 pub fn expand_short_form(
     short_form: &[u8],
     candidate: &[u8],
@@ -244,7 +251,9 @@ pub fn expand_short_form(
     if !matches_partition(short_form, candidate) {
         return Err(LoadOptionError::NoMatchingPartition);
     }
-    let (prefix, _) = up_to_hard_drive(candidate).ok_or(LoadOptionError::NoMatchingPartition)?;
+    let (prefix, _) = hard_drive_nodes(candidate)
+        .last()
+        .ok_or(LoadOptionError::NoMatchingPartition)?;
     let tail = nodes_after_first(short_form)?;
     write_parts(&[prefix, tail, &END_NODE], out)
 }
@@ -514,6 +523,32 @@ mod tests {
             end(),
         ]);
         assert_eq!(&out[..len], &expected[..]);
+    }
+
+    #[test]
+    fn every_partition_node_of_the_volume_is_compared_nested_ones_included() {
+        // Volume d'une partition imbriquée : deux nœuds « Hard Drive »
+        // (EDK2, `BmMatchPartitionDevicePathNode`, les compare tous).
+        let nested = join(&[pci_prefix(), hard_drive(1), hard_drive(5), end()]);
+        assert!(matches_partition(&short(5), &nested));
+        assert!(matches_partition(&short(1), &nested));
+        assert!(!matches_partition(&short(6), &nested));
+        // Le fichier est placé sur le volume entier, jusqu'à sa partition
+        // la plus intérieure : c'est elle qui porte le système de fichiers.
+        let expected = join(&[
+            pci_prefix(),
+            hard_drive(1),
+            hard_drive(5),
+            file("\\EFI\\os\\boot.efi"),
+            end(),
+        ]);
+        for wanted in [5, 1] {
+            let mut out = [0; 512];
+            let len = expand_short_form(&short(wanted), &nested, &mut out).unwrap();
+            assert_eq!(&out[..len], &expected[..], "partition {wanted}");
+            let first = expand_with_first(&short(wanted), [&nested], &mut out);
+            assert_eq!(first, Some(Ok(expected.len())), "partition {wanted}");
+        }
     }
 
     #[test]
