@@ -184,6 +184,18 @@ mod tests {
     }
 
     #[test]
+    fn an_ignored_key_still_stops_the_countdown() {
+        for ignored in [Key::Digit(0), Key::Digit(4), Key::Digit(200)] {
+            let mut m = Menu::new(3, 30);
+            assert_eq!(m.handle(key(ignored)), Outcome::Pending);
+            assert_eq!(m.seconds_left(), None);
+            for _ in 0..100 {
+                assert_eq!(m.handle(Event::Tick), Outcome::Pending);
+            }
+        }
+    }
+
+    #[test]
     fn entries_are_clamped_to_one_through_max() {
         let mut m = Menu::new(0, 30);
         m.handle(key(Key::Down));

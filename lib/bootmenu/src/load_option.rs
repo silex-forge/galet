@@ -137,18 +137,21 @@ pub fn file_path_of(device_path: &[u8]) -> Option<&[u8]> {
     let mut list = device_path;
     while let Ok(Some(node)) = next_node(list) {
         if node.kind == TYPE_MEDIA && node.subkind == SUBTYPE_FILE_PATH {
-            found = Some(strip_terminator(node.data));
+            found = Some(cut_at_terminator(node.data));
         }
         list = node.rest;
     }
     found
 }
 
-fn strip_terminator(path: &[u8]) -> &[u8] {
-    match path.len().checked_sub(2) {
-        Some(split) if path.get(split..) == Some(&[0, 0]) => path.get(..split).unwrap_or(path),
-        _ => path,
-    }
+/// Coupe les données d'un nœud au premier zéro UTF-16 aligné : le
+/// micrologiciel ne lit un chemin que jusque-là.
+fn cut_at_terminator(data: &[u8]) -> &[u8] {
+    let end = data
+        .chunks_exact(2)
+        .position(|unit| unit == [0, 0])
+        .map_or(data.len(), |index| index * 2);
+    data.get(..end).unwrap_or(data)
 }
 
 fn fold_ascii(unit: u16) -> u16 {
@@ -167,6 +170,7 @@ fn unit_of(pair: &[u8]) -> u16 {
 
 fn utf16_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len()
+        && a.len().is_multiple_of(2)
         && a.chunks_exact(2)
             .zip(b.chunks_exact(2))
             .all(|(x, y)| fold_ascii(unit_of(x)) == fold_ascii(unit_of(y)))
@@ -303,8 +307,10 @@ mod tests {
 
     #[test]
     fn terminator_must_be_on_a_two_byte_boundary() {
-        // 'a' (0x61 0x00) puis 0x00 0x00 désaligné : "00 61 | 00 00" ne compte pas.
-        let bytes = std::vec![0, 0, 0, 0, 0, 0, 0x61, 0x00, 0x62];
+        // Après l'en-tête : 01 00 | 00 01. Un balayage octet par octet
+        // verrait « 00 00 » au décalage 1 ; la recherche alignée n'en trouve
+        // aucun.
+        let bytes = std::vec![0, 0, 0, 0, 0, 0, 0x01, 0x00, 0x00, 0x01];
         assert_eq!(
             parse_load_option(&bytes),
             Err(LoadOptionError::UnterminatedDescription)
@@ -431,6 +437,52 @@ mod tests {
             &utf16("\\efi\\boot\\other.efi", false)
         ));
         assert!(is_bootable_entry(&parsed, &utf16("\\efi\\boot", false)));
+    }
+
+    #[test]
+    fn file_path_of_stops_at_an_embedded_terminator() {
+        let mut data = utf16("\\EFI\\BOOT\\BOOTX64.EFI", true);
+        data.extend(utf16("\\extra", true));
+        let path = encode_nodes(&[Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, data), end_node()]);
+        let expected = utf16("\\EFI\\BOOT\\BOOTX64.EFI", false);
+        assert_eq!(file_path_of(&path), Some(expected.as_slice()));
+    }
+
+    #[test]
+    fn own_entry_disguised_with_trailing_bytes_is_rejected() {
+        let mut data = utf16("\\EFI\\BOOT\\BOOTX64.EFI", true);
+        data.extend(utf16("junk", false));
+        let nodes = [Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, data), end_node()];
+        let bytes = load_option(1, "Silex", &nodes, &[]);
+        let parsed = parse_load_option(&bytes).unwrap();
+        let own = utf16("\\efi\\boot\\bootx64.efi", false);
+        assert!(!is_bootable_entry(&parsed, &own));
+    }
+
+    #[test]
+    fn odd_length_paths_equal_nothing() {
+        let mut odd = utf16("\\a", false);
+        odd.push(0x41);
+        let mut other = odd.clone();
+        *other.last_mut().unwrap() = 0x42;
+        assert!(!utf16_eq_ignore_ascii_case(&odd, &odd));
+        assert!(!utf16_eq_ignore_ascii_case(&odd, &other));
+        // Même sans passer par le nœud : une entrée au chemin impair est proposée.
+        let nodes = [Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, odd.clone()), end_node()];
+        let bytes = load_option(1, "x", &nodes, &[]);
+        let parsed = parse_load_option(&bytes).unwrap();
+        assert!(is_bootable_entry(&parsed, &odd));
+    }
+
+    #[test]
+    fn non_ascii_case_pairs_are_not_folded() {
+        // U+212A (signe Kelvin) n'est égal à `K` que par repliement Unicode.
+        // Seul le repliement ASCII est défini : traiter les deux chemins comme
+        // différents est la lecture sûre (l'entrée est proposée, jamais
+        // masquée à tort).
+        let own = utf16("\\K", false);
+        let kelvin = utf16("\\\u{212A}", false);
+        assert!(!utf16_eq_ignore_ascii_case(&kelvin, &own));
     }
 
     fn ascii(desc: &[u8], capacity: usize) -> String {
