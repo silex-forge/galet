@@ -22,6 +22,11 @@ register-return = []
 # `BootOrder` ; testos écrit ensuite le nombre d'identifiants de `BootOrder`
 # (scénario `large-bootorder`).
 register-large-bootorder = []
+# Inscription suivie de deux entrées qui désignent le fichier de Silex
+# (`\EFI\BOOT\BOOTX64.EFI`) : l'une sur la partition de testos, qui est
+# celle de Silex (le menu doit la cacher), l'autre sur une partition à la
+# signature forgée (le menu doit la proposer) ; scénario `self-entries`.
+register-self-entries = []
 
 [dependencies]
 silex-bootmenu = { path = "../../lib/bootmenu" }

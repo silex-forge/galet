@@ -11,6 +11,11 @@
 //! inactives `Boot2000`… (`testos::PADDING_IDS` de `silex-bootmenu`) sont
 //! d'abord ajoutées à `BootOrder`, et testos
 //! écrit ensuite (inscrit comme lancé) `testos: boot order holds <n> ids`.
+//! Avec `register-self-entries`, deux entrées désignant le fichier de Silex
+//! (`\EFI\BOOT\BOOTX64.EFI`) suivent `Boot0100` : `Boot0101`
+//! (`Silex on this volume`, partition de testos, qui est celle de Silex)
+//! et `Boot0102` (`Silex on another volume`, signature de partition
+//! forgée).
 //!
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
@@ -28,12 +33,12 @@ use core::ops::Range;
 use core::panic::PanicInfo;
 
 use silex_bootmenu::testos::{
-    BOOT_ORDER_HOLDS, DESCRIPTION, PADDING_IDS, REGISTERED, STARTED_MISSING, STARTED_OK,
-    STARTED_RETURNING,
+    BOOT_ORDER_HOLDS, DESCRIPTION, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
+    STARTED_MISSING, STARTED_OK, STARTED_RETURNING,
 };
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, VariableRead, ascii_to_utf16le, boot_order_ids, boot_variable_name,
-    hard_drive_node, read_growing,
+    BOOT_ORDER_MAX_BYTES, FALLBACK_LOADER_PATH, VariableRead, ascii_to_utf16le, boot_order_ids,
+    boot_variable_name, hard_drive_node, other_partition, read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;
@@ -50,6 +55,14 @@ const EXIT_FAILURE: u32 = 0x11;
 /// Identifiant de l'entrée inscrite (variable `Boot0100`).
 const BOOT_ID: u16 = 0x0100;
 const BOOT_VARIABLE: &CStr16 = cstr16!("Boot0100");
+/// Entrées inscrites, après `Boot0100`, avec `register-self-entries` :
+/// `Boot0101` (Silex de cette partition, à cacher) et `Boot0102` (le même
+/// fichier sur une autre partition, à proposer).
+const SELF_IDS: Range<u16> = 0x0101..0x0103;
+const SELF_HERE_VARIABLE: &CStr16 = cstr16!("Boot0101");
+const SELF_ELSEWHERE_VARIABLE: &CStr16 = cstr16!("Boot0102");
+/// Taille maximale du nœud « Hard Drive » forgé (42 octets selon UEFI).
+const PARTITION_MAX: usize = 64;
 const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
 const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
 /// Options de chargement (UTF-16LE sans zéro final) qui font arrêter QEMU.
@@ -149,22 +162,74 @@ fn received_options(text: &str) -> bool {
 }
 
 /// Inscrit `Boot0100` et l'ajoute à la fin de `BootOrder` (créé s'il
-/// manque), précédé de `PADDING_IDS` avec `register-large-bootorder`.
+/// manque), précédé de `PADDING_IDS` avec `register-large-bootorder`, suivi
+/// de `SELF_IDS` avec `register-self-entries`.
 fn register() -> uefi::Result {
-    let mut option = [0; OPTION_MAX];
-    let len = build_load_option(&mut option)?;
-    let option = option.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
-    runtime::set_variable(
-        BOOT_VARIABLE,
-        &VariableVendor::GLOBAL_VARIABLE,
-        boot_variable_attributes(),
-        option,
-    )?;
+    with_own_partition(|partition| {
+        write_entry(
+            BOOT_VARIABLE,
+            DESCRIPTION,
+            partition,
+            FILE_PATH,
+            OPTIONAL_DATA,
+        )?;
+        if cfg!(feature = "register-self-entries") {
+            write_entry(
+                SELF_HERE_VARIABLE,
+                SELF_HERE,
+                partition,
+                FALLBACK_LOADER_PATH,
+                "",
+            )?;
+            let mut forged = [0; PARTITION_MAX];
+            let len = other_partition(partition, &mut forged).ok_or(Status::BUFFER_TOO_SMALL)?;
+            let forged = forged.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
+            write_entry(
+                SELF_ELSEWHERE_VARIABLE,
+                SELF_ELSEWHERE,
+                forged,
+                FALLBACK_LOADER_PATH,
+                "",
+            )?;
+        }
+        Ok(())
+    })?;
     if cfg!(feature = "register-large-bootorder") {
         write_padding_entries()?;
         append_to_boot_order(PADDING_IDS)?;
     }
-    append_to_boot_order(BOOT_ID..BOOT_ID + 1)
+    append_to_boot_order(BOOT_ID..BOOT_ID + 1)?;
+    if cfg!(feature = "register-self-entries") {
+        append_to_boot_order(SELF_IDS)?;
+    }
+    Ok(())
+}
+
+/// Écrit dans `variable` une entrée active, en forme courte (`partition`
+/// puis `file_path`), de description `description` et de données
+/// optionnelles `optional_data`.
+fn write_entry(
+    variable: &CStr16,
+    description: &str,
+    partition: &[u8],
+    file_path: &str,
+    optional_data: &str,
+) -> uefi::Result {
+    let mut option = [0; OPTION_MAX];
+    let len = build_load_option(
+        &mut option,
+        description,
+        partition,
+        file_path,
+        optional_data,
+    )?;
+    let option = option.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
+    runtime::set_variable(
+        variable,
+        &VariableVendor::GLOBAL_VARIABLE,
+        boot_variable_attributes(),
+        option,
+    )
 }
 
 /// Écrit une entrée `Boot####` inactive (sans chemin) pour chaque
@@ -326,9 +391,8 @@ fn utf16_with_nul_len(text: &str) -> usize {
     (text.len() + 1) * 2
 }
 
-/// Construit l'`EFI_LOAD_OPTION` de `Boot0100` (chemin court et données
-/// optionnelles) dans `buf` ; renvoie sa taille.
-fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
+/// Appelle `f` avec le nœud « Hard Drive » de la partition de testos.
+fn with_own_partition<R>(f: impl FnOnce(&[u8]) -> uefi::Result<R>) -> uefi::Result<R> {
     let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?;
     let device = image.device().ok_or(Status::NOT_FOUND)?;
     // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes du disque
@@ -348,8 +412,19 @@ fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
         println!("testos: error: the volume device path has no Hard Drive node");
         return Err(Status::NOT_FOUND.into());
     };
+    f(partition)
+}
 
-    let file_node_len = FILE_PATH_NODE.len() + 2 + utf16_with_nul_len(FILE_PATH);
+/// Construit dans `buf` une `EFI_LOAD_OPTION` active en forme courte
+/// (`partition` puis `file_path`) ; renvoie sa taille.
+fn build_load_option(
+    buf: &mut [u8],
+    description: &str,
+    partition: &[u8],
+    file_path: &str,
+    optional_data: &str,
+) -> uefi::Result<usize> {
+    let file_node_len = FILE_PATH_NODE.len() + 2 + utf16_with_nul_len(file_path);
     let path_len = partition.len() + file_node_len + END_NODE.len();
     let path_len = u16::try_from(path_len).map_err(|_| Status::BUFFER_TOO_SMALL)?;
     let file_node_len = u16::try_from(file_node_len).map_err(|_| Status::BUFFER_TOO_SMALL)?;
@@ -358,14 +433,14 @@ fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
     // Attributs : bit 0 = entrée active.
     out.bytes(&1u32.to_le_bytes())?;
     out.bytes(&path_len.to_le_bytes())?;
-    out.utf16_with_nul(DESCRIPTION)?;
+    out.utf16_with_nul(description)?;
     // Forme courte : la partition seule, sans le chemin matériel.
     out.bytes(partition)?;
     out.bytes(&FILE_PATH_NODE)?;
     out.bytes(&file_node_len.to_le_bytes())?;
-    out.utf16_with_nul(FILE_PATH)?;
+    out.utf16_with_nul(file_path)?;
     out.bytes(&END_NODE)?;
-    out.utf16(OPTIONAL_DATA)?;
+    out.utf16(optional_data)?;
     Ok(out.len)
 }
 

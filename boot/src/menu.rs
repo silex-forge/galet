@@ -8,11 +8,11 @@
 use core::time::Duration;
 
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, Event, Key, Launch, LoadOption, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS,
-    Menu, Outcome, OwnImage, Redraw, TICK_MS, VariableRead, ascii_to_utf16le, boot_order_ids,
-    boot_variable_name, description_to_ascii, file_path_of, hard_drive_node, is_bootable_entry,
-    key_from_uefi, parse_load_option, read_growing, redraw, render_countdown, render_menu,
-    write_launch_outcome,
+    BOOT_ORDER_MAX_BYTES, Event, FALLBACK_LOADER_PATH, Key, Launch, LoadOption, MAX_OTHER_ENTRIES,
+    MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, VariableRead, ascii_to_utf16le,
+    boot_order_ids, boot_variable_name, description_to_ascii, file_path_of, hard_drive_node,
+    is_bootable_entry, key_from_uefi, parse_load_option, read_growing, redraw, render_countdown,
+    render_menu, write_launch_outcome,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -37,8 +37,6 @@ const OWN_PATH_MAX: usize = 512;
 /// Taille maximale du nœud « Hard Drive » de la partition du chargeur
 /// (42 octets selon UEFI).
 const OWN_PARTITION_MAX: usize = 64;
-/// Chemin supposé du chargeur si le micrologiciel ne le donne pas.
-const FALLBACK_OWN_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
 /// Une entrée `Boot####` retenue : la variable brute et sa description ASCII.
 struct Entry {
@@ -124,7 +122,8 @@ fn own_image<'a>(
         Some(path.len())
     });
     let path_len = found
-        .or_else(|| ascii_to_utf16le(FALLBACK_OWN_PATH, path_buf))
+        // Chemin supposé si le micrologiciel ne le donne pas.
+        .or_else(|| ascii_to_utf16le(FALLBACK_LOADER_PATH, path_buf))
         .unwrap_or(0);
     let partition_len = image
         .as_ref()

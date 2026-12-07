@@ -184,6 +184,10 @@ fn utf16_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
             .all(|(x, y)| fold_ascii(unit_of(x)) == fold_ascii(unit_of(y)))
 }
 
+/// Chemin du chargeur de secours d'un volume (chemin « média amovible »
+/// d'UEFI pour x86-64), là où Silex s'installe.
+pub const FALLBACK_LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
 /// Image du chargeur, pour la reconnaître parmi les entrées.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct OwnImage<'a> {

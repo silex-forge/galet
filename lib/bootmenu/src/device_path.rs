@@ -60,6 +60,23 @@ const SIGNATURE_TYPE_AT: usize = 41;
 /// Type de signature MBR : seuls les 4 premiers octets sont significatifs.
 const SIGNATURE_TYPE_MBR: u8 = 0x01;
 
+/// Copie dans `out` le nœud « Hard Drive » `node` en changeant le premier
+/// octet de sa signature (significatif pour MBR comme pour GPT) : le nœud
+/// obtenu désigne une autre partition ([`same_partition`] faux), aux mêmes
+/// numéro, début, taille et format. Renvoie sa taille ; `None` si `node`
+/// n'est pas un nœud « Hard Drive » complet ou si `out` est trop petit.
+pub fn other_partition(node: &[u8], out: &mut [u8]) -> Option<usize> {
+    let (kind, subkind, raw, _) = first_node(node)?;
+    if !is_hard_drive(kind, subkind) || raw.len() < HARD_DRIVE_NODE_SIZE {
+        return None;
+    }
+    let node = raw;
+    let copy = out.get_mut(..node.len())?;
+    copy.copy_from_slice(node);
+    *copy.get_mut(SIGNATURE_AT)? ^= 0xFF;
+    Some(node.len())
+}
+
 /// Vrai si les nœuds « Hard Drive » `a` et `b` (octets bruts, en-tête
 /// compris) désignent la même partition selon la règle UEFI : mêmes numéro,
 /// début, taille, format de partition et type de signature, et même
@@ -259,6 +276,32 @@ mod tests {
 
     fn gpt(sig: [u8; 16]) -> Vec<u8> {
         hard_drive_with(1, 2048, 4096, sig, GPT.0, GPT.1)
+    }
+
+    #[test]
+    fn a_node_with_another_signature_names_another_partition() {
+        let mut sig = [0u8; 16];
+        sig[..4].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        for node in [mbr(sig), gpt(sig), gpt([0; 16])] {
+            let mut out = [0u8; 64];
+            let len = other_partition(&node, &mut out).unwrap();
+            assert_eq!(len, node.len());
+            let other = &out[..len];
+            assert!(same_partition(&node, &node));
+            assert!(!same_partition(&node, other));
+            // Seule la signature change : mêmes numéro, début, taille, format.
+            assert_eq!(other[..24], node[..24]);
+            assert_eq!(other[40..], node[40..]);
+        }
+    }
+
+    #[test]
+    fn another_partition_needs_a_hard_drive_node_and_room() {
+        let node = gpt([7; 16]);
+        assert_eq!(other_partition(&node, &mut [0u8; 41]), None);
+        assert_eq!(other_partition(&node[..41], &mut [0u8; 64]), None);
+        let file = file("\\EFI\\BOOT\\BOOTX64.EFI");
+        assert_eq!(other_partition(&file, &mut [0u8; 64]), None);
     }
 
     #[test]

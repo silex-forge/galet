@@ -468,6 +468,31 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "self-entries",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains(&TESTOS_ENTRY),
+                // Le fichier de Silex sur une autre partition est proposé…
+                contains(&format!("3. {}", testos::SELF_ELSEWHERE)),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            // … celui de sa propre partition, caché.
+            forbids: vec![testos::SELF_HERE],
+            testos: Some(Testos {
+                features: &["register-self-entries"],
+                on_esp: true,
+            }),
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "watchdog",
             kernel_features: &[],
             boot_features: &[],
@@ -635,6 +660,7 @@ mod tests {
                 "chainload-fail",
                 "returns",
                 "large-bootorder",
+                "self-entries",
                 "watchdog"
             ]
         );
@@ -774,6 +800,34 @@ mod tests {
         // Sans la ligne qui suit le lancement.
         let silent = out.replace(&format!("{after}\n"), "");
         assert!(verdict(s, &silent, &ok, &[first.len(), silent.len() - 9]).is_err());
+    }
+
+    #[test]
+    fn self_entries_scenario_hides_silex_here_and_shows_it_elsewhere() {
+        let s = named("self-entries");
+        assert_eq!(
+            s.testos,
+            Some(Testos {
+                features: &["register-self-entries"],
+                on_esp: true
+            })
+        );
+        assert!(s.input.is_empty());
+        let ok = RunEnd::Exited(EXIT_SUCCESS);
+        let out = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
+                   \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\nboot: ok\n";
+        assert!(verdict(&s, out, &ok, &[]).is_ok());
+        // Ancienne règle (fichier seul) : l'autre volume est caché aussi.
+        let both_hidden = out.replace("  3. Silex on another volume\n", "");
+        let err = verdict(&s, &both_hidden, &ok, &[]).unwrap_err();
+        assert!(err.contains("Silex on another volume"), "{err}");
+        // Silex de sa propre partition proposé dans son propre menu.
+        let shown = out.replace(
+            "  3. Silex on another volume\n",
+            "  3. Silex on this volume\n  4. Silex on another volume\n",
+        );
+        let err = verdict(&s, &shown, &ok, &[]).unwrap_err();
+        assert!(err.contains("Silex on this volume"), "{err}");
     }
 
     #[test]

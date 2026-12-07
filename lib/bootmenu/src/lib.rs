@@ -22,15 +22,16 @@ pub use boot_order::{
     read_growing,
 };
 pub use device_path::{
-    expand_short_form, hard_drive_node, is_short_form, matches_partition, same_partition,
+    expand_short_form, hard_drive_node, is_short_form, matches_partition, other_partition,
+    same_partition,
 };
 pub use launch::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadImage, SECURITY_VIOLATION, launch,
     load_image_outcome, write_launch_outcome,
 };
 pub use load_option::{
-    LoadOption, LoadOptionError, OwnImage, description_to_ascii, file_path_of, is_bootable_entry,
-    parse_load_option,
+    FALLBACK_LOADER_PATH, LoadOption, LoadOptionError, OwnImage, description_to_ascii,
+    file_path_of, is_bootable_entry, parse_load_option,
 };
 pub use menu::{
     Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, MenuView, Outcome,

@@ -17,6 +17,17 @@ pub const DESCRIPTION: &str = "Silex test OS";
 /// inactive.
 pub const PADDING_IDS: Range<u16> = 0x2000..0x2000 + 300;
 
+/// Description de l'entrée inscrite avec `register-self-entries` qui
+/// désigne le chargeur de secours (`\EFI\BOOT\BOOTX64.EFI`, Silex) de la
+/// partition même de testos, qui est celle de Silex : le menu doit la
+/// cacher.
+pub const SELF_HERE: &str = "Silex on this volume";
+/// Description de l'entrée inscrite avec `register-self-entries` qui
+/// désigne le même fichier sur une autre partition (signature forgée,
+/// `other_partition`) : le chargeur de secours d'un autre volume, que le
+/// menu doit proposer.
+pub const SELF_ELSEWHERE: &str = "Silex on another volume";
+
 /// Inscription réussie.
 pub const REGISTERED: &str = "testos: registered";
 /// Début de toute ligne de démarrage de testos.
