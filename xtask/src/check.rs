@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 /// Nightly figé, utilisé uniquement pour Miri (voir `docs/dependencies.md`).
 pub const MIRI_TOOLCHAIN: &str = "nightly-2026-12-06";
@@ -106,7 +106,12 @@ pub fn run() -> ExitCode {
             step.program,
             step.args.join(" ")
         );
-        match Command::new(step.program).args(&step.args).status() {
+        // Entrée standard fermée : Miri attend sinon sur un terminal interactif.
+        let status = Command::new(step.program)
+            .args(&step.args)
+            .stdin(Stdio::null())
+            .status();
+        match status {
             Ok(status) if status.success() => {}
             Ok(status) => {
                 eprintln!("étape {} en échec ({status})", step.name);
