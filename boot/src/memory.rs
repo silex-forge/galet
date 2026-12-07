@@ -7,8 +7,8 @@ use core::ptr::NonNull;
 use silex_arch::{LARGE_PAGE_SIZE, PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
     BootInfo, FilledRegions, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion,
-    PHYS_OFFSET, PhysmapEndError, fill_regions, memory_kind_from_uefi, physmap_end,
-    region_capacity,
+    PHYS_OFFSET, PhysmapEndError, fill_regions, memory_kind_from_uefi, normalize, physmap_end,
+    region_capacity, reserve_unmapped,
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
@@ -275,6 +275,13 @@ pub struct PhysicalMemory {
     ram: RamRanges,
 }
 
+impl PhysicalMemory {
+    /// Vrai si `[start, start + len)` est dans la mémoire vive projetée.
+    fn covers(&self, start: u64, len: u64) -> bool {
+        self.ram.covers(start, len)
+    }
+}
+
 /// Mémoire vive d'après la carte UEFI actuelle, relevée après l'allocation
 /// des segments et de la pile du noyau (régions `Kernel`). Tout ce que le
 /// chargeur alloue ensuite (tables de pages de la projection, zone du
@@ -409,6 +416,42 @@ impl HandoffArea {
         // ils ne sont empruntés que par cette tranche, le temps de l'appel.
         let regions = unsafe { core::slice::from_raw_parts_mut(self.regions_ptr(), self.capacity) };
         fill_regions(regions, map.entries().map(region_of))
+    }
+
+    /// Rend `Reserved` les régions de mémoire vive des `len` premières
+    /// régions (carte finale, déjà normalisée) que `memory` (la projection
+    /// physique) ne couvre pas, puis normalise de nouveau si l'une a changé
+    /// (voir `silex_boot_info::reserve_unmapped`). Renvoie la nouvelle
+    /// longueur et vrai si une région a changé. Aucun service de démarrage,
+    /// aucune allocation : appelé après leur sortie.
+    ///
+    /// Avec la fonctionnalité `selftest-unmapped`, la plus grande région
+    /// `Usable` est donnée pour non projetée : seule cette entrée de la
+    /// décision change, le déclassement et sa transmission au noyau sont
+    /// ceux de toute exécution (scénario `unmapped`).
+    pub fn reserve_unmapped(&self, len: usize, memory: &PhysicalMemory) -> (usize, bool) {
+        // SAFETY: les `capacity` emplacements ont été initialisés par
+        // `fill_regions`, dont `len` vient (`len <= capacity`) ; ils ne sont
+        // empruntés que par cette tranche, le temps de l'appel.
+        let regions = unsafe { core::slice::from_raw_parts_mut(self.regions_ptr(), len) };
+        let mut pretend_unmapped = if cfg!(feature = "selftest-unmapped") {
+            regions
+                .iter()
+                .filter(|r| r.kind == MemoryKind::Usable)
+                .max_by_key(|r| r.page_count)
+                .map(|r| r.start)
+        } else {
+            None
+        };
+        let changed = reserve_unmapped(regions, |start, len| {
+            if pretend_unmapped == Some(start) {
+                pretend_unmapped = None;
+                return false;
+            }
+            memory.covers(start, len)
+        });
+        let len = if changed { normalize(regions) } else { len };
+        (len, changed)
     }
 
     /// Écrit le `BootInfo` et renvoie son adresse dans la projection physique.

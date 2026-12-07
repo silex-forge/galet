@@ -25,6 +25,11 @@ selftest-la57 = []
 # moins que les entrées d'une carte OVMF : le noyau reçoit une carte
 # tronquée et l'annonce (`memory: map truncated`, scénario `truncate`).
 selftest-truncate = []
+# Première région `Usable` de la carte finale donnée pour non projetée à la
+# décision du déclassement : le noyau la reçoit `Reserved` avec le drapeau
+# `BOOT_INFO_UNMAPPED_RESERVED` et l'annonce (`memory: unmapped regions
+# reserved`, scénario `unmapped`).
+selftest-unmapped = []
 
 [dependencies]
 silex-arch = { path = "../lib/arch" }

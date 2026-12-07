@@ -273,6 +273,14 @@ pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
 /// vive) n'est pas dans la projection physique.
 pub const NON_RAM_UNMAPPED: &str = "paging: physmap excludes non-RAM (0xa0000 unmapped)";
 
+/// Ligne du noyau : la première et la dernière page de chaque région
+/// `Usable` sont dans la projection physique.
+pub const USABLE_MAPPED: &str = "paging: usable regions mapped";
+
+/// Ligne du noyau : le chargeur a rendu `Reserved` des régions de mémoire
+/// vive que la projection physique ne couvrait pas.
+pub const UNMAPPED_RESERVED: &str = "memory: unmapped regions reserved";
+
 fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
 }
@@ -295,11 +303,12 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("paging: lower half unmapped"),
                 contains("paging: physmap aliases checked"),
                 contains(NON_RAM_UNMAPPED),
+                contains(USABLE_MAPPED),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE, "memory: map truncated"],
+            forbids: vec![MENU_TITLE, "memory: map truncated", UNMAPPED_RESERVED],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -579,11 +588,44 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("paging: lower half unmapped"),
                 contains("paging: physmap aliases checked"),
                 contains(NON_RAM_UNMAPPED),
+                contains(USABLE_MAPPED),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE],
+            forbids: vec![MENU_TITLE, UNMAPPED_RESERVED],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
+            name: "unmapped",
+            kernel_features: &[],
+            // Plus grande région `Usable` de la carte finale donnée pour non
+            // projetée par le chargeur : seule l'entrée de la décision
+            // change, le déclassement et sa transmission sont les vrais.
+            boot_features: &["selftest-unmapped"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                // La région rendue `Reserved` ne compte plus : moins que le
+                // minimum du scénario `boot` (la moitié de la machine).
+                Expect::UsableMib {
+                    min: 1,
+                    max: u64::from(MEMORY_MIB) / 2 - 1,
+                },
+                contains(UNMAPPED_RESERVED),
+                contains("paging: lower half unmapped"),
+                contains("paging: physmap aliases checked"),
+                contains(NON_RAM_UNMAPPED),
+                contains(USABLE_MAPPED),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![MENU_TITLE, "memory: map truncated"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -750,7 +792,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -783,6 +825,7 @@ mod tests {
                 "large-bootorder",
                 "self-entries",
                 "truncate",
+                "unmapped",
                 "watchdog"
             ]
         );
@@ -824,7 +867,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -1014,6 +1057,58 @@ mod tests {
         assert!(err.contains("memory: map truncated"), "{err}");
     }
 
+    /// Sortie complète d'un démarrage normal.
+    const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
+                            paging: lower half unmapped\npaging: physmap aliases checked\n\
+                            paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
+                            paging: usable regions mapped\nboot: ok\n";
+
+    #[test]
+    fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
+        let boot = named("boot");
+        assert!(verdict(&boot, BOOT_OUT, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        let unchecked = BOOT_OUT.replace("paging: usable regions mapped\n", "");
+        let err = verdict(&boot, &unchecked, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains("paging: usable regions mapped"), "{err}");
+    }
+
+    #[test]
+    fn boot_scenario_forbids_reserved_unmapped_regions() {
+        let boot = named("boot");
+        let out = BOOT_OUT.replace(
+            "MiB usable\n",
+            "MiB usable\nmemory: unmapped regions reserved\n",
+        );
+        let err = verdict(&boot, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains("memory: unmapped regions reserved"), "{err}");
+    }
+
+    #[test]
+    fn unmapped_scenario_expects_the_reserved_regions_then_a_normal_boot() {
+        let s = named("unmapped");
+        assert_eq!(s.kernel_image, KernelImage::Built);
+        assert!(s.kernel_features.is_empty());
+        assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
+        let out = BOOT_OUT.replace(
+            "200 MiB usable\n",
+            "36 MiB usable\nmemory: unmapped regions reserved\n",
+        );
+        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Sans le déclassement, le scénario échoue : la ligne est ce qu'il
+        // prouve.
+        let whole = out.replace("memory: unmapped regions reserved\n", "");
+        let err = verdict(&s, &whole, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains("memory: unmapped regions reserved"), "{err}");
+        // Toute la mémoire encore comptée : la région n'a pas été déclassée.
+        let full = out.replace("36 MiB", "249 MiB");
+        assert!(verdict(&s, &full, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Le noyau doit ensuite constater ses régions utilisables projetées.
+        let unchecked = out.replace("paging: usable regions mapped\n", "");
+        assert!(verdict(&s, &unchecked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let truncated = out.replace("MiB usable\n", "MiB usable\nmemory: map truncated\n");
+        assert!(verdict(&s, &truncated, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
     #[test]
     fn boot_scenario_requires_the_lower_half_to_be_unmapped() {
         let boot = named("boot");
@@ -1059,6 +1154,7 @@ mod tests {
                 "lowhalf-segment" => &["selftest"],
                 "la57" => &["selftest-la57"],
                 "truncate" => &["selftest-truncate"],
+                "unmapped" => &["selftest-unmapped"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
@@ -1073,7 +1169,8 @@ mod tests {
         assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked\n\
-                   paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
+                   paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
+                   paging: usable regions mapped\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Sans troncature, le scénario échoue : la ligne est ce qu'il prouve.
         let whole = out.replace("memory: map truncated\n", "");
@@ -1306,16 +1403,17 @@ mod tests {
             "paging: physmap non-RAM check skipped (0xa0000 listed as RAM)\nboot: ok",
         );
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let checked = out.replace("boot: ok", &format!("{NON_RAM_UNMAPPED}\nboot: ok"));
+        let checked = out.replace(
+            "boot: ok",
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nboot: ok"),
+        );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
 
     #[test]
     fn boot_scenario_forbids_the_menu() {
         let boot = named("boot");
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
-                   paging: physmap aliases checked\n\
-                   paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
+        let out = BOOT_OUT;
         assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let with_menu = format!("Silex boot menu\n{out}");
         assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());

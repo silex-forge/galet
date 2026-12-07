@@ -134,13 +134,17 @@ fn boot() -> Result<Infallible, BootError> {
     // (ni affichage, ni allocation) ; la carte rendue est lue tout de suite.
     let map = unsafe { boot::exit_boot_services(None) };
     let regions = handoff.fill_regions(&map);
+    // La projection a été décidée sur une carte antérieure : une région
+    // devenue mémoire vive depuis (mémoire « non acceptée » acceptée à la
+    // sortie, par exemple) n'y est pas ; le noyau la reçoit `Reserved`.
+    let (regions_len, unmapped_reserved) = handoff.reserve_unmapped(regions.len, &physical_memory);
     let info = BootInfo {
         magic: BOOT_INFO_MAGIC,
         version: BOOT_INFO_VERSION,
-        flags: boot_flags(regions.truncated),
+        flags: boot_flags(regions.truncated, unmapped_reserved),
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
-        regions_len: regions.len as u64,
+        regions_len: regions_len as u64,
         framebuffer,
         rsdp,
     };
