@@ -252,6 +252,25 @@ pub fn description_to_ascii(description: &[u8], out: &mut [u8]) -> usize {
     written
 }
 
+/// Libellé de l'entrée `Boot<id>` dans le menu, écrit dans `out` (taille
+/// renvoyée) : sa description en ASCII ([`description_to_ascii`]), ou, si
+/// elle est vide, le nom de sa variable (`Boot0100`), pour ne jamais
+/// montrer une ligne sans nom.
+pub fn entry_label(description: &[u8], id: u16, out: &mut [u8]) -> usize {
+    let written = description_to_ascii(description, out);
+    if written > 0 {
+        return written;
+    }
+    let name = crate::render::boot_variable_name(id);
+    let name = name.split_last().map_or(&name[..], |(_, name)| name);
+    let mut written = 0;
+    for (unit, slot) in name.iter().zip(out.iter_mut()) {
+        *slot = u8::try_from(*unit).unwrap_or(b'?');
+        written += 1;
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -646,6 +665,27 @@ mod tests {
     fn description_to_ascii_truncates_to_buffer() {
         assert_eq!(ascii(&utf16("Windows Boot Manager", false), 7), "Windows");
         assert_eq!(ascii(&utf16("abc", false), 0), "");
+    }
+
+    fn label(desc: &[u8], id: u16) -> String {
+        let mut out = [0u8; 64];
+        let n = entry_label(desc, id, &mut out);
+        String::from_utf8(out[..n].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn an_entry_without_description_is_labelled_by_its_variable_name() {
+        assert_eq!(label(&[], 0x0100), "Boot0100");
+        assert_eq!(label(&[], 0xABCD), "BootABCD");
+        // Un octet isolé ne fait pas un caractère : description vide.
+        assert_eq!(label(b"a", 0x0007), "Boot0007");
+    }
+
+    #[test]
+    fn an_entry_with_a_description_keeps_it_as_label() {
+        assert_eq!(label(&utf16("Windows", false), 0x0001), "Windows");
+        // Un caractère non ASCII reste un caractère, montré `?`.
+        assert_eq!(label(&utf16("é", false), 0x0001), "?");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use core::time::Duration;
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, Event, FALLBACK_LOADER_PATH, Key, Launch, LaunchOutcome, LoadOption,
     MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource,
-    VariableRead, Wake, ascii_to_utf16le, boot_order_ids, boot_variable_name, description_to_ascii,
+    VariableRead, Wake, ascii_to_utf16le, boot_order_ids, boot_variable_name, entry_label,
     file_path_of, hard_drive_node, is_bootable_entry, key_from_uefi, parse_load_option,
     read_growing, redraw, render_countdown, render_menu,
 };
@@ -248,7 +248,7 @@ fn read_entry(id: u16, own: &OwnImage<'_>, slot: &mut Entry) -> bool {
     if !is_bootable_entry(&option, own) {
         return false;
     }
-    slot.label_len = description_to_ascii(option.description, &mut slot.label);
+    slot.label_len = entry_label(option.description, id, &mut slot.label);
     slot.len = len;
     true
 }
