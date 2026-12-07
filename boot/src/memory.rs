@@ -4,16 +4,16 @@
 use core::mem::size_of;
 use core::ptr::NonNull;
 
-use silex_arch::{LARGE_PAGE_SIZE, PAGE_SIZE, TABLE_ENTRIES};
+use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
     BootInfo, FilledRegions, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion,
-    PHYS_OFFSET, PhysmapEndError, fill_regions, memory_kind_from_uefi, normalize, physmap_end,
-    region_capacity, reserve_unmapped,
+    PHYS_OFFSET, PHYSMAP_LIMIT, fill_regions, memory_kind_from_uefi, normalize, region_capacity,
+    reserve_unmapped,
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, PhysmapPage, RamRange, RamRanges, Table, TableAccess, VirtAddr,
-    physmap_page, uses_five_level_paging, visit_tables,
+    PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange, Table, TableAccess,
+    VirtAddr, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
@@ -235,24 +235,24 @@ impl Drop for LoadGuard {
 /// bloc qui n'en contient pas n'est pas projeté, un bloc en partie vif ou
 /// qui contient une trame du noyau est découpé en pages de 4 Kio, posées
 /// pour ses seules trames de mémoire vive, et pour que l'alias d'un
-/// segment en lecture seule le reste (voir `physmap_page`).
+/// segment en lecture seule le reste (voir `physmap_page`). Seuls les blocs
+/// qui contiennent de la mémoire vive sont parcourus, et seulement sous
+/// `PHYSMAP_LIMIT` (voir `PhysicalMemory::pages`) : un trou, même immense,
+/// ne coûte rien.
 pub fn map_physical_memory<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
     memory: &PhysicalMemory,
     kernel: &[KernelRange],
 ) -> Result<(), BootError> {
-    let mut phys = 0;
-    while phys < memory.end {
-        let page = physmap_page(kernel, memory.ram.as_slice(), PhysAddr::new(phys));
+    for (phys, page) in memory.pages(kernel) {
         if let PhysmapPage::Mapped { size, writable } = page {
             let virt = PHYS_OFFSET
-                .checked_add(phys)
+                .checked_add(phys.as_u64())
                 .and_then(|v| VirtAddr::new(v).ok())
                 .ok_or(MapFailure::BadAddress)?;
             let flags = PageFlags { writable, ..DATA };
-            mapper.map(virt, PhysAddr::new(phys), size, flags)?;
+            mapper.map(virt, phys, size, flags)?;
         }
-        phys += page.size().bytes();
     }
     Ok(())
 }
@@ -265,51 +265,34 @@ const DATA: PageFlags = PageFlags {
     global: false,
 };
 
-/// Mémoire vive à projeter, relevée dans la carte UEFI.
-pub struct PhysicalMemory {
-    /// Fin (exclue) de la projection : fin de la plus haute région de
-    /// mémoire vive, arrondie à 2 Mio (voir `silex_boot_info::physmap_end`).
-    end: u64,
-    /// Trames entières des régions de mémoire vive
-    /// (`MemoryKind::is_ram_like`), contiguës fusionnées.
-    ram: RamRanges,
-}
-
-impl PhysicalMemory {
-    /// Vrai si `[start, start + len)` est dans la mémoire vive projetée.
-    fn covers(&self, start: u64, len: u64) -> bool {
-        self.ram.covers(start, len)
-    }
-}
-
 /// Mémoire vive d'après la carte UEFI actuelle, relevée après l'allocation
-/// des segments et de la pile du noyau (régions `Kernel`). Tout ce que le
-/// chargeur alloue ensuite (tables de pages de la projection, zone du
+/// des segments et de la pile du noyau (régions `Kernel`), bornée à
+/// `PHYSMAP_LIMIT` (au-delà, rien n'est projeté ; le noyau en reçoit les
+/// régions `Reserved`, voir `HandoffArea::reserve_unmapped`). Tout ce que
+/// le chargeur alloue ensuite (tables de pages de la projection, zone du
 /// `BootInfo`) vient de la mémoire libre de cette carte, donc de mémoire
-/// vive qu'elle projette. Une carte sans mémoire vive est refusée
-/// (`no usable memory`) : le noyau n'aurait aucune projection. La carte est
-/// triée par adresse avant d'être parcourue : `RamRanges` n'occupe ainsi
-/// jamais plus de plages que les morceaux de la mémoire vive, et
-/// `too many memory ranges` ne vient que d'une mémoire vraiment fragmentée.
+/// vive qu'elle projette. Une carte sans mémoire vive sous la limite est
+/// refusée (`no usable memory`) : le noyau n'aurait aucune projection. La
+/// carte est triée par adresse avant d'être parcourue : les plages
+/// retenues ne sont ainsi jamais plus nombreuses que les morceaux de la
+/// mémoire vive, et `too many memory ranges` ne vient que d'une mémoire
+/// vraiment fragmentée.
 pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
     let mut map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
     map.sort();
-    let end = physmap_end(map.entries().map(region_of), LARGE_PAGE_SIZE).map_err(|err| {
-        BootError::CannotMap(match err {
-            PhysmapEndError::NoRam => MapFailure::NoUsableMemory,
-            PhysmapEndError::Overflow => MapFailure::BadAddress,
-        })
-    })?;
-    let mut ram = RamRanges::new();
+    let mut memory = PhysicalMemory::new(PHYSMAP_LIMIT);
     for region in map.entries().map(region_of) {
         if region.kind.is_ram_like() {
-            ram.push(RamRange {
+            memory.push(RamRange {
                 start: PhysAddr::new(region.start),
                 len: region.page_count.saturating_mul(PAGE_SIZE),
             })?;
         }
     }
-    Ok(PhysicalMemory { end, ram })
+    if memory.is_empty() {
+        return Err(MapFailure::NoUsableMemory.into());
+    }
+    Ok(memory)
 }
 
 /// Pages tenues d'après la carte UEFI actuelle (voir
