@@ -17,6 +17,7 @@ use core::panic::PanicInfo;
 
 use silex_boot_info::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, FramebufferInfo, PHYS_OFFSET, PixelFormat,
+    boot_flags,
 };
 use silex_elf::{ElfError, ElfFile};
 use silex_paging::{MapError, Mapper};
@@ -150,7 +151,7 @@ fn boot() -> Result<Infallible, BootError> {
     let info = BootInfo {
         magic: BOOT_INFO_MAGIC,
         version: BOOT_INFO_VERSION,
-        truncated: regions.truncated,
+        flags: boot_flags(regions.truncated),
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
         regions_len: regions.len as u64,
