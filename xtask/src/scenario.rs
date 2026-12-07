@@ -336,6 +336,11 @@ pub const HEAP_OK: &str = "heap: ok";
 /// l'allocateur (12 octets par trame de 4 Kio, 0,3 %).
 pub const MIN_BOOT_FRAMES: u64 = 128 * 1024 * 1024 / silex_arch::PAGE_SIZE * 99 / 100;
 
+/// Blocs de 1 Mio au moins que le tas du noyau (16 Mio, `KERNEL_HEAP_MAX`)
+/// accorde avant de refuser, dans le scénario `heap-guard` : tous sauf un,
+/// les premières pages de la région tenant les blocs des classes.
+pub const HEAP_GUARD_MIN_MIB: u64 = 15;
+
 /// Trames libres au moins dans un scénario à mémoire réduite (`truncate`,
 /// `unmapped`, au moins 1 Mio utilisable) : de quoi amorcer le tas.
 pub const MIN_FRAMES: u64 = 64;
@@ -880,6 +885,61 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "oom",
+            purpose: "le noyau épuise ses trames : refus propre, tas qui renvoie nul, tout rendu",
+            kernel_features: &["selftest-oom"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                Expect::Frames {
+                    min: MIN_BOOT_FRAMES,
+                },
+                contains(HEAP_OK),
+                // Toutes les trames libres, au moins le minimum du scénario
+                // `boot` (moins les pages gardées par le tas).
+                Expect::AtLeast {
+                    text: "oom: ",
+                    min: MIN_BOOT_FRAMES - 64,
+                },
+                contains("oom: all frames returned"),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![MENU_TITLE],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
+            name: "heap-guard",
+            purpose: "le tas refuse proprement au-delà de KERNEL_HEAP_MAX, trames libres à l'appui",
+            kernel_features: &["selftest-heap-guard"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                contains(HEAP_OK),
+                Expect::AtLeast {
+                    text: "heap-guard: refused after ",
+                    min: HEAP_GUARD_MIN_MIB,
+                },
+                contains("heap-guard: all pages returned"),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![MENU_TITLE],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
             kernel_features: &[],
@@ -1176,6 +1236,48 @@ mod tests {
     }
 
     #[test]
+    fn oom_scenario_exhausts_the_frames_then_gets_them_back() {
+        let s = named("oom");
+        assert_eq!(s.kernel_features, ["selftest-oom"]);
+        assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
+        let out = BOOT_OUT.replace(
+            "heap: ok\n",
+            "heap: ok\noom: 61000 frames allocated, then refused\noom: all frames returned\n",
+        );
+        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Le refus seul ne suffit pas : tout doit revenir.
+        let kept = out.replace("oom: all frames returned\n", "");
+        assert!(verdict(&s, &kept, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Un épuisement trop tôt (trames perdues) : refusé.
+        let early = out.replace("61000 frames", "12 frames");
+        assert!(verdict(&s, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Une panique d'allocation n'est pas un refus propre.
+        let panicked = out.replace(
+            "oom: all frames returned\n",
+            "panic: memory allocation of 8192 bytes failed\n",
+        );
+        assert!(verdict(&s, &panicked, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+    }
+
+    #[test]
+    fn heap_guard_scenario_hits_the_heap_limit_with_frames_left() {
+        let s = named("heap-guard");
+        assert_eq!(s.kernel_features, ["selftest-heap-guard"]);
+        assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
+        let out = BOOT_OUT.replace(
+            "heap: ok\n",
+            "heap: ok\nheap-guard: refused after 15 MiB, 59000 frames still free\n\
+             heap-guard: all pages returned\n",
+        );
+        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Refus bien avant la borne de 16 Mio : ce n'est pas la borne.
+        let early = out.replace("after 15 MiB", "after 3 MiB");
+        assert!(verdict(&s, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let kept = out.replace("heap-guard: all pages returned\n", "");
+        assert!(verdict(&s, &kept, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
     fn check_output_requires_order() {
         let e = [contains("a"), contains("b")];
         assert!(check_output("a\nb\n", &e).is_ok());
@@ -1326,6 +1428,8 @@ mod tests {
                 "truncate",
                 "unmapped",
                 "outside-physmap",
+                "oom",
+                "heap-guard",
                 "watchdog"
             ]
         );
