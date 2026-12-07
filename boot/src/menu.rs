@@ -1,0 +1,231 @@
+//! Menu de démarrage : lecture des entrées `Boot####` du micrologiciel,
+//! affichage, clavier et minuterie.
+//!
+//! Toute décision (entrées retenues, touches, compte à rebours, texte) est
+//! prise par `silex-bootmenu` ; ce module ne fait que les entrées-sorties
+//! UEFI. Une entrée illisible est ignorée : le menu ne bloque jamais Silex.
+
+use core::time::Duration;
+
+use silex_bootmenu::{
+    Event, Key, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, TICK_MS,
+    boot_variable_name, description_to_ascii, file_path_of, is_bootable_entry, key_from_uefi,
+    parse_load_option, render_menu,
+};
+use uefi::boot::{self, EventType, TimerTrigger, Tpl};
+use uefi::proto::console::text::Key as UefiKey;
+use uefi::proto::loaded_image::LoadedImage;
+use uefi::runtime::{self, VariableVendor};
+use uefi::{CStr16, cstr16, println, system};
+
+use crate::chainload;
+
+/// Taille maximale d'une variable `Boot####` ; au-delà, l'entrée est ignorée.
+const OPTION_BUFFER: usize = 1024;
+/// Longueur maximale affichée d'une description.
+const LABEL_MAX: usize = 64;
+/// Nombre maximal d'identifiants lus dans `BootOrder`.
+const BOOT_ORDER_MAX: usize = 128;
+/// Taille maximale du chemin du chargeur (UTF-16LE).
+const OWN_PATH_MAX: usize = 512;
+/// Chemin supposé du chargeur si le micrologiciel ne le donne pas.
+const FALLBACK_OWN_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+/// Autres systèmes affichables : une entrée est réservée à Silex.
+const OTHERS_MAX: usize = MAX_ENTRIES - 1;
+
+/// Une entrée `Boot####` retenue : la variable brute et sa description ASCII.
+struct Entry {
+    data: [u8; OPTION_BUFFER],
+    len: usize,
+    label: [u8; LABEL_MAX],
+    label_len: usize,
+}
+
+impl Entry {
+    const EMPTY: Self = Self {
+        data: [0; OPTION_BUFFER],
+        len: 0,
+        label: [0; LABEL_MAX],
+        label_len: 0,
+    };
+
+    fn option(&self) -> Option<LoadOption<'_>> {
+        parse_load_option(self.data.get(..self.len)?).ok()
+    }
+
+    fn label(&self) -> &str {
+        self.label
+            .get(..self.label_len)
+            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            .unwrap_or("?")
+    }
+}
+
+/// Autres systèmes amorçables, dans l'ordre de `BootOrder`.
+struct Entries {
+    items: [Entry; OTHERS_MAX],
+    count: usize,
+}
+
+impl Entries {
+    fn get(&self, index: usize) -> Option<&Entry> {
+        self.items.get(..self.count)?.get(index)
+    }
+}
+
+/// Affiche le menu s'il existe d'autres systèmes et lance ceux choisis ;
+/// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul).
+pub fn run(version: &str) {
+    let mut own = [0; OWN_PATH_MAX];
+    let entries = read_entries(own_file_path(&mut own));
+    if entries.count == 0 {
+        return;
+    }
+    let mut menu = Menu::new(entries.count + 1, MENU_TIMEOUT_TICKS);
+    loop {
+        let choice = choose(&mut menu, &entries, version);
+        let Some(entry) = choice.checked_sub(1).and_then(|i| entries.get(i)) else {
+            return;
+        };
+        if let Some(option) = entry.option() {
+            // Tout retour est un échec : l'autre système n'a pas pris la main.
+            let _ = chainload::start(&option);
+        }
+        println!("boot: error: cannot start {}", entry.label());
+        menu = Menu::without_countdown(entries.count + 1);
+    }
+}
+
+/// Chemin (UTF-16LE, sans zéro final) de l'image du chargeur, copié dans
+/// `buf` ; `\EFI\BOOT\BOOTX64.EFI` s'il est inconnu.
+fn own_file_path(buf: &mut [u8; OWN_PATH_MAX]) -> &[u8] {
+    let found = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())
+        .ok()
+        .and_then(|image| {
+            let path = file_path_of(image.file_path()?.as_bytes())?;
+            buf.get_mut(..path.len())?.copy_from_slice(path);
+            Some(path.len())
+        });
+    let len = found.unwrap_or_else(|| {
+        for (unit, byte) in buf.chunks_exact_mut(2).zip(FALLBACK_OWN_PATH.bytes()) {
+            unit.copy_from_slice(&u16::from(byte).to_le_bytes());
+        }
+        FALLBACK_OWN_PATH.len() * 2
+    });
+    buf.get(..len).unwrap_or_default()
+}
+
+/// Lit `BootOrder` puis chaque `Boot####`, et garde les autres systèmes.
+fn read_entries(own_path: &[u8]) -> Entries {
+    let mut entries = Entries {
+        items: [Entry::EMPTY; OTHERS_MAX],
+        count: 0,
+    };
+    let mut order = [0; BOOT_ORDER_MAX * 2];
+    let Ok((order, _)) = runtime::get_variable(
+        cstr16!("BootOrder"),
+        &VariableVendor::GLOBAL_VARIABLE,
+        &mut order,
+    ) else {
+        return entries;
+    };
+    for pair in order.chunks_exact(2) {
+        let Some(slot) = entries.items.get_mut(entries.count) else {
+            break;
+        };
+        if read_entry(u16::from_le_bytes([pair[0], pair[1]]), own_path, slot) {
+            entries.count += 1;
+        }
+    }
+    entries
+}
+
+/// Lit `Boot<id>` dans `slot` ; vrai si c'est un autre système amorçable.
+fn read_entry(id: u16, own_path: &[u8], slot: &mut Entry) -> bool {
+    let name = boot_variable_name(id);
+    let Ok(name) = CStr16::from_u16_with_nul(&name) else {
+        return false;
+    };
+    let Ok((data, _)) =
+        runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut slot.data)
+    else {
+        return false;
+    };
+    let len = data.len();
+    let Some(Ok(option)) = slot.data.get(..len).map(parse_load_option) else {
+        return false;
+    };
+    if !is_bootable_entry(&option, own_path) {
+        return false;
+    }
+    slot.label_len = description_to_ascii(option.description, &mut slot.label);
+    slot.len = len;
+    true
+}
+
+/// Affiche le menu et traite les événements jusqu'au choix d'une entrée,
+/// dont l'indice est renvoyé (0 = Silex).
+fn choose(menu: &mut Menu, entries: &Entries, version: &str) -> usize {
+    let labels: [&str; OTHERS_MAX] =
+        core::array::from_fn(|i| entries.get(i).map_or("", Entry::label));
+    let labels = labels.get(..entries.count).unwrap_or_default();
+    let mut shown = None;
+    loop {
+        // Réaffichage complet quand la sélection ou la seconde affichée change.
+        let state = (menu.selected(), menu.seconds_left());
+        if shown != Some(state) {
+            system::with_stdout(|out| {
+                let _ = render_menu(out, menu, version, labels);
+            });
+            shown = Some(state);
+        }
+        if let Outcome::Boot(index) = menu.handle(next_event()) {
+            return index;
+        }
+    }
+}
+
+/// Attend une touche ou la fin d'un tick de [`TICK_MS`] millisecondes.
+fn next_event() -> Event {
+    if let Some(key) = read_key() {
+        return Event::Key(key);
+    }
+    wait_key_or_tick();
+    read_key().map_or(Event::Tick, Event::Key)
+}
+
+/// Attend qu'une touche soit disponible ou qu'un tick s'écoule ; attente
+/// active d'un tick si la minuterie UEFI est indisponible.
+fn wait_key_or_tick() {
+    let tick = Duration::from_millis(TICK_MS);
+    if wait_with_timer(tick).is_err() {
+        boot::stall(tick);
+    }
+}
+
+/// Attend l'événement clavier ou une minuterie de durée `tick`.
+fn wait_with_timer(tick: Duration) -> uefi::Result {
+    let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event())?;
+    // SAFETY: événement minuterie sans fonction de notification : aucun
+    // rappel ne s'exécute, ni avant ni après la sortie des services.
+    let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::CALLBACK, None, None) }?;
+    let armed = boot::set_timer(&timer, TimerTrigger::Relative(tick));
+    let events = [key_event, timer];
+    let waited = armed.and_then(|()| {
+        boot::wait_for_event(&events)
+            .map(|_| ())
+            .map_err(|err| uefi::Error::from(err.status()))
+    });
+    let [_, timer] = events;
+    let _ = boot::close_event(timer);
+    waited
+}
+
+/// Touche en attente, traduite pour le menu.
+fn read_key() -> Option<Key> {
+    let key = system::with_stdin(|stdin| stdin.read_key()).ok()??;
+    Some(match key {
+        UefiKey::Printable(c) => key_from_uefi(u16::from(c), 0),
+        UefiKey::Special(scan) => key_from_uefi(0, scan.0),
+    })
+}

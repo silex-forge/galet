@@ -57,6 +57,13 @@ pub struct Scenario {
     pub expects: Vec<Expect>,
     /// Code de sortie QEMU attendu ; `None` : QEMU est tué dès la sortie validée.
     pub exit_code: Option<i32>,
+    /// Textes interdits : le scénario échoue si l'un d'eux apparaît.
+    pub forbids: &'static [&'static str],
+    /// Exécution préalable de `silex-testos` en `BOOTX64.EFI`, qui inscrit
+    /// l'entrée `Boot0100` dans les variables partagées avec l'exécution vérifiée.
+    pub register_testos: bool,
+    /// Texte envoyé une fois sur l'entrée de QEMU après `Silex boot menu`.
+    pub input: Option<&'static str>,
 }
 
 /// Vérifie que les attentes sont satisfaites dans l'ordre, ligne par ligne.
@@ -85,13 +92,17 @@ pub fn has_unexpected_panic(output: &str, expects: &[Expect]) -> bool {
             .any(|e| matches!(e, Expect::Contains(t) if t.contains(PANIC)))
 }
 
-/// Verdict d'un scénario : attentes, panique inattendue, code de sortie.
+/// Verdict d'un scénario : attentes, panique inattendue, textes interdits,
+/// code de sortie.
 pub fn verdict(scenario: &Scenario, output: &str, end: &RunEnd) -> Result<(), String> {
     if *end == RunEnd::TimedOut {
         return Err("délai dépassé".to_string());
     }
     if has_unexpected_panic(output, &scenario.expects) {
         return Err("panique inattendue dans la sortie".to_string());
+    }
+    if let Some(text) = scenario.forbids.iter().find(|t| output.contains(*t)) {
+        return Err(format!("texte interdit présent : « {text} »"));
     }
     check_output(output, &scenario.expects)?;
     if let Some(expected) = scenario.exit_code
@@ -101,6 +112,22 @@ pub fn verdict(scenario: &Scenario, output: &str, end: &RunEnd) -> Result<(), St
     }
     Ok(())
 }
+
+/// Verdict de l'exécution d'inscription de `silex-testos` : message
+/// `testos: registered` et sortie de QEMU avec le code de succès.
+pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
+    if output.contains("testos: registered") && *end == RunEnd::Exited(EXIT_SUCCESS) {
+        Ok(())
+    } else {
+        Err(format!(
+            "phase d'inscription de silex-testos en échec (« testos: registered » \
+             et code {EXIT_SUCCESS} attendus, obtenu {end:?})"
+        ))
+    }
+}
+
+/// Titre du menu de démarrage ; sert aussi de déclencheur à `input`.
+pub const MENU_TITLE: &str = "Silex boot menu";
 
 fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
@@ -119,6 +146,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
+            forbids: &[MENU_TITLE],
+            register_testos: false,
+            input: None,
         },
         Scenario {
             name: "panic",
@@ -126,6 +156,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             corrupt_kernel: false,
             expects: vec![contains("panic: selftest")],
             exit_code: Some(EXIT_FAILURE),
+            forbids: &[],
+            register_testos: false,
+            input: None,
         },
         Scenario {
             name: "corrupt-kernel",
@@ -133,6 +166,37 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             corrupt_kernel: true,
             expects: vec![contains("boot: error: bad ELF magic")],
             exit_code: None,
+            forbids: &[],
+            register_testos: false,
+            input: None,
+        },
+        Scenario {
+            name: "menu-default",
+            kernel_features: &[],
+            corrupt_kernel: false,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains("2. Silex test OS"),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids: &[],
+            register_testos: true,
+            input: None,
+        },
+        Scenario {
+            name: "chainload",
+            kernel_features: &[],
+            corrupt_kernel: false,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains("2. Silex test OS"),
+                contains("testos: started"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids: &["boot: ok"],
+            register_testos: true,
+            input: Some("2"),
         },
     ]
 }
@@ -197,6 +261,73 @@ mod tests {
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE)).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut).is_err());
+    }
+
+    fn named(name: &str) -> Scenario {
+        scenarios("1.2.3")
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn scenarios_are_the_five_known_ones() {
+        let names: Vec<_> = scenarios("1.2.3").iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            [
+                "boot",
+                "panic",
+                "corrupt-kernel",
+                "menu-default",
+                "chainload"
+            ]
+        );
+    }
+
+    #[test]
+    fn chainload_scenario_forbids_boot_ok() {
+        let s = named("chainload");
+        assert!(s.register_testos);
+        assert_eq!(s.input, Some("2"));
+        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        let with_kernel = format!("{out}boot: ok\n");
+        let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        assert!(err.contains("boot: ok"), "{err}");
+    }
+
+    #[test]
+    fn menu_default_scenario_registers_testos_without_input() {
+        let s = named("menu-default");
+        assert!(s.register_testos);
+        assert_eq!(s.input, None);
+        let out = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+    }
+
+    #[test]
+    fn boot_scenario_forbids_the_menu() {
+        let boot = named("boot");
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
+        assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        let with_menu = format!("Silex boot menu\n{out}");
+        assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+    }
+
+    #[test]
+    fn registration_requires_the_message_and_a_clean_exit() {
+        let ok = "testos: registered\n";
+        assert!(registration_verdict(ok, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        for (out, end) in [
+            ("", RunEnd::Exited(EXIT_SUCCESS)),
+            (ok, RunEnd::Exited(EXIT_FAILURE)),
+            (ok, RunEnd::TimedOut),
+            ("testos: started\n", RunEnd::Exited(EXIT_SUCCESS)),
+        ] {
+            let err = registration_verdict(out, &end).unwrap_err();
+            assert!(err.contains("inscription"), "{err}");
+        }
     }
 
     #[test]

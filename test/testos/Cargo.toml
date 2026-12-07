@@ -1,0 +1,20 @@
+[package]
+name = "silex-testos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Application UEFI de test jouant « l'autre système » pour le menu de démarrage"
+publish = false
+
+[[bin]]
+name = "silex-testos"
+path = "src/main.rs"
+# Application UEFI autonome : pas de banc de test de l'hôte.
+test = false
+bench = false
+
+[dependencies]
+uefi = { version = "0.42.0", default-features = false }
+
+[lints]
+workspace = true

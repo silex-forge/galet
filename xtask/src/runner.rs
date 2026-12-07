@@ -1,8 +1,8 @@
 //! Exécution d'un processus avec délai et lecture de sa sortie en continu.
 
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,20 +27,51 @@ fn kill_and_wait(child: &mut Child) -> io::Result<()> {
     child.wait().map(|_| ())
 }
 
-/// Lance `cmd` (entrée nulle, erreur héritée, sortie capturée ligne à ligne).
-/// `done` reçoit la sortie cumulée après chaque ligne ; renvoyer vrai arrête
-/// et tue le processus. Renvoie la raison de l'arrêt et la sortie capturée.
+/// Délai laissé au fil de lecture pour remettre la fin de la sortie d'un
+/// processus tué (les octets restés dans le tube).
+const DRAIN: Duration = Duration::from_millis(500);
+
+/// Tue le processus, attend sa fin, puis ajoute à `output` ce qui restait à
+/// lire : les dernières lignes ne sont pas perdues.
+fn kill_and_drain(
+    child: &mut Child,
+    rx: &Receiver<Vec<u8>>,
+    output: &mut String,
+) -> io::Result<()> {
+    kill_and_wait(child)?;
+    while let Ok(line) = rx.recv_timeout(DRAIN) {
+        output.push_str(&String::from_utf8_lossy(&line));
+    }
+    Ok(())
+}
+
+/// Lance `cmd` (erreur héritée, sortie capturée ligne à ligne). `done` reçoit
+/// la sortie cumulée après chaque ligne ; renvoyer vrai arrête et tue le
+/// processus. Avec `input = Some((déclencheur, texte))`, `texte` est écrit une
+/// fois sur l'entrée standard dès que la sortie cumulée contient
+/// `déclencheur` ; sans `input`, l'entrée standard est nulle. Renvoie la
+/// raison de l'arrêt et la sortie capturée.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
+    input: Option<(&str, &str)>,
     done: &mut dyn FnMut(&str) -> bool,
 ) -> io::Result<(RunEnd, String)> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
     let stdout = child.stdout.take().expect("sortie standard capturée");
+    // Gardée ouverte jusqu'à la fin : une fin de fichier pourrait arrêter
+    // la lecture de la console série de QEMU.
+    let mut child_stdin = child.stdin.take();
+    let mut pending_input = input;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     // Fil détaché : il s'arrête à la fermeture du tube (mort du processus).
     thread::spawn(move || {
@@ -63,12 +94,21 @@ pub fn run_with_timeout(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            kill_and_wait(&mut child)?;
+            kill_and_drain(&mut child, &rx, &mut output)?;
             return Ok((RunEnd::TimedOut, output));
         }
         match rx.recv_timeout(remaining.min(POLL)) {
             Ok(line) => {
                 output.push_str(&String::from_utf8_lossy(&line));
+                if let Some((trigger, text)) = pending_input
+                    && output.contains(trigger)
+                {
+                    pending_input = None;
+                    if let Some(pipe) = child_stdin.as_mut() {
+                        pipe.write_all(text.as_bytes())?;
+                        pipe.flush()?;
+                    }
+                }
                 if done(&output) {
                     kill_and_wait(&mut child)?;
                     return Ok((RunEnd::Matched, output));
@@ -102,7 +142,8 @@ mod tests {
         let start = Instant::now();
         let mut sleep = Command::new("sleep");
         sleep.arg("60");
-        let (end, _) = run_with_timeout(sleep, Duration::from_millis(200), &mut |_| false).unwrap();
+        let (end, _) =
+            run_with_timeout(sleep, Duration::from_millis(200), None, &mut |_| false).unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
@@ -112,6 +153,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo hi; exec sleep 60"),
             Duration::from_secs(30),
+            None,
             &mut |o| o.contains("hi"),
         )
         .unwrap();
@@ -122,8 +164,35 @@ mod tests {
     #[test]
     fn run_with_timeout_reports_exit_code() {
         let (end, _) =
-            run_with_timeout(sh("exit 33"), Duration::from_secs(30), &mut |_| false).unwrap();
+            run_with_timeout(sh("exit 33"), Duration::from_secs(30), None, &mut |_| false).unwrap();
         assert!(matches!(end, RunEnd::Exited(33)));
+    }
+
+    #[test]
+    fn run_with_timeout_sends_input_after_trigger() {
+        let (end, out) = run_with_timeout(
+            sh("echo ready; read x; echo got $x"),
+            Duration::from_secs(30),
+            Some(("ready", "2\n")),
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(matches!(end, RunEnd::Exited(0)));
+        assert!(out.contains("got 2"), "{out}");
+    }
+
+    #[test]
+    fn run_with_timeout_keeps_the_last_output_on_timeout() {
+        // Ligne inachevée : elle n'est remise qu'à la fermeture du tube.
+        let (end, out) = run_with_timeout(
+            sh("printf last; exec sleep 60"),
+            Duration::from_millis(500),
+            None,
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(matches!(end, RunEnd::TimedOut));
+        assert_eq!(out, "last");
     }
 
     #[test]
@@ -131,6 +200,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo a; echo b; exit 0"),
             Duration::from_secs(30),
+            None,
             &mut |_| false,
         )
         .unwrap();

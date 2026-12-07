@@ -10,13 +10,14 @@ mod scenario;
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use qemu::QemuCommand;
 use runner::{RunEnd, run_with_timeout};
-use scenario::{Scenario, scenarios, verdict};
+use scenario::{MENU_TITLE, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -52,38 +53,92 @@ fn boot_scenario() -> Scenario {
     scenarios(VERSION).remove(0)
 }
 
-/// Compile le chargeur et le noyau d'un scénario, assemble son ESP.
-fn build_scenario_esp(scenario: &Scenario, boot: &[u8]) -> io::Result<PathBuf> {
+/// Dossier de l'ESP de l'exécution vérifiée d'un scénario : `target/esp/<nom>`,
+/// ou `target/esp/<nom>/run` s'il a aussi une exécution d'inscription.
+fn scenario_esp_dir(scenario: &Scenario) -> PathBuf {
+    let dir = build::esp_root().join(scenario.name);
+    if scenario.register_testos {
+        dir.join("run")
+    } else {
+        dir
+    }
+}
+
+/// Compile le noyau d'un scénario, assemble son ESP (avec `testos` dans
+/// `\EFI\testos\` si fourni).
+fn build_scenario_esp(
+    scenario: &Scenario,
+    boot: &[u8],
+    testos: Option<&[u8]>,
+) -> io::Result<PathBuf> {
     let kernel = build::build_kernel(scenario.kernel_features)?;
     build::assemble_esp(
-        &build::esp_root().join(scenario.name),
+        &scenario_esp_dir(scenario),
         boot,
         &kernel,
         scenario.corrupt_kernel,
+        testos,
     )
 }
 
-/// Prépare la commande QEMU d'un scénario (copie inscriptible des variables OVMF).
-fn qemu_command(scenario: &Scenario, esp: &Path, headless: bool) -> io::Result<Command> {
+/// Remplace `dst` par une copie de `src`, inscriptible par son propriétaire
+/// (le modèle installé est souvent en lecture seule).
+fn fresh_vars_copy(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::remove_file(dst) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    fs::copy(src, dst)?;
+    let mut permissions = fs::metadata(dst)?.permissions();
+    permissions.set_mode(permissions.mode() | 0o200);
+    fs::set_permissions(dst, permissions)
+}
+
+/// Micrologiciel OVMF d'un scénario : code et copie neuve des variables,
+/// partagée par toutes les exécutions du scénario.
+struct Firmware {
+    code: PathBuf,
+    vars: PathBuf,
+}
+
+fn firmware(scenario: &Scenario) -> io::Result<Firmware> {
     let ovmf = ovmf::locate_ovmf(&|k| std::env::var(k).ok(), &|p| p.exists())
         .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
-    let vars_copy = build::esp_root()
+    let vars = build::esp_root()
         .parent()
         .expect("target/esp a un parent")
         .join(format!("ovmf-vars-{}.fd", scenario.name));
-    fs::copy(&ovmf.vars, &vars_copy)?;
+    fresh_vars_copy(&ovmf.vars, &vars)?;
+    Ok(Firmware {
+        code: ovmf.code,
+        vars,
+    })
+}
+
+/// Commande QEMU démarrant `esp` avec `firmware`.
+fn qemu_command(firmware: &Firmware, esp: &Path, headless: bool) -> Command {
     let kvm = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
-    let qemu = QemuCommand::new(&ovmf.code, &vars_copy, esp)
+    let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
         .kvm(kvm);
     let mut cmd = Command::new("qemu-system-x86_64");
     cmd.args(qemu.args());
-    Ok(cmd)
+    cmd
+}
+
+/// Rapport d'échec : raison, délai éventuel et sortie série complète.
+fn failure_report(reason: &str, end: RunEnd, output: &str, timeout: Duration) -> String {
+    let timed_out = if end == RunEnd::TimedOut {
+        format!(" (délai : {} s)", timeout.as_secs())
+    } else {
+        String::new()
+    };
+    format!("{reason}{timed_out}\n--- sortie série ---\n{output}--- fin ---")
 }
 
 fn build_esp() -> io::Result<()> {
     let boot = build::build_boot()?;
-    let esp = build_scenario_esp(&boot_scenario(), &boot)?;
+    let esp = build_scenario_esp(&boot_scenario(), &boot, None)?;
     println!("ESP assemblée : {}", esp.display());
     Ok(())
 }
@@ -92,8 +147,8 @@ fn build_esp() -> io::Result<()> {
 fn run_window() -> io::Result<()> {
     let boot = build::build_boot()?;
     let scenario = boot_scenario();
-    let esp = build_scenario_esp(&scenario, &boot)?;
-    let status = qemu_command(&scenario, &esp, false)?.status()?;
+    let esp = build_scenario_esp(&scenario, &boot, None)?;
+    let status = qemu_command(&firmware(&scenario)?, &esp, false).status()?;
     println!("QEMU terminé ({status})");
     Ok(())
 }
@@ -106,23 +161,48 @@ fn timeout() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Exécution d'inscription : `silex-testos` en `BOOTX64.EFI` écrit
+/// `Boot0100` dans les variables du scénario.
+fn register_testos(
+    scenario: &Scenario,
+    firmware: &Firmware,
+    testos: &[u8],
+    timeout: Duration,
+) -> Result<(), String> {
+    let esp_dir = build::esp_root().join(scenario.name).join("register");
+    let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
+    let cmd = qemu_command(firmware, &esp, true);
+    let (end, output) = run_with_timeout(cmd, timeout, None, &mut |_| false)
+        .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
+    scenario::registration_verdict(&output, &end)
+        .map_err(|reason| failure_report(&reason, end, &output, timeout))
+}
+
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
-fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(), String> {
-    let esp = build_scenario_esp(scenario, boot).map_err(|e| e.to_string())?;
-    let cmd = qemu_command(scenario, &esp, true).map_err(|e| e.to_string())?;
+fn run_scenario(
+    scenario: &Scenario,
+    boot: &[u8],
+    testos: Result<&[u8], &str>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let firmware = firmware(scenario).map_err(|e| e.to_string())?;
+    let testos = if scenario.register_testos {
+        let testos = testos.map_err(|e| format!("silex-testos indisponible : {e}"))?;
+        register_testos(scenario, &firmware, testos, timeout)?;
+        Some(testos)
+    } else {
+        None
+    };
+    let esp = build_scenario_esp(scenario, boot, testos).map_err(|e| e.to_string())?;
+    let cmd = qemu_command(&firmware, &esp, true);
     let stop_early = scenario.exit_code.is_none();
-    let (end, output) = run_with_timeout(cmd, timeout, &mut |out| {
+    let input = scenario.input.map(|text| (MENU_TITLE, text));
+    let (end, output) = run_with_timeout(cmd, timeout, input, &mut |out| {
         stop_early && scenario::check_output(out, &scenario.expects).is_ok()
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
-    verdict(scenario, &output, &end).map_err(|reason| {
-        let timed_out = if end == RunEnd::TimedOut {
-            format!(" (délai : {} s)", timeout.as_secs())
-        } else {
-            String::new()
-        };
-        format!("{reason}{timed_out}\n--- sortie série ---\n{output}--- fin ---")
-    })
+    verdict(scenario, &output, &end)
+        .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
 /// `test` : tous les scénarios, sans s'arrêter au premier échec.
@@ -134,10 +214,17 @@ fn test_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Seuls les scénarios qui l'inscrivent échouent si `silex-testos` manque.
+    let testos = build::build_testos().map_err(|e| e.to_string());
     let timeout = timeout();
     let mut failed = 0;
     for scenario in scenarios(VERSION) {
-        match run_scenario(&scenario, &boot, timeout) {
+        match run_scenario(
+            &scenario,
+            &boot,
+            testos.as_deref().map_err(String::as_str),
+            timeout,
+        ) {
             Ok(()) => println!("scénario {} ... ok", scenario.name),
             Err(reason) => {
                 failed += 1;
@@ -174,4 +261,30 @@ fn dist() -> io::Result<()> {
     }
     println!("archive : {}", archive.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vars_copy_is_fresh_and_writable_even_from_a_read_only_source() {
+        let dir = std::env::temp_dir().join(format!("silex-xtask-vars-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("OVMF_VARS.fd");
+        let dst = dir.join("copy.fd");
+        fs::write(&src, b"pristine").unwrap();
+        let mut read_only = fs::metadata(&src).unwrap().permissions();
+        read_only.set_readonly(true);
+        fs::set_permissions(&src, read_only).unwrap();
+
+        fresh_vars_copy(&src, &dst).unwrap();
+        fs::write(&dst, b"modified by a run").unwrap();
+        fresh_vars_copy(&src, &dst).unwrap();
+
+        assert_eq!(fs::read(&dst).unwrap(), b"pristine");
+        assert!(!fs::metadata(&dst).unwrap().permissions().readonly());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

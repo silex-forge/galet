@@ -1,12 +1,15 @@
-//! Chargeur UEFI de Silex : charge `\silex\kernel.elf`, construit les tables
-//! de pages du noyau, relève la carte mémoire, quitte les services de
-//! démarrage et saute dans le noyau.
+//! Chargeur UEFI de Silex : propose les autres systèmes connus du
+//! micrologiciel (menu de démarrage), puis charge `\silex\kernel.elf`,
+//! construit les tables de pages du noyau, relève la carte mémoire, quitte
+//! les services de démarrage et saute dans le noyau.
 #![no_std]
 #![no_main]
 
+mod chainload;
 mod handoff;
 mod load;
 mod memory;
+mod menu;
 
 use core::convert::Infallible;
 use core::fmt;
@@ -57,6 +60,7 @@ impl fmt::Display for BootError {
 
 #[entry]
 fn main() -> Status {
+    menu::run(env!("CARGO_PKG_VERSION"));
     match boot() {
         Ok(never) => match never {},
         Err(err) => {

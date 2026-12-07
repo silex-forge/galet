@@ -9,6 +9,10 @@ use crate::check::workspace_root;
 
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const BOOT_TARGET: &str = "x86_64-unknown-uefi";
+/// Chemin de démarrage par défaut d'un support amovible x86_64.
+const BOOT_PATH: &str = "EFI/BOOT/BOOTX64.EFI";
+/// Emplacement de `silex-testos`, désigné par l'entrée `Boot0100`.
+const TESTOS_PATH: &str = "EFI/testos/testos.efi";
 
 /// Échoue clairement si le dossier `<dir>/Cargo.toml` est absent de `root`.
 fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
@@ -62,6 +66,17 @@ pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
     )
 }
 
+/// Compile `silex-testos` (application UEFI de test) et la renvoie.
+pub fn build_testos() -> io::Result<Vec<u8>> {
+    cargo_build(
+        "test/testos",
+        "silex-testos",
+        BOOT_TARGET,
+        &[],
+        "silex-testos.efi",
+    )
+}
+
 /// Compile `silex-boot` et renvoie l'application EFI.
 pub fn build_boot() -> io::Result<Vec<u8>> {
     cargo_build("boot", "silex-boot", BOOT_TARGET, &[], "silex-boot.efi")
@@ -72,21 +87,40 @@ pub fn esp_root() -> PathBuf {
     workspace_root().join("target").join("esp")
 }
 
-/// Assemble l'ESP `<esp_dir>` : `EFI/BOOT/BOOTX64.EFI` et `silex/kernel.elf`
-/// (64 octets `0xAA` si `corrupt_kernel`). Renvoie `esp_dir`.
+/// Vide `esp_dir` puis y écrit `files` (chemin relatif, contenu).
+fn write_esp(esp_dir: &Path, files: &[(&str, &[u8])]) -> io::Result<PathBuf> {
+    let _ = fs::remove_dir_all(esp_dir);
+    for (path, content) in files {
+        let path = esp_dir.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, content)?;
+    }
+    Ok(esp_dir.to_path_buf())
+}
+
+/// Assemble l'ESP `<esp_dir>` : `EFI/BOOT/BOOTX64.EFI`, `silex/kernel.elf`
+/// (64 octets `0xAA` si `corrupt_kernel`) et, si fourni,
+/// `EFI/testos/testos.efi`. Renvoie `esp_dir`.
 pub fn assemble_esp(
     esp_dir: &Path,
     boot: &[u8],
     kernel: &[u8],
     corrupt_kernel: bool,
+    testos: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
-    let _ = fs::remove_dir_all(esp_dir);
-    fs::create_dir_all(esp_dir.join("EFI/BOOT"))?;
-    fs::create_dir_all(esp_dir.join("silex"))?;
-    fs::write(esp_dir.join("EFI/BOOT/BOOTX64.EFI"), boot)?;
     let kernel: &[u8] = if corrupt_kernel { &[0xAA; 64] } else { kernel };
-    fs::write(esp_dir.join("silex/kernel.elf"), kernel)?;
-    Ok(esp_dir.to_path_buf())
+    let mut files = vec![(BOOT_PATH, boot), ("silex/kernel.elf", kernel)];
+    if let Some(testos) = testos {
+        files.push((TESTOS_PATH, testos));
+    }
+    write_esp(esp_dir, &files)
+}
+
+/// Assemble l'ESP d'inscription : `silex-testos` en `EFI/BOOT/BOOTX64.EFI`.
+pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
+    write_esp(esp_dir, &[(BOOT_PATH, testos)])
 }
 
 #[cfg(test)]
@@ -111,20 +145,46 @@ mod tests {
     #[test]
     fn esp_contains_bootloader_and_kernel() {
         let root = temp_dir("esp");
-        let esp = assemble_esp(&root, b"boot", b"kernel", false).unwrap();
+        let esp = assemble_esp(&root, b"boot", b"kernel", false, None).unwrap();
         assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
         assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
+        assert!(!esp.join("EFI/testos").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn corrupt_esp_replaces_the_kernel_with_64_bytes() {
         let root = temp_dir("corrupt");
-        let esp = assemble_esp(&root, b"boot", b"kernel", true).unwrap();
+        let esp = assemble_esp(&root, b"boot", b"kernel", true, None).unwrap();
         assert_eq!(
             fs::read(esp.join("silex/kernel.elf")).unwrap(),
             vec![0xAA; 64]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn esp_places_testos_in_its_own_folder() {
+        let root = temp_dir("testos");
+        let esp = assemble_esp(&root, b"boot", b"kernel", false, Some(b"testos")).unwrap();
+        assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
+        assert_eq!(
+            fs::read(esp.join("EFI/testos/testos.efi")).unwrap(),
+            b"testos"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn registration_esp_boots_testos_and_replaces_old_content() {
+        let root = temp_dir("register");
+        assemble_esp(&root, b"boot", b"kernel", false, None).unwrap();
+        let esp = assemble_testos_esp(&root, b"testos").unwrap();
+        assert_eq!(
+            fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(),
+            b"testos"
+        );
+        assert!(!esp.join("silex").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -18,6 +18,26 @@ pub enum Key {
     Other,
 }
 
+/// Code de balayage UEFI « flèche haut ».
+const SCAN_UP: u16 = 0x01;
+/// Code de balayage UEFI « flèche bas ».
+const SCAN_DOWN: u16 = 0x02;
+
+/// Traduit une touche UEFI (`EFI_INPUT_KEY` : caractère UTF-16 et code de
+/// balayage, ce dernier nul pour une touche imprimable) en [`Key`].
+pub fn key_from_uefi(unicode: u16, scan_code: u16) -> Key {
+    match (scan_code, unicode) {
+        (SCAN_UP, _) => Key::Up,
+        (SCAN_DOWN, _) => Key::Down,
+        (0, 0x0D | 0x0A) => Key::Enter,
+        (0, digit) if (u16::from(b'1')..=u16::from(b'9')).contains(&digit) => {
+            // `digit - '0'` est dans `1..=9` : la conversion ne peut échouer.
+            u8::try_from(digit - u16::from(b'0')).map_or(Key::Other, Key::Digit)
+        }
+        _ => Key::Other,
+    }
+}
+
 /// Événement injecté dans le menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
@@ -51,6 +71,15 @@ impl Menu {
             entries: entries.clamp(1, MAX_ENTRIES),
             selected: 0,
             ticks_left: Some(timeout_ticks),
+        }
+    }
+
+    /// Menu de `entries` entrées sans compte à rebours : il n'attend plus
+    /// qu'une touche (retour au menu après l'échec d'un lancement).
+    pub fn without_countdown(entries: usize) -> Self {
+        Self {
+            ticks_left: None,
+            ..Self::new(entries, 0)
         }
     }
 
@@ -192,6 +221,43 @@ mod tests {
             for _ in 0..100 {
                 assert_eq!(m.handle(Event::Tick), Outcome::Pending);
             }
+        }
+    }
+
+    #[test]
+    fn a_menu_without_countdown_never_boots_by_itself() {
+        let mut m = Menu::without_countdown(2);
+        assert_eq!(m.seconds_left(), None);
+        for _ in 0..1000 {
+            assert_eq!(m.handle(Event::Tick), Outcome::Pending);
+        }
+        assert_eq!(m.handle(key(Key::Digit(2))), Outcome::Boot(1));
+    }
+
+    #[test]
+    fn uefi_digits_become_digit_keys() {
+        for d in 1..=9u8 {
+            assert_eq!(key_from_uefi(u16::from(b'0' + d), 0), Key::Digit(d));
+        }
+        assert_eq!(key_from_uefi(u16::from(b'0'), 0), Key::Other);
+    }
+
+    #[test]
+    fn uefi_carriage_return_and_line_feed_are_enter() {
+        assert_eq!(key_from_uefi(0x0D, 0), Key::Enter);
+        assert_eq!(key_from_uefi(0x0A, 0), Key::Enter);
+    }
+
+    #[test]
+    fn uefi_arrow_scan_codes_move_the_selection() {
+        assert_eq!(key_from_uefi(0, 0x01), Key::Up);
+        assert_eq!(key_from_uefi(0, 0x02), Key::Down);
+    }
+
+    #[test]
+    fn other_uefi_keys_are_other() {
+        for (unicode, scan) in [(u16::from(b'a'), 0), (0, 0x17), (0, 0), (0x00E9, 0)] {
+            assert_eq!(key_from_uefi(unicode, scan), Key::Other);
         }
     }
 
