@@ -11,8 +11,8 @@ use silex_boot_info::{
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, Table, TableAccess, VirtAddr, physmap_page,
-    uses_five_level_paging, visit_tables,
+    PageFlags, PageSize, PhysAddr, PhysmapPage, RamRange, RamRanges, Table, TableAccess, VirtAddr,
+    physmap_page, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
@@ -227,28 +227,29 @@ impl Drop for LoadGuard {
     }
 }
 
-/// La mémoire physique de 0 à `end` (multiple de 2 Mio, voir
-/// `physmap_end`), à `PHYS_OFFSET`, jamais exécutable. Les blocs de 2 Mio
-/// qui contiennent une trame du noyau sont découpés en pages de 4 Kio, pour
-/// que l'alias d'un segment en lecture seule le reste (voir `physmap_page`).
+/// La mémoire vive (et elle seule) à `PHYS_OFFSET`, jamais exécutable :
+/// un bloc de 2 Mio entièrement en mémoire vive est une page de 2 Mio, un
+/// bloc qui n'en contient pas n'est pas projeté, un bloc en partie vif ou
+/// qui contient une trame du noyau est découpé en pages de 4 Kio, posées
+/// pour ses seules trames de mémoire vive, et pour que l'alias d'un
+/// segment en lecture seule le reste (voir `physmap_page`).
 pub fn map_physical_memory<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
-    end: u64,
+    memory: &PhysicalMemory,
     kernel: &[KernelRange],
 ) -> Result<(), BootError> {
     let mut phys = 0;
-    while phys < end {
-        let page = physmap_page(kernel, PhysAddr::new(phys));
-        let virt = PHYS_OFFSET
-            .checked_add(phys)
-            .and_then(|v| VirtAddr::new(v).ok())
-            .ok_or(MapFailure::BadAddress)?;
-        let flags = PageFlags {
-            writable: page.writable,
-            ..DATA
-        };
-        mapper.map(virt, PhysAddr::new(phys), page.size, flags)?;
-        phys += page.size.bytes();
+    while phys < memory.end {
+        let page = physmap_page(kernel, memory.ram.as_slice(), PhysAddr::new(phys));
+        if let PhysmapPage::Mapped { size, writable } = page {
+            let virt = PHYS_OFFSET
+                .checked_add(phys)
+                .and_then(|v| VirtAddr::new(v).ok())
+                .ok_or(MapFailure::BadAddress)?;
+            let flags = PageFlags { writable, ..DATA };
+            mapper.map(virt, PhysAddr::new(phys), size, flags)?;
+        }
+        phys += page.size().bytes();
     }
     Ok(())
 }
@@ -261,18 +262,40 @@ const DATA: PageFlags = PageFlags {
     global: false,
 };
 
-/// Fin de la projection physique d'après la carte UEFI actuelle : fin de
-/// la plus haute région de mémoire vive, arrondie à 2 Mio (voir
-/// `silex_boot_info::physmap_end`). Une carte sans mémoire vive est
-/// refusée (`no usable memory`) : le noyau n'aurait aucune projection.
-pub fn physical_memory_end() -> Result<u64, BootError> {
+/// Mémoire vive à projeter, relevée dans la carte UEFI.
+pub struct PhysicalMemory {
+    /// Fin (exclue) de la projection : fin de la plus haute région de
+    /// mémoire vive, arrondie à 2 Mio (voir `silex_boot_info::physmap_end`).
+    end: u64,
+    /// Régions de mémoire vive (`MemoryKind::is_ram_like`), contiguës
+    /// fusionnées.
+    ram: RamRanges,
+}
+
+/// Mémoire vive d'après la carte UEFI actuelle, relevée après l'allocation
+/// des segments et de la pile du noyau (régions `Kernel`). Tout ce que le
+/// chargeur alloue ensuite (tables de pages de la projection, zone du
+/// `BootInfo`) vient de la mémoire libre de cette carte, donc de mémoire
+/// vive qu'elle projette. Une carte sans mémoire vive est refusée
+/// (`no usable memory`) : le noyau n'aurait aucune projection.
+pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
     let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
-    physmap_end(map.entries().map(region_of), SIZE_2M).map_err(|err| {
+    let end = physmap_end(map.entries().map(region_of), SIZE_2M).map_err(|err| {
         BootError::CannotMap(match err {
             PhysmapEndError::NoRam => MapFailure::NoUsableMemory,
             PhysmapEndError::Overflow => MapFailure::BadAddress,
         })
-    })
+    })?;
+    let mut ram = RamRanges::new();
+    for region in map.entries().map(region_of) {
+        if region.kind.is_ram_like() {
+            ram.push(RamRange {
+                start: PhysAddr::new(region.start),
+                len: region.page_count.saturating_mul(PAGE_SIZE),
+            })?;
+        }
+    }
+    Ok(PhysicalMemory { end, ram })
 }
 
 /// Pages tenues d'après la carte UEFI actuelle (voir
@@ -297,6 +320,7 @@ fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
 /// Pages `LOADER_DATA` qui reçoivent le `BootInfo` puis le tableau des régions.
 pub struct HandoffArea {
     base: u64,
+    pages: usize,
     capacity: usize,
 }
 
@@ -318,11 +342,33 @@ pub fn allocate_handoff_area(guard: &mut LoadGuard) -> Result<HandoffArea, BootE
     guard.handoff = Some((base, pages));
     Ok(HandoffArea {
         base: base.as_ptr() as u64,
+        pages,
         capacity,
     })
 }
 
 impl HandoffArea {
+    /// Vérifie que chaque page de la zone est projetée, inscriptible, dans
+    /// la projection physique de `mapper` (elle vient de la mémoire libre
+    /// relevée par `physical_memory`, donc de mémoire vive projetée) :
+    /// sinon `HandoffUnmapped`, avant tout passage de relais.
+    pub fn check_mapped<A: FrameAllocator, T: TableAccess>(
+        &self,
+        mapper: &mut Mapper<'_, A, T>,
+    ) -> Result<(), BootError> {
+        for page in 0..self.pages as u64 {
+            let phys = self.base + page * PAGE_SIZE;
+            let mapped = VirtAddr::new(PHYS_OFFSET + phys)
+                .ok()
+                .and_then(|virt| mapper.translate(virt))
+                .is_some_and(|t| t.phys.as_u64() == phys && t.flags.writable);
+            if !mapped {
+                return Err(MapFailure::HandoffUnmapped.into());
+            }
+        }
+        Ok(())
+    }
+
     fn regions_ptr(&self) -> *mut MemoryRegion {
         (self.base + REGIONS_OFFSET) as *mut MemoryRegion
     }

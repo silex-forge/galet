@@ -208,6 +208,10 @@ pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
     }
 }
 
+/// Ligne du noyau : l'alias du trou VGA (`0xA0000`, jamais de la mémoire
+/// vive) n'est pas dans la projection physique.
+pub const NON_RAM_UNMAPPED: &str = "paging: physmap excludes non-RAM (0xa0000 unmapped)";
+
 /// Titre du menu de démarrage ; sert aussi de déclencheur à `input`.
 pub const MENU_TITLE: &str = "Silex boot menu";
 
@@ -228,6 +232,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 Expect::UsableMib { min: 128, max: 256 },
                 contains("paging: lower half unmapped"),
                 contains("paging: physmap aliases checked"),
+                contains(NON_RAM_UNMAPPED),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -629,7 +634,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -702,7 +707,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -1019,10 +1024,29 @@ mod tests {
     }
 
     #[test]
-    fn boot_scenario_forbids_the_menu() {
+    fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
                    paging: physmap aliases checked\nboot: ok\n";
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains(NON_RAM_UNMAPPED), "{err}");
+        // Contrôle sauté (adresse rangée dans la mémoire vive) : refusé
+        // aussi, la carte d'OVMF ne la range jamais ainsi.
+        let skipped = out.replace(
+            "boot: ok",
+            "paging: physmap non-RAM check skipped (0xa0000 listed as RAM)\nboot: ok",
+        );
+        assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let checked = out.replace("boot: ok", &format!("{NON_RAM_UNMAPPED}\nboot: ok"));
+        assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+    }
+
+    #[test]
+    fn boot_scenario_forbids_the_menu() {
+        let boot = named("boot");
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
+                   paging: physmap aliases checked\n\
+                   paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
         assert!(verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let with_menu = format!("Silex boot menu\n{out}");
         assert!(verdict(&boot, &with_menu, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());

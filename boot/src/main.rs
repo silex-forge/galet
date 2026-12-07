@@ -125,12 +125,13 @@ fn boot() -> Result<Infallible, BootError> {
     let entry = elf.entry();
     drop(file);
     memory::map_stack(&mut mapper, &mut guard)?;
-    let physmap_end = memory::physical_memory_end()?;
-    memory::map_physical_memory(&mut mapper, physmap_end, guard.kernel_ranges())?;
+    let physical_memory = memory::physical_memory()?;
+    memory::map_physical_memory(&mut mapper, &physical_memory, guard.kernel_ranges())?;
 
     let framebuffer = framebuffer();
     let rsdp = rsdp();
     let handoff = memory::allocate_handoff_area(&mut guard)?;
+    handoff.check_mapped(&mut mapper)?;
 
     // Plus aucun échec possible : tout ce qui a été alloué revient au noyau.
     guard.keep();
@@ -150,8 +151,10 @@ fn boot() -> Result<Infallible, BootError> {
     };
     let info_virt = handoff.write_boot_info(info);
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
-    // et toute la mémoire physique à `PHYS_OFFSET` (dont le `BootInfo` et les
-    // régions, en mémoire `LOADER_DATA` qui reste réservée) ; la moitié basse
+    // et la mémoire vive à `PHYS_OFFSET`, dont le `BootInfo` et les régions
+    // (`check_mapped`, en mémoire `LOADER_DATA` qui reste réservée) et toutes
+    // les tables de pages (mémoire vive de la carte relevée par
+    // `physical_memory`, déjà allouée ou libre alors) ; la moitié basse
     // recopiée du firmware garde le chargeur projeté jusqu'au saut, et le
     // noyau la retire dès son entrée (rien de ce qu'il reçoit n'y pointe).
     unsafe { handoff::enter_kernel(root, entry, info_virt) }
