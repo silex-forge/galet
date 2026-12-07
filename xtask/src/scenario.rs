@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use silex_arch::qemu;
 use silex_bootmenu::{
-    COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MENU_TIMEOUT_TICKS,
-    MENU_TITLE, Menu, TICK_MS, render_countdown, testos,
+    COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MAX_ENTRIES,
+    MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, MENU_TITLE, Menu, MoreEntries, SkippedEntry, TICK_MS,
+    entry_label, render_countdown, testos,
 };
 
 use crate::build::KernelImage;
@@ -606,7 +607,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 features: &["register-disconnect"],
                 on_esp: true,
             }),
-            input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_RETURNED, "2")],
+            input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -664,6 +665,46 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }),
             input: vec![],
             max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
+            name: "many-entries",
+            purpose: "au-delà de huit systèmes, le menu dit combien il en cache ; une entrée trop grande est signalée",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                // Lue avant le menu : signalée sur sa ligne.
+                contains(
+                    &SkippedEntry {
+                        id: testos::TOO_LARGE_ID,
+                    }
+                    .to_string(),
+                ),
+                contains(MENU_TITLE),
+                contains(&TESTOS_ENTRY),
+                // Entrée sans description : nommée d'après sa variable.
+                contains(&format!("3. {}", unnamed_label(testos::EXTRA_IDS.start))),
+                contains(&format!("{}. {}", MAX_ENTRIES, testos::EXTRA_DESCRIPTION)),
+                contains(
+                    &MoreEntries {
+                        count: MANY_NOT_SHOWN,
+                    }
+                    .to_string(),
+                ),
+                contains(&countdown_line(3)),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![testos::STARTED, testos::TOO_LARGE_DESCRIPTION],
+            testos: Some(Testos {
+                features: &["register-many-entries"],
+                on_esp: true,
+            }),
+            input: vec![],
+            max_count: &[(MENU_TITLE, 1)],
             slow: false,
             timeout: None,
         },
@@ -827,9 +868,26 @@ fn countdown_line(seconds: u32) -> String {
 /// relancé aurait déjà démarré Silex.
 const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64 * TICK_MS + 1000);
 
+/// Autres systèmes inscrits par `register-many-entries` qui ne trouvent
+/// pas de place dans le menu : `Boot0100` et `testos::EXTRA_IDS`, moins
+/// les `MAX_OTHER_ENTRIES` proposés.
+const MANY_NOT_SHOWN: usize =
+    1 + (testos::EXTRA_IDS.end - testos::EXTRA_IDS.start) as usize - MAX_OTHER_ENTRIES;
+
+/// Libellé que le menu donne à l'entrée `Boot<id>` sans description
+/// (`silex_bootmenu::entry_label`, la seule définition de ce texte).
+fn unnamed_label(id: u16) -> String {
+    let mut label = [0; 16];
+    let len = entry_label(&[], id, &mut label);
+    String::from_utf8_lossy(&label[..len]).into_owned()
+}
+
 /// Ligne de `silex-testos` dans le menu (deuxième entrée), sans la marque
 /// de sélection.
 static TESTOS_ENTRY: LazyLock<String> = LazyLock::new(|| format!("2. {}", testos::DESCRIPTION));
+/// Ligne de `silex-testos` sélectionnée : le menu réaffiché après son
+/// lancement, une fois les touches en attente jetées.
+static TESTOS_SELECTED: LazyLock<String> = LazyLock::new(|| format!("> {}", *TESTOS_ENTRY));
 /// Ligne du chargeur quand `silex-testos` n'a pas pu être lancé.
 static CANNOT_START_TESTOS: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::NotStarted));
 /// Ligne du chargeur quand `silex-testos` a rendu la main.
@@ -974,6 +1032,36 @@ mod tests {
     }
 
     #[test]
+    fn many_entries_scenario_expects_the_skipped_and_the_hidden_entries() {
+        let s = named("many-entries");
+        assert_eq!(
+            s.testos,
+            Some(Testos {
+                features: &["register-many-entries"],
+                on_esp: true
+            })
+        );
+        assert_eq!(MANY_NOT_SHOWN, 2);
+        assert_eq!(unnamed_label(0x0103), "Boot0103");
+        let menu = "boot: entry Boot010C skipped (too large)\nSilex boot menu\n\
+                    > 1. Silex 1.2.3\n  2. Silex test OS\n  3. Boot0103\n\
+                    \x20 9. Silex test OS extra\nboot: 2 more entries not shown\n\
+                    Booting 1 in 3 s - press a number\n";
+        let out = format!("{menu}boot: ok\n");
+        let ok = RunEnd::Exited(EXIT_SUCCESS);
+        assert!(verdict(&s, &out, &ok, &[]).is_ok());
+        for missing in [
+            "boot: entry Boot010C skipped (too large)\n",
+            "boot: 2 more entries not shown\n",
+            "  3. Boot0103\n",
+        ] {
+            assert!(verdict(&s, &out.replace(missing, ""), &ok, &[]).is_err());
+        }
+        let shown = out.replace("Boot0103", "Silex too large");
+        assert!(verdict(&s, &shown, &ok, &[]).is_err());
+    }
+
+    #[test]
     fn early_keys_scenario_sends_keys_before_the_menu_and_expects_the_full_countdown() {
         let s = named("early-keys");
         assert_eq!(s.testos, Some(TESTOS));
@@ -1010,6 +1098,7 @@ mod tests {
                 "reconnect",
                 "large-bootorder",
                 "self-entries",
+                "many-entries",
                 "early-keys",
                 "truncate",
                 "unmapped",
@@ -1231,7 +1320,10 @@ mod tests {
         assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_err());
         assert_eq!(s.input.len(), 2);
         assert_eq!(s.input[1].text, "2");
-        assert_eq!(s.input[1].trigger, "boot: Silex test OS returned");
+        // Déclenché par le menu réaffiché, sélection sur testos : une
+        // touche envoyée avant (dès la ligne du retour) serait jetée avec
+        // les touches en attente.
+        assert_eq!(s.input[1].trigger, "> 2. Silex test OS");
     }
 
     #[test]

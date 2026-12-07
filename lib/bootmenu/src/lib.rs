@@ -12,6 +12,7 @@
 
 mod boot_order;
 mod device_path;
+mod entries;
 mod launch;
 mod load_option;
 mod menu;
@@ -29,6 +30,9 @@ pub use boot_order::{
 pub use device_path::{
     PartitionSearch, expand_short_form, find_partition, hard_drive_node, is_short_form,
     matches_partition, same_partition,
+};
+pub use entries::{
+    EntryCheck, EntryStore, KeptEntries, MAX_ENTRY_BYTES, MoreEntries, SkippedEntry, keep_entries,
 };
 pub use launch::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, SECURITY_VIOLATION,

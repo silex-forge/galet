@@ -2,6 +2,7 @@
 
 use core::fmt;
 
+use crate::entries::MoreEntries;
 use crate::menu::Menu;
 
 /// Titre affiché en tête du menu.
@@ -12,19 +13,25 @@ pub const COUNTDOWN_PREFIX: &str = "Booting ";
 
 /// Écrit le menu complet, une ligne par entrée (`Silex <version>` puis
 /// `others`, l'entrée sélectionnée précédée de `> `, les autres de deux
-/// espaces), suivi de la ligne du compte à rebours tant qu'il court. Lignes
+/// espaces), puis, si `not_shown` autres systèmes n'ont pas trouvé de
+/// place, la ligne [`MoreEntries`], suivie de la ligne du compte à rebours
+/// tant qu'il court. Lignes
 /// simples terminées par `\n`, sans séquence d'échappement.
 pub fn render_menu(
     out: &mut impl fmt::Write,
     menu: &Menu,
     version: &str,
     others: &[&str],
+    not_shown: usize,
 ) -> fmt::Result {
     writeln!(out, "{MENU_TITLE}")?;
     let marker = |index: usize| if index == menu.selected() { ">" } else { " " };
     writeln!(out, "{} 1. Silex {version}", marker(0))?;
     for (index, label) in (1..).zip(others) {
         writeln!(out, "{} {}. {label}", marker(index), index + 1)?;
+    }
+    if not_shown > 0 {
+        writeln!(out, "{}", MoreEntries { count: not_shown })?;
     }
     render_countdown(out, menu)
 }
@@ -79,9 +86,25 @@ mod tests {
     use std::string::String;
 
     fn rendered(menu: &Menu, others: &[&str]) -> String {
+        rendered_with(menu, others, 0)
+    }
+
+    fn rendered_with(menu: &Menu, others: &[&str], not_shown: usize) -> String {
         let mut out = String::new();
-        render_menu(&mut out, menu, "1.2.3", others).unwrap();
+        render_menu(&mut out, menu, "1.2.3", others, not_shown).unwrap();
         out
+    }
+
+    #[test]
+    fn entries_not_shown_are_announced_after_the_list() {
+        let menu = Menu::new(3, 30);
+        assert_eq!(
+            rendered_with(&menu, &["a", "b"], 2),
+            "Silex boot menu\n> 1. Silex 1.2.3\n  2. a\n  3. b\n\
+             boot: 2 more entries not shown\n\
+             Booting 1 in 3 s - press a number\n"
+        );
+        assert!(!rendered_with(&menu, &["a", "b"], 0).contains("more entries"));
     }
 
     #[test]

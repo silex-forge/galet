@@ -4,8 +4,8 @@
 use core::ptr;
 
 use silex_bootmenu::{
-    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, PartitionSearch,
-    expand_short_form, find_partition, is_short_form, launch, matches_partition,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, MAX_ENTRY_BYTES,
+    PartitionSearch, expand_short_form, find_partition, is_short_form, launch, matches_partition,
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
@@ -14,12 +14,12 @@ use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{Handle, Identify, Status};
 
-/// Tampon du chemin développé d'une entrée en forme courte, sur la pile car
-/// la crate `uefi` est compilée sans `alloc`. 2 Kio : la liste de l'entrée
-/// tient dans 1 Kio (taille maximale d'une variable `Boot####` lue par le
-/// menu), et le chemin matériel d'une partition fait quelques dizaines
-/// d'octets en pratique.
-const EXPANDED_PATH_MAX: usize = 2048;
+/// Taille du tampon du chemin développé d'une entrée en forme courte
+/// (fourni par le menu, hors de la pile, car la crate `uefi` est compilée
+/// sans `alloc`) : la liste de l'entrée tient dans sa variable (au plus
+/// `MAX_ENTRY_BYTES`, 4 Kio), plus le chemin matériel de la partition,
+/// quelques dizaines d'octets en pratique (1 Kio de marge).
+pub const EXPANDED_PATH_MAX: usize = MAX_ENTRY_BYTES + 1024;
 /// Code du chien de garde ; les codes inférieurs à 0x10000 sont réservés au
 /// micrologiciel.
 const WATCHDOG_CODE: u64 = 0x10000;
@@ -34,26 +34,23 @@ pub fn disable_watchdog() {
 /// chargement) et la démarre avec un chien de garde de 5 minutes, désarmé
 /// à son retour. L'enchaînement (et ce qui est déchargé) est décidé par
 /// `silex_bootmenu::launch`.
-pub fn start(option: &LoadOption<'_>) -> Launch {
-    launch(&mut Services {
-        option,
-        expanded: [0; EXPANDED_PATH_MAX],
-    })
+pub fn start(option: &LoadOption<'_>, expanded: &mut [u8]) -> Launch {
+    launch(&mut Services { option, expanded })
 }
 
 /// Services UEFI de lancement de l'image d'une entrée.
 struct Services<'a, 'o> {
     option: &'a LoadOption<'o>,
-    /// Chemin développé ; vit jusqu'au retour de `StartImage`, comme le
-    /// chemin passé à `LoadImage`.
-    expanded: [u8; EXPANDED_PATH_MAX],
+    /// Tampon du chemin développé ; vit jusqu'au retour de `StartImage`,
+    /// comme le chemin passé à `LoadImage`.
+    expanded: &'a mut [u8],
 }
 
 impl ImageServices for Services<'_, '_> {
     type Image = Handle;
 
     fn load(&mut self) -> (usize, Option<Handle>) {
-        match image_path(self.option, &mut self.expanded) {
+        match image_path(self.option, self.expanded) {
             Ok(path) => load_image(path),
             Err(err) => (err.status().0, None),
         }

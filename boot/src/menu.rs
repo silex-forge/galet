@@ -9,11 +9,12 @@ use core::fmt::Write;
 use core::time::Duration;
 
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, Event, FILE_PATH_MAX, Key, Launch, LaunchOutcome, LoadOption,
-    MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource,
-    VariableRead, Wake, boot_order_ids, boot_variable_name, discards_pending_keys, entry_label,
-    hard_drive_node, is_bootable_entry, key_from_uefi, own_file_path, parse_load_option,
-    read_growing, redraw, render_countdown, render_menu,
+    BOOT_ORDER_MAX_BYTES, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries, Key,
+    LaunchOutcome, LoadOption, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
+    Outcome, OwnImage, Redraw, SkippedEntry, TICK_MS, TickSource, VariableRead, Wake,
+    boot_order_ids, boot_variable_name, discards_pending_keys, entry_label, hard_drive_node,
+    is_bootable_entry, keep_entries, key_from_uefi, own_file_path, parse_load_option, read_growing,
+    redraw, render_countdown, render_menu,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -26,8 +27,6 @@ use uefi::{CStr16, Handle, Status, cstr16, system};
 
 use crate::chainload;
 
-/// Taille maximale d'une variable `Boot####` ; au-delà, l'entrée est ignorée.
-const OPTION_BUFFER: usize = 1024;
 /// Longueur maximale affichée d'une description.
 const LABEL_MAX: usize = 64;
 /// Tampon de `BootOrder` sur la pile (128 identifiants) ; au-delà, un tampon
@@ -36,14 +35,23 @@ const BOOT_ORDER_INLINE: usize = 256;
 /// Taille maximale du nœud « Hard Drive » de la partition du chargeur
 /// (42 octets selon UEFI).
 const OWN_PARTITION_MAX: usize = 64;
+/// Emplacements de variables `Boot####` : un par autre système du menu,
+/// plus un de travail pour les entrées au-delà de la limite (lues
+/// seulement pour être comptées).
+const SLOTS: usize = MAX_OTHER_ENTRIES + 1;
+/// Mémoire des entrées, allouée au micrologiciel plutôt que sur la pile
+/// (qu'utilise aussi l'autre système lancé) : les emplacements de
+/// [`MAX_ENTRY_BYTES`] octets, puis le chemin développé d'un lancement.
+const STORAGE_BYTES: usize = SLOTS * MAX_ENTRY_BYTES + chainload::EXPANDED_PATH_MAX;
 
 /// Attente de la fonctionnalité `selftest-early-keys` avant le premier
 /// affichage du menu.
 const SELFTEST_EARLY_KEYS_WAIT: Duration = Duration::from_secs(2);
 
-/// Une entrée `Boot####` retenue : la variable brute et sa description ASCII.
+/// Une entrée `Boot####` retenue : taille de sa variable (dans son
+/// emplacement de [`Entries::data`]) et sa description ASCII.
+#[derive(Clone, Copy)]
 struct Entry {
-    data: [u8; OPTION_BUFFER],
     len: usize,
     label: [u8; LABEL_MAX],
     label_len: usize,
@@ -51,15 +59,10 @@ struct Entry {
 
 impl Entry {
     const EMPTY: Self = Self {
-        data: [0; OPTION_BUFFER],
         len: 0,
         label: [0; LABEL_MAX],
         label_len: 0,
     };
-
-    fn option(&self) -> Option<LoadOption<'_>> {
-        parse_load_option(self.data.get(..self.len)?).ok()
-    }
 
     fn label(&self) -> &str {
         self.label
@@ -69,25 +72,64 @@ impl Entry {
     }
 }
 
-/// Autres systèmes amorçables, dans l'ordre de `BootOrder`.
-struct Entries {
-    items: [Entry; MAX_OTHER_ENTRIES],
-    count: usize,
+/// Autres systèmes amorçables, dans l'ordre de `BootOrder` : variables
+/// brutes dans `data` (un emplacement de [`MAX_ENTRY_BYTES`] octets par
+/// entrée, [`SLOTS`] en tout), et ce que `keep_entries` en a retenu.
+struct Entries<'d> {
+    data: &'d mut [u8],
+    items: [Entry; SLOTS],
+    kept: KeptEntries,
 }
 
-impl Entries {
-    fn get(&self, index: usize) -> Option<&Entry> {
-        self.items.get(..self.count)?.get(index)
+impl<'d> Entries<'d> {
+    fn new(data: &'d mut [u8]) -> Self {
+        Self {
+            data,
+            items: [Entry::EMPTY; SLOTS],
+            kept: KeptEntries::default(),
+        }
+    }
+
+    /// Emplacement `slot` de `data`.
+    fn slot(&mut self, slot: usize) -> Option<&mut [u8]> {
+        self.data.chunks_exact_mut(MAX_ENTRY_BYTES).nth(slot)
+    }
+
+    /// Entrée proposée d'indice `index` : sa variable lue et son libellé.
+    fn get(&self, index: usize) -> Option<(LoadOption<'_>, &str)> {
+        let entry = self.items.get(..self.kept.shown)?.get(index)?;
+        let data = self.data.chunks_exact(MAX_ENTRY_BYTES).nth(index)?;
+        let option = parse_load_option(data.get(..entry.len)?).ok()?;
+        Some((option, entry.label()))
+    }
+
+    fn label(&self, index: usize) -> &str {
+        self.items
+            .get(..self.kept.shown)
+            .and_then(|items| items.get(index))
+            .map_or("", Entry::label)
     }
 }
 
 /// Affiche le menu s'il existe d'autres systèmes et lance ceux choisis ;
-/// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul).
+/// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul ou
+/// si la mémoire des entrées ne peut être allouée).
 pub fn run(version: &str) {
     let mut own_path = [0; FILE_PATH_MAX];
     let mut own_partition = [0; OWN_PARTITION_MAX];
-    let entries = read_entries(&own_image(&mut own_path, &mut own_partition));
-    if entries.count == 0 {
+    let own = own_image(&mut own_path, &mut own_partition);
+    let _ = with_pool_buffer(STORAGE_BYTES, |storage| {
+        let (data, expanded) = storage.split_at_mut(SLOTS * MAX_ENTRY_BYTES);
+        show(&mut Entries::new(data), expanded, &own, version);
+    });
+}
+
+/// Lit les entrées dans `entries` et, s'il y en a, affiche le menu
+/// jusqu'au choix de Silex ; `expanded` reçoit le chemin développé de
+/// chaque lancement.
+fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, version: &str) {
+    read_entries(own, entries);
+    if entries.kept.shown == 0 {
         return;
     }
     // Le menu peut attendre indéfiniment une touche : pas de réinitialisation
@@ -99,29 +141,24 @@ pub fn run(version: &str) {
         // affichage (et le vidage de l'entrée qui le précède).
         boot::stall(SELFTEST_EARLY_KEYS_WAIT);
     }
-    let mut menu = Menu::new(entries.count + 1, MENU_TIMEOUT_TICKS);
+    let entries = &*entries;
+    let mut menu = Menu::new(entries.kept.shown + 1, MENU_TIMEOUT_TICKS);
     loop {
-        let choice = choose(&mut menu, &entries, version);
-        let Some(entry) = choice.checked_sub(1).and_then(|i| entries.get(i)) else {
+        let choice = choose(&mut menu, entries, version);
+        let Some((option, label)) = choice.checked_sub(1).and_then(|i| entries.get(i)) else {
             return;
         };
-        let launch = entry
-            .option()
-            .map_or(Launch::NotStarted, |option| chainload::start(&option));
+        let launch = chainload::start(&option, expanded);
         system::with_stdout(|out| {
             if launch.resets_console() {
                 // Couleurs, mode, curseur laissés par l'image : état par
                 // défaut, écran effacé. Un échec est sans conséquence.
                 let _ = out.reset(false);
             }
-            let outcome = LaunchOutcome {
-                launch,
-                label: entry.label(),
-            };
-            let _ = writeln!(out, "{outcome}");
+            let _ = writeln!(out, "{}", LaunchOutcome { launch, label });
         });
         // Sélection laissée sur l'entrée essayée : `Entrée` la relance.
-        menu = Menu::after_launch(entries.count + 1, choice);
+        menu = Menu::after_launch(entries.kept.shown + 1, choice);
     }
 }
 
@@ -171,21 +208,18 @@ fn copy_partition_node(device: Handle, buf: &mut [u8]) -> Option<usize> {
     Some(node.len())
 }
 
-/// Lit `BootOrder` puis chaque `Boot####`, et garde les autres systèmes.
-fn read_entries(own: &OwnImage<'_>) -> Entries {
-    let mut entries = Entries {
-        items: [Entry::EMPTY; MAX_OTHER_ENTRIES],
-        count: 0,
-    };
+/// Lit `BootOrder` puis chaque `Boot####`, et garde les autres systèmes
+/// dans `entries` (`keep_entries`).
+fn read_entries(own: &OwnImage<'_>, entries: &mut Entries<'_>) {
     let mut inline = [0; BOOT_ORDER_INLINE];
     match read_boot_order(&mut inline) {
-        Ok(order) => keep_entries(order, own, &mut entries),
+        Ok(order) => keep(order, own, entries),
         Err(Some(size)) => {
             // Relue à sa nouvelle taille si elle a grandi entre-temps.
             read_growing(size, BOOT_ORDER_MAX_BYTES, |size| {
                 with_pool_buffer(size, |buf| match read_boot_order(buf) {
                     Ok(order) => {
-                        keep_entries(order, own, &mut entries);
+                        keep(order, own, entries);
                         VariableRead::Done
                     }
                     Err(Some(needed)) => VariableRead::TooSmall(needed),
@@ -196,7 +230,12 @@ fn read_entries(own: &OwnImage<'_>) -> Entries {
         }
         Err(None) => {}
     }
-    entries
+}
+
+/// Garde dans `entries` les autres systèmes désignés par `order`, selon
+/// `keep_entries`.
+fn keep(order: &[u8], own: &OwnImage<'_>, entries: &mut Entries<'_>) {
+    entries.kept = keep_entries(boot_order_ids(order), &mut Reader { own, entries });
 }
 
 /// Lit `BootOrder` dans `buf` ; en cas de tampon trop petit, l'erreur porte
@@ -226,48 +265,57 @@ fn with_pool_buffer<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> Option<R>
     Some(result)
 }
 
-/// Garde, dans l'ordre et sans doublon, les identifiants de `order` qui
-/// désignent d'autres systèmes amorçables.
-fn keep_entries(order: &[u8], own: &OwnImage<'_>, entries: &mut Entries) {
-    for id in boot_order_ids(order) {
-        let Some(slot) = entries.items.get_mut(entries.count) else {
-            break;
-        };
-        if read_entry(id, own, slot) {
-            entries.count += 1;
-        }
-    }
+/// Lecture des variables `Boot####` dans les emplacements de `entries`.
+struct Reader<'r, 'd> {
+    own: &'r OwnImage<'r>,
+    entries: &'r mut Entries<'d>,
 }
 
-/// Lit `Boot<id>` dans `slot` ; vrai si c'est un autre système amorçable.
-fn read_entry(id: u16, own: &OwnImage<'_>, slot: &mut Entry) -> bool {
-    let name = boot_variable_name(id);
-    let Ok(name) = CStr16::from_u16_with_nul(&name) else {
-        return false;
-    };
-    let Ok((data, _)) =
-        runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut slot.data)
-    else {
-        return false;
-    };
-    let len = data.len();
-    let Some(Ok(option)) = slot.data.get(..len).map(parse_load_option) else {
-        return false;
-    };
-    if !is_bootable_entry(&option, own) {
-        return false;
+impl EntryStore for Reader<'_, '_> {
+    fn check(&mut self, id: u16, slot: Option<usize>) -> EntryCheck {
+        // Au-delà de la limite : l'emplacement de travail.
+        let index = slot.unwrap_or(MAX_OTHER_ENTRIES);
+        let name = boot_variable_name(id);
+        let Ok(name) = CStr16::from_u16_with_nul(&name) else {
+            return EntryCheck::Ignored;
+        };
+        let Some(buf) = self.entries.slot(index) else {
+            return EntryCheck::Ignored;
+        };
+        let len = match runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, buf) {
+            Ok((data, _)) => data.len(),
+            Err(err) if err.status() == Status::BUFFER_TOO_SMALL => return EntryCheck::TooLarge,
+            Err(_) => return EntryCheck::Ignored,
+        };
+        let Some(Ok(option)) = buf.get(..len).map(parse_load_option) else {
+            return EntryCheck::Ignored;
+        };
+        if !is_bootable_entry(&option, self.own) {
+            return EntryCheck::Ignored;
+        }
+        let mut entry = Entry {
+            len,
+            ..Entry::EMPTY
+        };
+        entry.label_len = entry_label(option.description, id, &mut entry.label);
+        if let Some(item) = self.entries.items.get_mut(index) {
+            *item = entry;
+        }
+        EntryCheck::Bootable
     }
-    slot.label_len = entry_label(option.description, id, &mut slot.label);
-    slot.len = len;
-    true
+
+    fn skipped(&mut self, entry: SkippedEntry) {
+        system::with_stdout(|out| {
+            let _ = writeln!(out, "{entry}");
+        });
+    }
 }
 
 /// Affiche le menu et traite les événements jusqu'au choix d'une entrée,
 /// dont l'indice est renvoyé (0 = Silex).
-fn choose(menu: &mut Menu, entries: &Entries, version: &str) -> usize {
-    let labels: [&str; MAX_OTHER_ENTRIES] =
-        core::array::from_fn(|i| entries.get(i).map_or("", Entry::label));
-    let labels = labels.get(..entries.count).unwrap_or_default();
+fn choose(menu: &mut Menu, entries: &Entries<'_>, version: &str) -> usize {
+    let labels: [&str; MAX_OTHER_ENTRIES] = core::array::from_fn(|i| entries.label(i));
+    let labels = labels.get(..entries.kept.shown).unwrap_or_default();
     let mut shown = None;
     loop {
         let view = menu.view();
@@ -278,7 +326,7 @@ fn choose(menu: &mut Menu, entries: &Entries, version: &str) -> usize {
             let _ = match redraw(shown, view) {
                 Redraw::Nothing => Ok(()),
                 Redraw::Countdown => render_countdown(out, menu),
-                Redraw::Full => render_menu(out, menu, version, labels),
+                Redraw::Full => render_menu(out, menu, version, labels, entries.kept.not_shown),
             };
         });
         shown = Some(view);

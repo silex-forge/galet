@@ -53,6 +53,24 @@ pub fn other_partition(node: &[u8], out: &mut [u8]) -> Option<usize> {
     Some(raw.len())
 }
 
+/// Entrées inscrites avec `register-many-entries` après `Boot0100`, toutes
+/// vers le fichier de testos : avec elle, une de plus que les autres
+/// systèmes que le menu propose ([`crate::MAX_OTHER_ENTRIES`]), si bien que
+/// les deux dernières ne trouvent pas de place. La première n'a pas de
+/// description (le menu la nomme `Boot0103`), les autres
+/// [`EXTRA_DESCRIPTION`].
+pub const EXTRA_IDS: Range<u16> = 0x0103..0x0103 + crate::MAX_OTHER_ENTRIES as u16 + 1;
+/// Description des entrées [`EXTRA_IDS`], sauf la première.
+pub const EXTRA_DESCRIPTION: &str = "Silex test OS extra";
+/// Entrée inscrite en dernier avec `register-many-entries`, plus grande que
+/// [`crate::MAX_ENTRY_BYTES`] (données optionnelles de
+/// [`TOO_LARGE_DATA`] octets) : le menu la signale sans la lire.
+pub const TOO_LARGE_ID: u16 = EXTRA_IDS.end;
+/// Taille des données optionnelles de l'entrée [`TOO_LARGE_ID`].
+pub const TOO_LARGE_DATA: usize = crate::MAX_ENTRY_BYTES + 512;
+/// Description de l'entrée [`TOO_LARGE_ID`].
+pub const TOO_LARGE_DESCRIPTION: &str = "Silex too large";
+
 /// Inscription réussie.
 pub const REGISTERED: &str = "testos: registered";
 /// Début de toute ligne de démarrage de testos.
@@ -97,6 +115,17 @@ mod tests {
         let mut out = [0u8; 42];
         assert_eq!(other_partition(&node, &mut out), Some(42));
         assert!(!crate::same_partition(&node, &out));
+    }
+
+    #[test]
+    fn many_entries_leave_two_without_a_place_and_add_a_too_large_one() {
+        // Boot0100 et les entrées supplémentaires : deux de trop.
+        assert_eq!(1 + EXTRA_IDS.len(), crate::MAX_OTHER_ENTRIES + 2);
+        for id in [0x0100, 0x0101, 0x0102] {
+            assert!(!EXTRA_IDS.contains(&id) && id != TOO_LARGE_ID);
+        }
+        assert!(!PADDING_IDS.contains(&TOO_LARGE_ID));
+        const { assert!(TOO_LARGE_DATA > crate::MAX_ENTRY_BYTES) };
     }
 
     #[test]

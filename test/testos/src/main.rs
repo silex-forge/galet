@@ -15,7 +15,10 @@
 //! (`\EFI\BOOT\BOOTX64.EFI`) suivent `Boot0100` : `Boot0101`
 //! (`Silex on this volume`, partition de testos, qui est celle de Silex)
 //! et `Boot0102` (`Silex on another volume`, signature de partition
-//! forgée).
+//! forgée). Avec `register-many-entries`, `Boot0103`… (`testos::EXTRA_IDS`,
+//! la première sans description) suivent `Boot0100` vers le même fichier,
+//! deux de plus que le menu n'en propose, puis `testos::TOO_LARGE_ID`, plus
+//! grande que ce que le chargeur lit.
 //!
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
@@ -38,8 +41,9 @@ use core::panic::PanicInfo;
 
 use silex_arch::qemu;
 use silex_bootmenu::testos::{
-    BOOT_ORDER_HOLDS, DESCRIPTION, FILE_PATH, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
-    STARTED_DISCONNECTED, STARTED_MISSING, STARTED_OK, STARTED_RETURNING, other_partition,
+    BOOT_ORDER_HOLDS, DESCRIPTION, EXTRA_DESCRIPTION, EXTRA_IDS, FILE_PATH, PADDING_IDS,
+    REGISTERED, SELF_ELSEWHERE, SELF_HERE, STARTED_DISCONNECTED, STARTED_MISSING, STARTED_OK,
+    STARTED_RETURNING, TOO_LARGE_DATA, TOO_LARGE_DESCRIPTION, TOO_LARGE_ID, other_partition,
 };
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
@@ -209,6 +213,13 @@ fn register() -> uefi::Result {
                 "",
             )?;
         }
+        if cfg!(feature = "register-many-entries") {
+            for (index, id) in EXTRA_IDS.enumerate() {
+                let description = if index == 0 { "" } else { EXTRA_DESCRIPTION };
+                write_entry(id, description, partition, FILE_PATH, OPTIONAL_DATA)?;
+            }
+            write_too_large_entry(partition)?;
+        }
         Ok(())
     })?;
     if cfg!(feature = "register-large-bootorder") {
@@ -219,7 +230,32 @@ fn register() -> uefi::Result {
     if cfg!(feature = "register-self-entries") {
         append_to_boot_order(SELF_IDS)?;
     }
+    if cfg!(feature = "register-many-entries") {
+        append_to_boot_order(EXTRA_IDS.start..TOO_LARGE_ID + 1)?;
+    }
     Ok(())
+}
+
+/// Écrit l'entrée `TOO_LARGE_ID`, active, vers le fichier de testos, avec
+/// `TOO_LARGE_DATA` octets nuls de données optionnelles : plus grande que
+/// ce que le chargeur lit.
+fn write_too_large_entry(partition: &[u8]) -> uefi::Result {
+    with_pool_buffer(OPTION_MAX + TOO_LARGE_DATA, |buf| {
+        let len = build_load_option(buf, TOO_LARGE_DESCRIPTION, partition, FILE_PATH, "")?;
+        // Tampon mis à zéro : les données optionnelles suivent le chemin.
+        let option = buf
+            .get(..len + TOO_LARGE_DATA)
+            .ok_or(Status::BUFFER_TOO_SMALL)?;
+        with_boot_variable(TOO_LARGE_ID, |name| {
+            runtime::set_variable(
+                name,
+                &VariableVendor::GLOBAL_VARIABLE,
+                boot_variable_attributes(),
+                option,
+            )
+        })
+    })
+    .unwrap_or_else(|| Err(Status::OUT_OF_RESOURCES.into()))
 }
 
 /// Écrit dans la variable `Boot####` d'identifiant `id` une entrée active,
