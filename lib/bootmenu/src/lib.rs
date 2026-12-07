@@ -35,9 +35,9 @@ pub use launch::{
     launch, load_image_outcome,
 };
 pub use load_option::{
-    END_NODE, FALLBACK_LOADER_PATH, LoadOption, LoadOptionError, OwnImage, SUBTYPE_FILE_PATH,
-    TYPE_MEDIA, description_to_ascii, entry_label, file_path_of, is_bootable_entry,
-    parse_load_option,
+    END_NODE, FALLBACK_LOADER_PATH, FILE_PATH_MAX, FilePath, LoadOption, LoadOptionError, OwnImage,
+    SUBTYPE_FILE_PATH, TYPE_MEDIA, description_to_ascii, entry_label, file_path_of,
+    is_bootable_entry, own_file_path, parse_load_option,
 };
 pub use menu::{
     Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, MenuView, Outcome,

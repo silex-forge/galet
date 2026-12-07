@@ -9,11 +9,11 @@ use core::fmt::Write;
 use core::time::Duration;
 
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, Event, FALLBACK_LOADER_PATH, Key, Launch, LaunchOutcome, LoadOption,
+    BOOT_ORDER_MAX_BYTES, Event, FILE_PATH_MAX, Key, Launch, LaunchOutcome, LoadOption,
     MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource,
-    VariableRead, Wake, ascii_to_utf16le, boot_order_ids, boot_variable_name, entry_label,
-    file_path_of, hard_drive_node, is_bootable_entry, key_from_uefi, parse_load_option,
-    read_growing, redraw, render_countdown, render_menu,
+    VariableRead, Wake, boot_order_ids, boot_variable_name, entry_label, hard_drive_node,
+    is_bootable_entry, key_from_uefi, own_file_path, parse_load_option, read_growing, redraw,
+    render_countdown, render_menu,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -33,8 +33,6 @@ const LABEL_MAX: usize = 64;
 /// Tampon de `BootOrder` sur la pile (128 identifiants) ; au-delà, un tampon
 /// de la taille annoncée par le micrologiciel est alloué.
 const BOOT_ORDER_INLINE: usize = 256;
-/// Taille maximale du chemin du chargeur (UTF-16LE).
-const OWN_PATH_MAX: usize = 512;
 /// Taille maximale du nœud « Hard Drive » de la partition du chargeur
 /// (42 octets selon UEFI).
 const OWN_PARTITION_MAX: usize = 64;
@@ -82,7 +80,7 @@ impl Entries {
 /// Affiche le menu s'il existe d'autres systèmes et lance ceux choisis ;
 /// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul).
 pub fn run(version: &str) {
-    let mut own_path = [0; OWN_PATH_MAX];
+    let mut own_path = [0; FILE_PATH_MAX];
     let mut own_partition = [0; OWN_PARTITION_MAX];
     let entries = read_entries(&own_image(&mut own_path, &mut own_partition));
     if entries.count == 0 {
@@ -112,24 +110,20 @@ pub fn run(version: &str) {
     }
 }
 
-/// Image du chargeur : chemin de son fichier (UTF-16LE, sans zéro final,
-/// copié dans `path_buf` ; `\EFI\BOOT\BOOTX64.EFI` s'il est inconnu) et
-/// nœud « Hard Drive » de sa partition (copié dans `partition_buf`), s'il
-/// est connu.
+/// Image du chargeur : chemin de son fichier (copié dans `path_buf`,
+/// décidé par `own_file_path` : celui que donne le micrologiciel, ou
+/// `\EFI\BOOT\BOOTX64.EFI`) et nœud « Hard Drive » de sa partition (copié
+/// dans `partition_buf`), s'il est connu.
 fn own_image<'a>(
-    path_buf: &'a mut [u8; OWN_PATH_MAX],
+    path_buf: &'a mut [u8; FILE_PATH_MAX],
     partition_buf: &'a mut [u8; OWN_PARTITION_MAX],
 ) -> OwnImage<'a> {
     let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok();
-    let found = image.as_ref().and_then(|image| {
-        let path = file_path_of(image.file_path()?.as_bytes())?;
-        path_buf.get_mut(..path.len())?.copy_from_slice(path);
-        Some(path.len())
-    });
-    let path_len = found
-        // Chemin supposé si le micrologiciel ne le donne pas.
-        .or_else(|| ascii_to_utf16le(FALLBACK_LOADER_PATH, path_buf))
-        .unwrap_or(0);
+    let image_path = image
+        .as_ref()
+        .and_then(|image| image.file_path())
+        .map(DevicePath::as_bytes);
+    let path_len = own_file_path(image_path, path_buf);
     let partition_len = image
         .as_ref()
         .and_then(|image| image.device())

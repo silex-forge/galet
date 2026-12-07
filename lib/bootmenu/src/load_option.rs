@@ -148,21 +148,90 @@ pub fn parse_load_option(bytes: &[u8]) -> Result<LoadOption<'_>, LoadOptionError
     })
 }
 
-/// Chemin (UTF-16LE, sans zéro final) du dernier nœud « Media / File Path »
-/// rencontré avant le nœud de fin, s'il existe.
+/// Taille maximale, en octets UTF-16LE, d'un chemin de fichier assemblé
+/// par [`file_path_of`] pour reconnaître le chargeur (256 caractères).
+pub const FILE_PATH_MAX: usize = 512;
+
+/// Chemin de fichier d'un chemin de périphérique, assemblé par
+/// [`file_path_of`].
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum FilePath {
+    /// Aucun nœud « Media / File Path ».
+    Missing,
+    /// Chemin assemblé (UTF-16LE, sans zéro final) : les `n` premiers
+    /// octets du tampon.
+    Joined(usize),
+    /// Chemin plus long que le tampon : il n'est pas assemblé.
+    TooLong,
+}
+
+/// Séparateur `\` en UTF-16LE.
+const BACKSLASH: [u8; 2] = [b'\\', 0];
+
+/// Assemble dans `out` le chemin (UTF-16LE, sans zéro final) des nœuds
+/// « Media / File Path » consécutifs de `device_path`, avant le nœud de fin.
 ///
-/// Ne panique jamais : sur une liste malformée, renvoie ce qui a été trouvé
+/// UEFI permet de répartir un chemin sur plusieurs nœuds « fichier »
+/// consécutifs, chacun avec ou sans `\` en tête ou en fin : le chemin est
+/// leur concaténation, avec un seul `\` entre deux morceaux. Si plusieurs
+/// suites de nœuds « fichier » sont séparées par d'autres nœuds, la
+/// dernière compte. Chaque morceau s'arrête à son premier zéro.
+///
+/// Ne panique jamais : sur une liste malformée, rend ce qui a été trouvé
 /// avant l'anomalie.
-pub fn file_path_of(device_path: &[u8]) -> Option<&[u8]> {
-    let mut found = None;
+pub fn file_path_of(device_path: &[u8], out: &mut [u8]) -> FilePath {
+    let mut found = FilePath::Missing;
+    let mut in_run = false;
     let mut list = device_path;
     while let Ok(Some(node)) = next_node(list) {
-        if node.kind == TYPE_MEDIA && node.subkind == SUBTYPE_FILE_PATH {
-            found = Some(cut_at_terminator(node.data));
-        }
         list = node.rest;
+        if node.kind != TYPE_MEDIA || node.subkind != SUBTYPE_FILE_PATH {
+            in_run = false;
+            continue;
+        }
+        let piece = cut_at_terminator(node.data);
+        if !in_run {
+            // Nouvelle suite : elle remplace la précédente.
+            in_run = true;
+            found = append_piece(out, 0, piece);
+            continue;
+        }
+        if let FilePath::Joined(written) = found {
+            found = append_piece(out, written, piece);
+        }
     }
     found
+}
+
+/// Ajoute `piece` au chemin `out[..written]`, avec un seul `\` entre les
+/// deux s'ils ne sont pas vides.
+fn append_piece(out: &mut [u8], written: usize, piece: &[u8]) -> FilePath {
+    let ends_with_separator = written
+        .checked_sub(2)
+        .and_then(|at| out.get(at..written))
+        .is_some_and(|unit| unit == BACKSLASH);
+    let starts_with_separator = piece.get(..2).is_some_and(|unit| unit == BACKSLASH);
+    let (separator, piece): (&[u8], &[u8]) = if written == 0 || piece.is_empty() {
+        (&[], piece)
+    } else {
+        match (ends_with_separator, starts_with_separator) {
+            (true, true) => (&[], piece.get(2..).unwrap_or_default()),
+            (false, false) => (&BACKSLASH, piece),
+            _ => (&[], piece),
+        }
+    };
+    let mut at = written;
+    for part in [separator, piece] {
+        let Some(slot) = at
+            .checked_add(part.len())
+            .and_then(|end| out.get_mut(at..end))
+        else {
+            return FilePath::TooLong;
+        };
+        slot.copy_from_slice(part);
+        at += part.len();
+    }
+    FilePath::Joined(at)
 }
 
 /// Coupe les données d'un nœud au premier zéro UTF-16 aligné : le
@@ -201,6 +270,20 @@ fn utf16_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
 /// d'UEFI pour x86-64), là où Silex s'installe.
 pub const FALLBACK_LOADER_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
+/// Chemin du fichier du chargeur (UTF-16LE, sans zéro final), écrit dans
+/// `out` ; renvoie sa taille. Il est assemblé ([`file_path_of`]) depuis
+/// `image_path`, le chemin de l'image du chargeur que donne le
+/// micrologiciel (`LoadedImage.FilePath`) ; si ce chemin est inconnu, sans
+/// nœud « fichier » ou trop long, le chargeur est supposé être
+/// [`FALLBACK_LOADER_PATH`], là où Silex s'installe. 0 si `out` ne peut
+/// pas même contenir ce dernier.
+pub fn own_file_path(image_path: Option<&[u8]>, out: &mut [u8]) -> usize {
+    match image_path.map(|path| file_path_of(path, out)) {
+        Some(FilePath::Joined(len)) => len,
+        _ => crate::render::ascii_to_utf16le(FALLBACK_LOADER_PATH, out).unwrap_or(0),
+    }
+}
+
 /// Image du chargeur, pour la reconnaître parmi les entrées.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct OwnImage<'a> {
@@ -222,19 +305,23 @@ pub struct OwnImage<'a> {
 /// partition de `own` est inconnue, toute entrée qui en nomme une l'est
 /// aussi (au pire, Silex figure dans son propre menu).
 pub fn is_bootable_entry(option: &LoadOption<'_>, own: &OwnImage<'_>) -> bool {
-    option.active
-        && !option.hidden
-        && option.boot_category
-        && file_path_of(option.device_path).is_some_and(|path| {
-            let same_file = utf16_eq_ignore_ascii_case(path, own.file_path);
-            let same_partition = match hard_drive_node(option.device_path) {
-                None => true,
-                Some(entry) => own
-                    .partition
-                    .is_some_and(|partition| same_partition(entry, partition)),
-            };
-            !(same_file && same_partition)
-        })
+    option.active && !option.hidden && option.boot_category && {
+        let mut buf = [0; FILE_PATH_MAX];
+        let path = match file_path_of(option.device_path, &mut buf) {
+            FilePath::Missing => return false,
+            FilePath::Joined(len) => buf.get(..len),
+            // Plus long que tout chemin du chargeur : pas le sien.
+            FilePath::TooLong => None,
+        };
+        let same_file = path.is_some_and(|path| utf16_eq_ignore_ascii_case(path, own.file_path));
+        let same_partition = match hard_drive_node(option.device_path) {
+            None => true,
+            Some(entry) => own
+                .partition
+                .is_some_and(|partition| same_partition(entry, partition)),
+        };
+        !(same_file && same_partition)
+    }
 }
 
 /// Copie la description en ASCII (tout autre caractère devient `?`) dans
@@ -311,6 +398,16 @@ mod tests {
             out.extend(data);
         }
         out
+    }
+
+    /// Chemin assemblé par `file_path_of`, `None` sans nœud « fichier ».
+    fn path_of(device_path: &[u8]) -> Option<Vec<u8>> {
+        let mut out = [0u8; FILE_PATH_MAX];
+        match file_path_of(device_path, &mut out) {
+            FilePath::Missing => None,
+            FilePath::Joined(len) => Some(out[..len].to_vec()),
+            FilePath::TooLong => panic!("chemin trop long"),
+        }
     }
 
     fn load_option(attrs: u32, desc: &str, path_nodes: &[Node], data: &[u8]) -> Vec<u8> {
@@ -435,47 +532,130 @@ mod tests {
         assert!(parse_load_option(&empty).is_ok());
         let no_end = load_option(1, "x", &[file_node("\\a")], &[]);
         let parsed = parse_load_option(&no_end).unwrap();
-        assert_eq!(
-            file_path_of(parsed.device_path),
-            Some(utf16("\\a", false).as_slice())
-        );
+        assert_eq!(path_of(parsed.device_path), Some(utf16("\\a", false)));
     }
 
     #[test]
     fn file_path_of_finds_the_file_node() {
         let path = encode_nodes(&windows_path());
         let expected = utf16("\\EFI\\Microsoft\\Boot\\bootmgfw.efi", false);
-        assert_eq!(file_path_of(&path), Some(expected.as_slice()));
+        assert_eq!(path_of(&path), Some(expected));
     }
 
     #[test]
-    fn file_path_of_returns_the_last_file_node() {
-        let path = encode_nodes(&[file_node("\\one"), file_node("\\two"), end_node()]);
-        assert_eq!(file_path_of(&path), Some(utf16("\\two", false).as_slice()));
+    fn consecutive_file_nodes_form_one_path() {
+        // UEFI : un chemin peut être réparti sur plusieurs nœuds
+        // « fichier » consécutifs, chacun avec ou sans `\` en tête ou en
+        // fin ; le chemin est leur concaténation, un seul `\` entre deux.
+        let whole = Some(utf16("\\EFI\\BOOT\\BOOTX64.EFI", false));
+        for pieces in [
+            &["\\EFI", "BOOT", "BOOTX64.EFI"][..],
+            &["\\EFI\\", "\\BOOT\\", "\\BOOTX64.EFI"],
+            &["\\EFI\\", "BOOT\\BOOTX64.EFI"],
+            &["\\EFI", "\\BOOT\\BOOTX64.EFI"],
+            &["\\EFI\\BOOT\\BOOTX64.EFI"],
+        ] {
+            let mut nodes: Vec<Node> = pieces.iter().map(|p| file_node(p)).collect();
+            nodes.push(end_node());
+            assert_eq!(path_of(&encode_nodes(&nodes)), whole, "{pieces:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_run_of_file_nodes_is_the_path() {
+        let path = encode_nodes(&[
+            file_node("\\one"),
+            hard_drive_node(),
+            file_node("\\two"),
+            file_node("three"),
+            end_node(),
+        ]);
+        assert_eq!(path_of(&path), Some(utf16("\\two\\three", false)));
+    }
+
+    #[test]
+    fn a_path_longer_than_the_buffer_is_too_long() {
+        let long = "\\x".repeat(FILE_PATH_MAX / 4 + 1);
+        let path = encode_nodes(&[file_node(&long), end_node()]);
+        let mut out = [0u8; FILE_PATH_MAX];
+        assert_eq!(file_path_of(&path, &mut out), FilePath::TooLong);
+        let split = encode_nodes(&[file_node("\\EFI"), file_node("BOOT"), end_node()]);
+        let mut small = [0u8; 12];
+        assert_eq!(file_path_of(&split, &mut small), FilePath::TooLong);
+        let mut exact = [0u8; 18];
+        assert_eq!(file_path_of(&split, &mut exact), FilePath::Joined(18));
+        // Trop long pour être le chargeur : l'entrée est proposée.
+        let bytes = load_option(1, "x", &[file_node(&long), end_node()], &[]);
+        let own = utf16(FALLBACK, false);
+        assert!(is_bootable_entry(
+            &parse_load_option(&bytes).unwrap(),
+            &own_file(&own)
+        ));
+    }
+
+    /// Chemin du chargeur selon `own_file_path`.
+    fn own_path(image_path: Option<&[u8]>) -> Vec<u8> {
+        let mut out = [0u8; FILE_PATH_MAX];
+        let len = own_file_path(image_path, &mut out);
+        out[..len].to_vec()
+    }
+
+    #[test]
+    fn the_loader_path_is_read_from_its_image_path() {
+        let image = encode_nodes(&[file_node("\\EFI"), file_node("silex.efi"), end_node()]);
+        assert_eq!(own_path(Some(&image)), utf16("\\EFI\\silex.efi", false));
+    }
+
+    #[test]
+    fn the_loader_path_falls_back_to_the_removable_media_path() {
+        // Chemin inconnu, sans nœud « fichier », ou trop long pour être
+        // assemblé : le chargeur est supposé être `\EFI\BOOT\BOOTX64.EFI`.
+        let fallback = utf16(FALLBACK_LOADER_PATH, false);
+        let no_file = encode_nodes(&[hard_drive_node(), end_node()]);
+        let long = "\\x".repeat(FILE_PATH_MAX / 4 + 1);
+        let too_long = encode_nodes(&[file_node(&long), end_node()]);
+        for image_path in [None, Some(&no_file[..]), Some(&too_long[..])] {
+            assert_eq!(own_path(image_path), fallback);
+        }
+        // Tampon trop petit même pour lui : chemin vide.
+        assert_eq!(own_file_path(None, &mut [0u8; 8]), 0);
+    }
+
+    #[test]
+    fn own_entry_split_over_several_file_nodes_is_hidden() {
+        let split = [
+            partition_node(1),
+            file_node("\\EFI"),
+            file_node("BOOT"),
+            file_node("BOOTX64.EFI"),
+            end_node(),
+        ];
+        assert!(!bootable(&split, Some(1)));
+        assert!(bootable(&split, Some(2)));
     }
 
     #[test]
     fn file_path_of_ignores_nodes_after_the_end_node() {
         let path = encode_nodes(&[file_node("\\one"), end_node(), file_node("\\ghost")]);
-        assert_eq!(file_path_of(&path), Some(utf16("\\one", false).as_slice()));
+        assert_eq!(path_of(&path), Some(utf16("\\one", false)));
     }
 
     #[test]
     fn file_path_of_is_none_for_firmware_volume_or_bare_disk() {
         let fv = encode_nodes(&[Node(0x04, 0x07, std::vec![0; 16]), end_node()]);
-        assert_eq!(file_path_of(&fv), None);
+        assert_eq!(path_of(&fv), None);
         let disk = encode_nodes(&[hard_drive_node(), end_node()]);
-        assert_eq!(file_path_of(&disk), None);
-        assert_eq!(file_path_of(&[]), None);
+        assert_eq!(path_of(&disk), None);
+        assert_eq!(path_of(&[]), None);
     }
 
     #[test]
     fn file_path_of_never_panics_on_malformed_input() {
         let mut path = encode_nodes(&[file_node("\\one"), hard_drive_node()]);
         path.extend([0x04, 0x04, 0x02, 0x00]);
-        assert_eq!(file_path_of(&path), Some(utf16("\\one", false).as_slice()));
-        assert_eq!(file_path_of(&[0x04]), None);
-        assert_eq!(file_path_of(&[0x04, 0x04, 0xFF, 0xFF, 0]), None);
+        assert_eq!(path_of(&path), Some(utf16("\\one", false)));
+        assert_eq!(path_of(&[0x04]), None);
+        assert_eq!(path_of(&[0x04, 0x04, 0xFF, 0xFF, 0]), None);
     }
 
     #[test]
@@ -608,7 +788,7 @@ mod tests {
         data.extend(utf16("\\extra", true));
         let path = encode_nodes(&[Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, data), end_node()]);
         let expected = utf16("\\EFI\\BOOT\\BOOTX64.EFI", false);
-        assert_eq!(file_path_of(&path), Some(expected.as_slice()));
+        assert_eq!(path_of(&path), Some(expected));
     }
 
     #[test]
