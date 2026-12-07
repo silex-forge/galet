@@ -44,6 +44,8 @@ pub enum BootError {
     CannotMap(MapFailure),
     /// Firmware en pagination à 5 niveaux (`CR4.LA57`) : non gérée.
     UnsupportedPagingMode,
+    /// Processeur sans bit NX (`CPUID` 0x8000_0001, `EDX` bit 20).
+    NoExecuteUnsupported,
 }
 
 impl fmt::Display for BootError {
@@ -55,6 +57,7 @@ impl fmt::Display for BootError {
             Self::OutOfMemory => f.write_str("out of memory"),
             Self::CannotMap(reason) => write!(f, "cannot map kernel: {reason}"),
             Self::UnsupportedPagingMode => f.write_str("unsupported paging mode"),
+            Self::NoExecuteUnsupported => f.write_str("unsupported CPU: no NX"),
         }
     }
 }
@@ -98,6 +101,10 @@ fn report_freed(before: Option<u64>, after: Option<u64>) {
 
 /// Séquence complète ; ne revient qu'en cas d'échec.
 fn boot() -> Result<Infallible, BootError> {
+    // Avant toute allocation : rien à rendre si le processeur est refusé.
+    if !handoff::cpu_supports_no_execute() {
+        return Err(BootError::NoExecuteUnsupported);
+    }
     let file = load::read_kernel_file()?;
     let elf = ElfFile::parse(file.bytes()).map_err(BootError::Elf)?;
 

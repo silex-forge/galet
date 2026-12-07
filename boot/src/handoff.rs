@@ -2,8 +2,12 @@
 
 use core::arch::asm;
 
+use core::arch::x86_64::__cpuid;
+
 use silex_boot_info::KERNEL_STACK_TOP;
-use silex_paging::{PhysAddr, root_from_cr3};
+use silex_paging::{
+    CPUID_EXTENDED_FEATURES, CPUID_NX, PhysAddr, root_from_cr3, supports_no_execute,
+};
 
 /// Table racine active (celle du firmware tant que le noyau n'est pas lancé).
 pub fn current_root() -> PhysAddr {
@@ -21,6 +25,27 @@ pub fn read_cr4() -> u64 {
     // s'exécute une application UEFI.
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
     cr4
+}
+
+/// Vrai si le processeur offre le bit NX, que `enter_kernel` active
+/// (`EFER.NXE`) : sans lui, l'écriture de `EFER` fauterait après la sortie
+/// des services de démarrage, arrêt silencieux. Avec la fonctionnalité
+/// `selftest-no-nx`, le bit `CPUID_NX` est retiré de l'`EDX` lu : seule
+/// cette entrée change, la décision et le refus restent ceux de toute
+/// exécution (scénario `no-nx` ; le processeur de QEMU offre toujours NX).
+pub fn cpu_supports_no_execute() -> bool {
+    let max_extended_leaf = __cpuid(0x8000_0000).eax;
+    let edx = if max_extended_leaf >= CPUID_EXTENDED_FEATURES {
+        __cpuid(CPUID_EXTENDED_FEATURES).edx
+    } else {
+        0
+    };
+    let edx = if cfg!(feature = "selftest-no-nx") {
+        edx & !CPUID_NX
+    } else {
+        edx
+    };
+    supports_no_execute(max_extended_leaf, edx)
 }
 
 /// Coupe les interruptions, active `EFER.NXE` et `CR0.WP`, charge `root`

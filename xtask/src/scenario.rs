@@ -490,6 +490,27 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "no-nx",
+            purpose: "un processeur sans NX est refusé avant toute allocation",
+            kernel_features: &[],
+            // CPUID lu par le chargeur privé du bit NX : seule l'entrée de la
+            // décision change, le refus lui-même est le vrai.
+            boot_features: &["selftest-no-nx"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains("boot: error: unsupported CPU: no NX"),
+                contains(FIRMWARE_LOAD_FAILED),
+            ],
+            exit_code: None,
+            forbids_before_input: &[],
+            forbids: vec!["boot: ok"],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "chainload-fail",
             purpose: "un lancement manqué est signalé, le menu revient sans compte à rebours",
             kernel_features: &[],
@@ -906,6 +927,7 @@ mod tests {
                 "lowhalf-segment",
                 "wx-segment",
                 "la57",
+                "no-nx",
                 "chainload-fail",
                 "returns",
                 "reconnect",
@@ -1266,6 +1288,7 @@ mod tests {
             let expected: &[&str] = match s.name {
                 "lowhalf-segment" => &["selftest"],
                 "la57" => &["selftest-la57"],
+                "no-nx" => &["selftest-no-nx"],
                 "truncate" => &["selftest-truncate"],
                 "unmapped" => &["selftest-unmapped"],
                 _ => &[],
@@ -1304,6 +1327,23 @@ mod tests {
         // Bornes propres : la mémoire décrite est réduite aux premières régions.
         let normal = out.replace("3 MiB", "249 MiB");
         assert!(verdict(&s, &normal, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
+    fn no_nx_scenario_expects_the_cpu_refusal() {
+        let s = named("no-nx");
+        assert_eq!(s.kernel_image, KernelImage::Built);
+        assert!(s.kernel_features.is_empty());
+        let out = format!("boot: error: unsupported CPU: no NX\n{FAILED}");
+        assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
+        // Le chargeur a accepté le processeur : le noyau a démarré.
+        let booted = "silex 1.2.3\nboot: ok\n";
+        assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let both = format!("{out}boot: ok\n");
+        assert!(verdict(&s, &both, &RunEnd::Matched, &[]).is_err());
+        // Un autre refus ne prouve rien.
+        let other = format!("boot: error: unsupported paging mode\n{FAILED}");
+        assert!(verdict(&s, &other, &RunEnd::Matched, &[]).is_err());
     }
 
     #[test]
@@ -1417,7 +1457,13 @@ mod tests {
 
     #[test]
     fn refusal_scenarios_wait_for_the_firmware_to_report_the_failure() {
-        for name in ["corrupt-kernel", "lowhalf-segment", "wx-segment", "la57"] {
+        for name in [
+            "corrupt-kernel",
+            "lowhalf-segment",
+            "wx-segment",
+            "la57",
+            "no-nx",
+        ] {
             let s = named(name);
             assert_eq!(s.exit_code, None, "{name}");
             assert_eq!(
