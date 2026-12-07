@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use qemu::QemuCommand;
 use runner::{RunEnd, run_with_timeout};
-use scenario::{MENU_TITLE, Scenario, scenarios, verdict};
+use scenario::{Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -57,7 +57,7 @@ fn boot_scenario() -> Scenario {
 /// ou `target/esp/<nom>/run` s'il a aussi une exécution d'inscription.
 fn scenario_esp_dir(scenario: &Scenario) -> PathBuf {
     let dir = build::esp_root().join(scenario.name);
-    if scenario.register_testos {
+    if scenario.testos.is_some() {
         dir.join("run")
     } else {
         dir
@@ -175,32 +175,28 @@ fn register_testos(
     let esp_dir = build::esp_root().join(scenario.name).join("register");
     let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
     let cmd = qemu_command(firmware, &esp, true).map_err(|e| e.to_string())?;
-    let (end, output) = run_with_timeout(cmd, timeout, None, &mut |_| false)
+    let (end, output) = run_with_timeout(cmd, timeout, &[], &mut |_| false)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     scenario::registration_verdict(&output, &end)
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
-fn run_scenario(
-    scenario: &Scenario,
-    boot: &[u8],
-    testos: Result<&[u8], &str>,
-    timeout: Duration,
-) -> Result<(), String> {
+fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(), String> {
     let firmware = firmware(scenario).map_err(|e| e.to_string())?;
-    let testos = if scenario.register_testos {
-        let testos = testos.map_err(|e| format!("silex-testos indisponible : {e}"))?;
-        register_testos(scenario, &firmware, testos, timeout)?;
-        Some(testos)
-    } else {
-        None
+    let testos = match scenario.testos {
+        Some(setup) => {
+            let testos = build::build_testos(setup.features)
+                .map_err(|e| format!("silex-testos indisponible : {e}"))?;
+            register_testos(scenario, &firmware, &testos, timeout)?;
+            setup.on_esp.then_some(testos)
+        }
+        None => None,
     };
-    let esp = build_scenario_esp(scenario, boot, testos).map_err(|e| e.to_string())?;
+    let esp = build_scenario_esp(scenario, boot, testos.as_deref()).map_err(|e| e.to_string())?;
     let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
     let stop_early = scenario.exit_code.is_none();
-    let input = scenario.input.map(|text| (MENU_TITLE, text));
-    let (end, output) = run_with_timeout(cmd, timeout, input, &mut |out| {
+    let (end, output) = run_with_timeout(cmd, timeout, scenario.input, &mut |out| {
         stop_early && scenario::check_output(out, &scenario.expects).is_ok()
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
@@ -217,17 +213,10 @@ fn test_all() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Seuls les scénarios qui l'inscrivent échouent si `silex-testos` manque.
-    let testos = build::build_testos().map_err(|e| e.to_string());
     let timeout = timeout();
     let mut failed = 0;
     for scenario in scenarios(VERSION) {
-        match run_scenario(
-            &scenario,
-            &boot,
-            testos.as_deref().map_err(String::as_str),
-            timeout,
-        ) {
+        match run_scenario(&scenario, &boot, timeout) {
             Ok(()) => println!("scénario {} ... ok", scenario.name),
             Err(reason) => {
                 failed += 1;

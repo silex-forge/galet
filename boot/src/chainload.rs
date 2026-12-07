@@ -2,7 +2,8 @@
 //! entrée `Boot####` du micrologiciel.
 
 use silex_bootmenu::{
-    LoadOption, LoadOptionError, expand_short_form, is_short_form, matches_partition,
+    Launch, LoadOption, LoadOptionError, expand_short_form, is_short_form, matches_partition,
+    start_image_outcome,
 };
 use uefi::boot::{self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
@@ -32,35 +33,49 @@ pub fn disable_watchdog() {
 /// Charge l'image désignée par `option` (chemin court développé avec la
 /// partition correspondante ; données optionnelles devenant les options de
 /// chargement) et la démarre avec un chien de garde de 5 minutes. Ne revient
-/// que si le chargement ou le démarrage échoue, ou si l'image rend la main ;
-/// le chien de garde est alors désarmé.
-pub fn start(option: &LoadOption<'_>) -> uefi::Result {
+/// que si le chargement ou le démarrage échoue (`Launch::NotStarted`), ou si
+/// l'image rend la main (`Launch::Returned`) ; le chien de garde est alors
+/// désarmé.
+pub fn start(option: &LoadOption<'_>) -> Launch {
     // Vit jusqu'au retour de `start_image`, comme le chemin qu'il contient.
     let mut expanded = [0; EXPANDED_PATH_MAX];
+    let Ok(image) = load(option, &mut expanded) else {
+        return Launch::NotStarted;
+    };
+    if set_load_options(image, option.optional_data).is_err() {
+        let _ = boot::unload_image(image);
+        return Launch::NotStarted;
+    }
+    let _ = boot::set_watchdog_timer(WATCHDOG_SECS, WATCHDOG_CODE, None);
+    // Une application qui rend la main est déchargée par le micrologiciel.
+    let status = boot::start_image(image).map_or_else(|err| err.status(), |()| Status::SUCCESS);
+    disable_watchdog();
+    let launch = start_image_outcome(status.0);
+    if launch == Launch::NotStarted {
+        // Refusée avant toute exécution : l'image est encore chargée.
+        let _ = boot::unload_image(image);
+    }
+    launch
+}
+
+/// Charge (sans la démarrer) l'image désignée par `option`, en développant
+/// dans `expanded` un chemin en forme courte.
+fn load(option: &LoadOption<'_>, expanded: &mut [u8]) -> uefi::Result<Handle> {
     let path = if is_short_form(option.device_path) {
-        let len = expand_with_partition(option.device_path, &mut expanded)?;
+        let len = expand_with_partition(option.device_path, expanded)?;
         expanded.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?
     } else {
         option.device_path
     };
     let device_path =
         <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
-    let image = boot::load_image(
+    boot::load_image(
         boot::image_handle(),
         LoadImageSource::FromDevicePath {
             device_path,
             boot_policy: BootPolicy::BootSelection,
         },
-    )?;
-    if let Err(err) = set_load_options(image, option.optional_data) {
-        let _ = boot::unload_image(image);
-        return Err(err);
-    }
-    let _ = boot::set_watchdog_timer(WATCHDOG_SECS, WATCHDOG_CODE, None);
-    // Une application qui rend la main est déchargée par le micrologiciel.
-    let started = boot::start_image(image);
-    disable_watchdog();
-    started
+    )
 }
 
 /// Développe le chemin court `short_form` dans `out` avec la première

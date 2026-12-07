@@ -66,13 +66,14 @@ pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
     )
 }
 
-/// Compile `silex-testos` (application UEFI de test) et la renvoie.
-pub fn build_testos() -> io::Result<Vec<u8>> {
+/// Compile `silex-testos` (application UEFI de test, avec ses
+/// fonctionnalités) et la renvoie.
+pub fn build_testos(features: &[&str]) -> io::Result<Vec<u8>> {
     cargo_build(
         "test/testos",
         "silex-testos",
         BOOT_TARGET,
-        &[],
+        features,
         "silex-testos.efi",
     )
 }

@@ -13,6 +13,12 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# Inscription avec les données optionnelles `silex-testos-return` : lancé
+# par le menu, testos rend alors la main au lieu d'arrêter QEMU (scénario
+# `returns`).
+register-return = []
+
 [dependencies]
 silex-bootmenu = { path = "../../lib/bootmenu" }
 uefi = { version = "0.42.0", default-features = false }

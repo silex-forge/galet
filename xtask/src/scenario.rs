@@ -63,12 +63,33 @@ pub struct Scenario {
     pub exit_code: Option<i32>,
     /// Textes interdits : le scénario échoue si l'un d'eux apparaît.
     pub forbids: &'static [&'static str],
-    /// Exécution préalable de `silex-testos` en `BOOTX64.EFI`, qui inscrit
-    /// l'entrée `Boot0100` dans les variables partagées avec l'exécution vérifiée.
-    pub register_testos: bool,
-    /// Texte envoyé une fois sur l'entrée de QEMU après `Silex boot menu`.
-    pub input: Option<&'static str>,
+    /// `Some` : exécution préalable de `silex-testos` en `BOOTX64.EFI`, qui
+    /// inscrit l'entrée `Boot0100` dans les variables partagées avec
+    /// l'exécution vérifiée.
+    pub testos: Option<Testos>,
+    /// Paires (déclencheur, texte) envoyées dans l'ordre sur l'entrée de
+    /// QEMU : chaque texte dès que son déclencheur apparaît après l'envoi du
+    /// précédent.
+    pub input: &'static [(&'static str, &'static str)],
 }
+
+/// Mise en place de `silex-testos` pour un scénario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Testos {
+    /// Fonctionnalités de compilation de `silex-testos` : choisissent ce que
+    /// l'exécution d'inscription écrit (`register-return` : données
+    /// optionnelles qui le font rendre la main au lieu d'arrêter QEMU).
+    pub features: &'static [&'static str],
+    /// `EFI/testos/testos.efi` présent sur l'ESP de l'exécution vérifiée ;
+    /// absent, `Boot0100` désigne un fichier introuvable.
+    pub on_esp: bool,
+}
+
+/// `silex-testos` inscrit par défaut et présent sur l'ESP.
+pub const TESTOS: Testos = Testos {
+    features: &[],
+    on_esp: true,
+};
 
 /// Vérifie que les attentes sont satisfaites dans l'ordre, ligne par ligne.
 pub fn check_output(output: &str, expects: &[Expect]) -> Result<(), String> {
@@ -152,8 +173,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids: &[MENU_TITLE, "memory: map truncated"],
-            register_testos: false,
-            input: None,
+            testos: None,
+            input: &[],
         },
         Scenario {
             name: "panic",
@@ -162,8 +183,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![contains("panic: selftest")],
             exit_code: Some(EXIT_FAILURE),
             forbids: &[],
-            register_testos: false,
-            input: None,
+            testos: None,
+            input: &[],
         },
         Scenario {
             name: "corrupt-kernel",
@@ -172,8 +193,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![contains("boot: error: bad ELF magic")],
             exit_code: None,
             forbids: &[],
-            register_testos: false,
-            input: None,
+            testos: None,
+            input: &[],
         },
         Scenario {
             name: "menu-default",
@@ -186,8 +207,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids: &[],
-            register_testos: true,
-            input: None,
+            testos: Some(TESTOS),
+            input: &[],
         },
         Scenario {
             name: "chainload",
@@ -200,8 +221,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids: &["boot: ok"],
-            register_testos: true,
-            input: Some("2"),
+            testos: Some(TESTOS),
+            input: &[(MENU_TITLE, "2")],
         },
         Scenario {
             name: "lowhalf",
@@ -213,8 +234,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_TRIPLE_FAULT),
             forbids: &["lowhalf: STILL MAPPED", "boot: ok"],
-            register_testos: false,
-            input: None,
+            testos: None,
+            input: &[],
         },
         Scenario {
             name: "lowhalf-segment",
@@ -225,11 +246,53 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             )],
             exit_code: None,
             forbids: &["boot: ok"],
-            register_testos: false,
-            input: None,
+            testos: None,
+            input: &[],
+        },
+        Scenario {
+            name: "chainload-fail",
+            kernel_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains("2. Silex test OS"),
+                contains(CANNOT_START_TESTOS),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids: &["testos: started"],
+            testos: Some(Testos {
+                features: &[],
+                on_esp: false,
+            }),
+            input: &[(MENU_TITLE, "2"), (CANNOT_START_TESTOS, "1")],
+        },
+        Scenario {
+            name: "returns",
+            kernel_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains("2. Silex test OS"),
+                contains("testos: started (options ok), returning"),
+                contains(TESTOS_RETURNED),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids: &[CANNOT_START_TESTOS],
+            testos: Some(Testos {
+                features: &["register-return"],
+                on_esp: true,
+            }),
+            input: &[(MENU_TITLE, "2"), (TESTOS_RETURNED, "1")],
         },
     ]
 }
+
+/// Message du chargeur quand `silex-testos` n'a pas pu être lancé.
+const CANNOT_START_TESTOS: &str = "boot: error: cannot start Silex test OS";
+/// Message du chargeur quand `silex-testos` a rendu la main.
+const TESTOS_RETURNED: &str = "boot: Silex test OS returned";
 
 #[cfg(test)]
 mod tests {
@@ -312,9 +375,52 @@ mod tests {
                 "menu-default",
                 "chainload",
                 "lowhalf",
-                "lowhalf-segment"
+                "lowhalf-segment",
+                "chainload-fail",
+                "returns"
             ]
         );
+    }
+
+    #[test]
+    fn chainload_fail_scenario_boots_silex_after_the_error() {
+        let s = named("chainload-fail");
+        let testos = s.testos.unwrap();
+        assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
+        assert!(testos.features.is_empty());
+        let error = "boot: error: cannot start Silex test OS";
+        assert_eq!(s.input, [(MENU_TITLE, "2"), (error, "1")]);
+        let out =
+            format!("Silex boot menu\n  2. Silex test OS\n{error}\nSilex boot menu\nboot: ok\n");
+        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        let no_error = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
+        assert!(verdict(&s, no_error, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        let started = format!("{out}testos: started (options ok)\n");
+        assert!(verdict(&s, &started, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+    }
+
+    #[test]
+    fn returns_scenario_expects_the_return_message_then_silex() {
+        let s = named("returns");
+        assert_eq!(
+            s.testos,
+            Some(Testos {
+                features: &["register-return"],
+                on_esp: true
+            })
+        );
+        let returned = "boot: Silex test OS returned";
+        assert_eq!(s.input, [(MENU_TITLE, "2"), (returned, "1")]);
+        let out = format!(
+            "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok), returning\n\
+             {returned}\nSilex boot menu\nboot: ok\n"
+        );
+        assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        // L'ancien message d'échec pour une image revenue est interdit.
+        let error = format!("{out}boot: error: cannot start Silex test OS\n");
+        assert!(verdict(&s, &error, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        let without_return = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
+        assert!(verdict(&s, without_return, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
     }
 
     #[test]
@@ -356,8 +462,8 @@ mod tests {
     #[test]
     fn chainload_scenario_forbids_boot_ok() {
         let s = named("chainload");
-        assert!(s.register_testos);
-        assert_eq!(s.input, Some("2"));
+        assert_eq!(s.testos, Some(TESTOS));
+        assert_eq!(s.input, [(MENU_TITLE, "2")]);
         let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
         let missing = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n";
@@ -370,8 +476,8 @@ mod tests {
     #[test]
     fn menu_default_scenario_registers_testos_without_input() {
         let s = named("menu-default");
-        assert!(s.register_testos);
-        assert_eq!(s.input, None);
+        assert_eq!(s.testos, Some(TESTOS));
+        assert!(s.input.is_empty());
         let out = "Silex boot menu\n  2. Silex test OS\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
     }

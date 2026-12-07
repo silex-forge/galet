@@ -4,10 +4,15 @@
 //! Sans variable `Boot0100` : l'inscrit en forme courte, comme Windows ou
 //! `efibootmgr` (description `Silex test OS`, chemin = nœud « Hard Drive » de
 //! son volume + `\EFI\testos\testos.efi`, données optionnelles = la chaîne
-//! UTF-16LE `silex-testos`), l'ajoute à la fin de `BootOrder` et écrit
-//! `testos: registered`. Sinon : écrit `testos: started (options ok)` si ses
-//! options de chargement sont ces données, `testos: started (options
-//! MISSING)` sinon. Puis arrête QEMU par `isa-debug-exit` (code 33).
+//! UTF-16LE `silex-testos`, ou `silex-testos-return` avec la fonctionnalité
+//! `register-return`), l'ajoute à la fin de `BootOrder`, écrit
+//! `testos: registered` et arrête QEMU par `isa-debug-exit` (code 33).
+//!
+//! Sinon, selon ses options de chargement : `silex-testos` → écrit
+//! `testos: started (options ok)` et arrête QEMU (code 33) ;
+//! `silex-testos-return` → écrit `testos: started (options ok), returning`
+//! et rend la main à l'image qui l'a lancé ; autre chose → écrit
+//! `testos: started (options MISSING)` et arrête QEMU (code 33).
 #![no_std]
 #![no_main]
 
@@ -33,11 +38,17 @@ const BOOT_VARIABLE: &CStr16 = cstr16!("Boot0100");
 const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
 const DESCRIPTION: &str = "Silex test OS";
 const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
-/// Données optionnelles de `Boot0100`, en UTF-16LE sans zéro final : le
-/// chargeur doit les transmettre comme options de chargement.
-const OPTIONAL_DATA: &str = "silex-testos";
-/// Taille de `OPTIONAL_DATA` en UTF-16LE.
-const OPTIONAL_DATA_LEN: usize = OPTIONAL_DATA.len() * 2;
+/// Options de chargement (UTF-16LE sans zéro final) qui font arrêter QEMU.
+const OPTIONS_EXIT: &str = "silex-testos";
+/// Options de chargement qui font rendre la main au lanceur.
+const OPTIONS_RETURN: &str = "silex-testos-return";
+/// Données optionnelles inscrites dans `Boot0100` : le chargeur doit les
+/// transmettre comme options de chargement.
+const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {
+    OPTIONS_RETURN
+} else {
+    OPTIONS_EXIT
+};
 /// Taille du tampon de l'`EFI_LOAD_OPTION` construite.
 const OPTION_MAX: usize = 1024;
 /// Taille maximale lue de `BootOrder` (identifiants de 2 octets).
@@ -50,7 +61,11 @@ const END_NODE: [u8; 4] = [0x7F, 0xFF, 0x04, 0x00];
 #[entry]
 fn main() -> Status {
     let code = if variable_exists(BOOT_VARIABLE) {
-        if received_expected_options() {
+        if received_options(OPTIONS_RETURN) {
+            println!("testos: started (options ok), returning");
+            return Status::SUCCESS;
+        }
+        if received_options(OPTIONS_EXIT) {
             println!("testos: started (options ok)");
         } else {
             println!("testos: started (options MISSING)");
@@ -87,19 +102,22 @@ fn variable_exists(name: &CStr16) -> bool {
     }
 }
 
-/// `OPTIONAL_DATA` en UTF-16LE.
-fn optional_data() -> [u8; OPTIONAL_DATA_LEN] {
-    let mut out = [0; OPTIONAL_DATA_LEN];
-    for (unit, byte) in out.chunks_exact_mut(2).zip(OPTIONAL_DATA.bytes()) {
-        unit.copy_from_slice(&u16::from(byte).to_le_bytes());
-    }
-    out
+/// Vrai si `bytes` est exactement `text` (ASCII) en UTF-16LE.
+fn is_utf16_of(bytes: &[u8], text: &str) -> bool {
+    bytes.len() == text.len() * 2
+        && bytes
+            .chunks_exact(2)
+            .zip(text.bytes())
+            .all(|(unit, byte)| unit == [byte, 0])
 }
 
-/// Vrai si les options de chargement reçues sont exactement `OPTIONAL_DATA`.
-fn received_expected_options() -> bool {
-    boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())
-        .is_ok_and(|image| image.load_options_as_bytes() == Some(&optional_data()[..]))
+/// Vrai si les options de chargement reçues sont exactement `text` en UTF-16LE.
+fn received_options(text: &str) -> bool {
+    boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).is_ok_and(|image| {
+        image
+            .load_options_as_bytes()
+            .is_some_and(|options| is_utf16_of(options, text))
+    })
 }
 
 /// Inscrit `Boot0100` et l'ajoute à la fin de `BootOrder` (créé s'il manque).
@@ -160,11 +178,17 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// `text` (ASCII) en UTF-16LE suivi d'un zéro.
-    fn utf16_with_nul(&mut self, text: &str) -> uefi::Result {
+    /// `text` (ASCII) en UTF-16LE.
+    fn utf16(&mut self, text: &str) -> uefi::Result {
         for byte in text.bytes() {
             self.bytes(&u16::from(byte).to_le_bytes())?;
         }
+        Ok(())
+    }
+
+    /// `text` (ASCII) en UTF-16LE suivi d'un zéro.
+    fn utf16_with_nul(&mut self, text: &str) -> uefi::Result {
+        self.utf16(text)?;
         self.bytes(&[0, 0])
     }
 }
@@ -213,7 +237,7 @@ fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
     out.bytes(&file_node_len.to_le_bytes())?;
     out.utf16_with_nul(FILE_PATH)?;
     out.bytes(&END_NODE)?;
-    out.bytes(&optional_data())?;
+    out.utf16(OPTIONAL_DATA)?;
     Ok(out.len)
 }
 

@@ -8,15 +8,15 @@
 use core::time::Duration;
 
 use silex_bootmenu::{
-    Event, Key, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, TICK_MS,
+    Event, Key, Launch, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, TICK_MS,
     boot_order_ids, boot_variable_name, description_to_ascii, file_path_of, is_bootable_entry,
-    key_from_uefi, parse_load_option, render_menu,
+    key_from_uefi, parse_load_option, render_menu, write_launch_outcome,
 };
 use uefi::boot::{self, EventType, MemoryType, TimerTrigger, Tpl};
 use uefi::proto::console::text::Key as UefiKey;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, VariableVendor};
-use uefi::{CStr16, Status, cstr16, println, system};
+use uefi::{CStr16, Status, cstr16, system};
 
 use crate::chainload;
 
@@ -94,11 +94,12 @@ pub fn run(version: &str) {
         let Some(entry) = choice.checked_sub(1).and_then(|i| entries.get(i)) else {
             return;
         };
-        if let Some(option) = entry.option() {
-            // Tout retour est un échec : l'autre système n'a pas pris la main.
-            let _ = chainload::start(&option);
-        }
-        println!("boot: error: cannot start {}", entry.label());
+        let launch = entry
+            .option()
+            .map_or(Launch::NotStarted, |option| chainload::start(&option));
+        system::with_stdout(|out| {
+            let _ = write_launch_outcome(out, launch, entry.label());
+        });
         menu = Menu::without_countdown(entries.count + 1);
     }
 }

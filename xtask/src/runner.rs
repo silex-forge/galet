@@ -47,18 +47,20 @@ fn kill_and_drain(
 
 /// Lance `cmd` (erreur héritée, sortie capturée ligne à ligne). `done` reçoit
 /// la sortie cumulée après chaque ligne ; renvoyer vrai arrête et tue le
-/// processus. Avec `input = Some((déclencheur, texte))`, `texte` est écrit une
-/// fois sur l'entrée standard dès que la sortie cumulée contient
-/// `déclencheur` ; sans `input`, l'entrée standard est nulle. Si cette
-/// écriture échoue, le processus est tué et l'erreur contient la sortie
-/// recueillie. Renvoie la raison de l'arrêt et la sortie capturée.
+/// processus. `input` est une liste ordonnée de paires (déclencheur, texte) :
+/// chaque texte est écrit une fois sur l'entrée standard, dès que son
+/// déclencheur apparaît dans la sortie reçue après l'envoi du texte
+/// précédent (depuis le début pour la première paire) ; sans `input`,
+/// l'entrée standard est nulle. Si une écriture échoue, le processus est tué
+/// et l'erreur contient la sortie recueillie. Renvoie la raison de l'arrêt et
+/// la sortie capturée.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
-    input: Option<(&str, &str)>,
+    input: &[(&str, &str)],
     done: &mut dyn FnMut(&str) -> bool,
 ) -> io::Result<(RunEnd, String)> {
-    let stdin = if input.is_some() {
+    let stdin = if !input.is_empty() {
         Stdio::piped()
     } else {
         Stdio::null()
@@ -72,7 +74,9 @@ pub fn run_with_timeout(
     // Gardée ouverte jusqu'à la fin : une fin de fichier pourrait arrêter
     // la lecture de la console série de QEMU.
     let mut child_stdin = child.stdin.take();
-    let mut pending_input = input;
+    let mut pending_input = input.iter();
+    // Début de la sortie où chercher le déclencheur de la paire suivante.
+    let mut search_from = 0;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     // Fil détaché : il s'arrête à la fermeture du tube (mort du processus).
     thread::spawn(move || {
@@ -101,10 +105,11 @@ pub fn run_with_timeout(
         match rx.recv_timeout(remaining.min(POLL)) {
             Ok(line) => {
                 output.push_str(&String::from_utf8_lossy(&line));
-                if let Some((trigger, text)) = pending_input
-                    && output.contains(trigger)
+                if let Some((trigger, text)) = pending_input.clone().next()
+                    && output[search_from..].contains(trigger)
                 {
-                    pending_input = None;
+                    pending_input.next();
+                    search_from = output.len();
                     let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
                         pipe.write_all(text.as_bytes())?;
                         pipe.flush()
@@ -154,7 +159,7 @@ mod tests {
         let mut sleep = Command::new("sleep");
         sleep.arg("60");
         let (end, _) =
-            run_with_timeout(sleep, Duration::from_millis(200), None, &mut |_| false).unwrap();
+            run_with_timeout(sleep, Duration::from_millis(200), &[], &mut |_| false).unwrap();
         assert!(matches!(end, RunEnd::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
@@ -164,7 +169,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo hi; exec sleep 60"),
             Duration::from_secs(30),
-            None,
+            &[],
             &mut |o| o.contains("hi"),
         )
         .unwrap();
@@ -175,7 +180,7 @@ mod tests {
     #[test]
     fn run_with_timeout_reports_exit_code() {
         let (end, _) =
-            run_with_timeout(sh("exit 33"), Duration::from_secs(30), None, &mut |_| false).unwrap();
+            run_with_timeout(sh("exit 33"), Duration::from_secs(30), &[], &mut |_| false).unwrap();
         assert!(matches!(end, RunEnd::Exited(33)));
     }
 
@@ -184,7 +189,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo ready; read x; echo got $x"),
             Duration::from_secs(30),
-            Some(("ready", "2\n")),
+            &[("ready", "2\n")],
             &mut |_| false,
         )
         .unwrap();
@@ -193,12 +198,40 @@ mod tests {
     }
 
     #[test]
+    fn run_with_timeout_sends_each_input_in_order_after_its_trigger() {
+        let (end, out) = run_with_timeout(
+            sh("echo ready; read a; echo first $a; read b; echo second $b"),
+            Duration::from_secs(30),
+            &[("ready", "1\n"), ("first", "2\n")],
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(matches!(end, RunEnd::Exited(0)));
+        assert!(out.contains("first 1") && out.contains("second 2"), "{out}");
+    }
+
+    #[test]
+    fn a_trigger_seen_before_the_previous_input_does_not_count() {
+        // « alpha » n'apparaît qu'avant le premier envoi : le second texte
+        // n'est jamais envoyé, `read b` attend jusqu'au délai.
+        let (end, out) = run_with_timeout(
+            sh("echo alpha; echo ready; read a; echo first $a; read b; echo second $b"),
+            Duration::from_secs(2),
+            &[("ready", "1\n"), ("alpha", "2\n")],
+            &mut |_| false,
+        )
+        .unwrap();
+        assert!(matches!(end, RunEnd::TimedOut));
+        assert!(out.contains("first 1") && !out.contains("second"), "{out}");
+    }
+
+    #[test]
     fn run_with_timeout_stops_the_child_when_the_input_cannot_be_written() {
         let start = Instant::now();
         let err = run_with_timeout(
             sh("exec 0<&-; echo ready; exec sleep 60"),
             Duration::from_secs(30),
-            Some(("ready", "2")),
+            &[("ready", "2")],
             &mut |_| false,
         )
         .unwrap_err();
@@ -214,7 +247,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("printf last; exec sleep 60"),
             Duration::from_millis(500),
-            None,
+            &[],
             &mut |_| false,
         )
         .unwrap();
@@ -227,7 +260,7 @@ mod tests {
         let (end, out) = run_with_timeout(
             sh("echo a; echo b; exit 0"),
             Duration::from_secs(30),
-            None,
+            &[],
             &mut |_| false,
         )
         .unwrap();
