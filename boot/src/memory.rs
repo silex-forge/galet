@@ -6,14 +6,14 @@ use core::ptr::NonNull;
 
 use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use silex_boot_info::{
-    BootInfo, FilledRegions, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion,
-    PHYS_OFFSET, PHYSMAP_LIMIT, fill_regions, memory_kind_from_uefi, normalize, region_capacity,
-    reserve_unmapped,
+    BootInfo, FilledRegions, KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind,
+    MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, fill_regions, memory_kind_from_uefi, normalize,
+    region_capacity, reserve_unmapped,
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
     PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange, Table, TableAccess,
-    VirtAddr, uses_five_level_paging, visit_tables,
+    VirtAddr, check_stack_guard, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
@@ -130,6 +130,17 @@ pub fn map_stack<A: FrameAllocator, T: TableAccess>(
         ..DATA
     };
     mapper.map_range(virt, phys, len, PageSize::Size4K, flags)?;
+    Ok(())
+}
+
+/// Contrôle final, une fois segments, pile et projection physique posés :
+/// la page de garde sous la pile (`KERNEL_STACK_GUARD`) ne se traduit en
+/// rien ; sinon `kernel stack guard page mapped`.
+pub fn check_stack_guard_unmapped<A: FrameAllocator, T: TableAccess>(
+    mapper: &mut Mapper<'_, A, T>,
+) -> Result<(), BootError> {
+    let guard = VirtAddr::new(KERNEL_STACK_GUARD).map_err(|_| MapFailure::BadAddress)?;
+    check_stack_guard(mapper, guard)?;
     Ok(())
 }
 

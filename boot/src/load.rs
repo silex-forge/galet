@@ -2,7 +2,7 @@
 
 use core::ptr::NonNull;
 
-use silex_boot_info::{KERNEL_BASE, KERNEL_PATH};
+use silex_boot_info::{KERNEL_BASE, KERNEL_PATH, KERNEL_STACK_GUARD, KERNEL_STACK_TOP};
 use silex_elf::Segment;
 use silex_paging::{
     FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, plan_segment,
@@ -102,13 +102,15 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     guard: &mut LoadGuard,
 ) -> Result<(), BootError> {
     // Contrôles avant toute allocation pour ce segment (`silex-elf` ne
-    // vérifie ni sa fin ni ses droits).
+    // vérifie ni sa fin ni ses droits) ; la pile et sa page de garde lui
+    // sont interdites.
     let Some(pages) = plan_segment(
         segment.virt_addr,
         segment.mem_size,
         segment.flags.write,
         segment.flags.execute,
         KERNEL_BASE,
+        KERNEL_STACK_GUARD..KERNEL_STACK_TOP,
     )?
     else {
         return Ok(());

@@ -122,6 +122,7 @@ fn boot() -> Result<Infallible, BootError> {
     memory::map_stack(&mut mapper, &mut guard)?;
     let physical_memory = memory::physical_memory()?;
     memory::map_physical_memory(&mut mapper, &physical_memory, guard.kernel_ranges())?;
+    memory::check_stack_guard_unmapped(&mut mapper)?;
 
     let framebuffer = framebuffer();
     let rsdp = rsdp();
