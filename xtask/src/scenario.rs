@@ -311,6 +311,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "wx-segment",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::WritableExecutableSegment,
+            expects: vec![contains(
+                "boot: error: cannot map kernel: writable and executable segment",
+            )],
+            exit_code: None,
+            forbids: &["boot: ok"],
+            testos: None,
+            input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "chainload-fail",
             kernel_features: &[],
             boot_features: &[],
@@ -524,6 +540,7 @@ mod tests {
                 "chainload",
                 "lowhalf",
                 "lowhalf-segment",
+                "wx-segment",
                 "chainload-fail",
                 "returns",
                 "large-bootorder",
@@ -669,6 +686,18 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
         assert!(err.contains("paging: lower half unmapped"), "{err}");
+    }
+
+    #[test]
+    fn wx_segment_scenario_expects_the_refusal_reason() {
+        let s = named("wx-segment");
+        assert_eq!(s.kernel_image, KernelImage::WritableExecutableSegment);
+        let out = "boot: error: cannot map kernel: writable and executable segment\n";
+        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
+        let bare = "boot: error: cannot map kernel\n";
+        assert!(verdict(&s, bare, &RunEnd::Matched).is_err());
+        let booted = format!("{out}boot: ok\n");
+        assert!(verdict(&s, &booted, &RunEnd::Matched).is_err());
     }
 
     #[test]

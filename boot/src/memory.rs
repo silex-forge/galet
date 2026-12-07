@@ -6,17 +6,19 @@ use core::ptr::NonNull;
 
 use silex_boot_info::{
     BootInfo, FilledRegions, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion,
-    PAGE_SIZE, PHYS_OFFSET, fill_regions, memory_kind_from_uefi, physmap_end, region_capacity,
+    PAGE_SIZE, PHYS_OFFSET, PhysmapEndError, fill_regions, memory_kind_from_uefi, physmap_end,
+    region_capacity,
 };
 use silex_paging::{
-    FrameAllocator, KernelRange, LOWER_HALF_ENTRIES, Mapper, PageFlags, PageSize, PhysAddr, Table,
-    TableAccess, VirtAddr, physmap_page, uses_five_level_paging, visit_tables,
+    FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper, PageFlags,
+    PageSize, PhysAddr, Table, TableAccess, VirtAddr, physmap_page, uses_five_level_paging,
+    visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
 
+use crate::BootError;
 use crate::handoff;
-use crate::{BootError, MapFailure};
 
 /// Type de mémoire UEFI propre au noyau (segments et pile), signalé `Kernel`.
 pub const KERNEL_MEMORY: MemoryType = MemoryType::custom(0x8000_0000);
@@ -118,9 +120,6 @@ pub fn map_stack<A: FrameAllocator, T: TableAccess>(
     Ok(())
 }
 
-/// Plus grand nombre de plages du noyau (segments non vides et pile).
-const MAX_KERNEL_RANGES: usize = 16;
-
 /// Tout ce que le chargeur alloue pour le noyau : table racine (et, par
 /// elle, toutes les tables de la moitié haute), segments et pile, zone du
 /// `BootInfo`. Détruit, il rend ces pages au firmware : un échec du
@@ -129,8 +128,7 @@ const MAX_KERNEL_RANGES: usize = 16;
 /// services de démarrage.
 pub struct LoadGuard {
     root: Option<PhysAddr>,
-    kernel: [KernelRange; MAX_KERNEL_RANGES],
-    kernel_len: usize,
+    kernel: KernelRanges,
     handoff: Option<(NonNull<u8>, usize)>,
 }
 
@@ -138,12 +136,7 @@ impl LoadGuard {
     pub const fn new() -> Self {
         Self {
             root: None,
-            kernel: [KernelRange {
-                start: PhysAddr::new(0),
-                len: 0,
-                writable: false,
-            }; MAX_KERNEL_RANGES],
-            kernel_len: 0,
+            kernel: KernelRanges::new(),
             handoff: None,
         }
     }
@@ -157,23 +150,19 @@ impl LoadGuard {
     /// les inscrit comme plage `writable` ou non ; refuse au-delà de
     /// `MAX_KERNEL_RANGES` plages, avant toute allocation.
     pub fn allocate_kernel(&mut self, len: u64, writable: bool) -> Result<NonNull<u8>, BootError> {
-        let slot = self
-            .kernel
-            .get_mut(self.kernel_len)
-            .ok_or(MapFailure::TooManySegments)?;
+        self.kernel.check_room()?;
         let start = allocate_pages(KERNEL_MEMORY, page_count(len))?;
-        *slot = KernelRange {
+        self.kernel.push(KernelRange {
             start: PhysAddr::new(start.as_ptr() as u64),
             len,
             writable,
-        };
-        self.kernel_len += 1;
+        })?;
         Ok(start)
     }
 
     /// Plages physiques des segments et de la pile.
     pub fn kernel_ranges(&self) -> &[KernelRange] {
-        &self.kernel[..self.kernel_len]
+        self.kernel.as_slice()
     }
 
     /// Le chargement a réussi : tout reste au noyau, rien n'est rendu.
@@ -261,11 +250,16 @@ const DATA: PageFlags = PageFlags {
 
 /// Fin de la projection physique d'après la carte UEFI actuelle : fin de
 /// la plus haute région de mémoire vive, arrondie à 2 Mio (voir
-/// `silex_boot_info::physmap_end`).
+/// `silex_boot_info::physmap_end`). Une carte sans mémoire vive est
+/// refusée (`no usable memory`) : le noyau n'aurait aucune projection.
 pub fn physical_memory_end() -> Result<u64, BootError> {
     let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
-    physmap_end(map.entries().map(region_of), SIZE_2M)
-        .ok_or(BootError::CannotMap(MapFailure::BadAddress))
+    physmap_end(map.entries().map(region_of), SIZE_2M).map_err(|err| {
+        BootError::CannotMap(match err {
+            PhysmapEndError::NoRam => MapFailure::NoUsableMemory,
+            PhysmapEndError::Overflow => MapFailure::BadAddress,
+        })
+    })
 }
 
 /// Pages tenues d'après la carte UEFI actuelle (voir

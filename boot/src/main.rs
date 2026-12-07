@@ -20,7 +20,7 @@ use silex_boot_info::{
     boot_flags,
 };
 use silex_elf::{ElfError, ElfFile};
-use silex_paging::{MapError, Mapper};
+use silex_paging::{MapError, MapFailure, Mapper};
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::console::gop::{self, GraphicsOutput};
 use uefi::system;
@@ -59,22 +59,6 @@ impl fmt::Display for BootError {
     }
 }
 
-/// Raison d'un `BootError::CannotMap`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MapFailure {
-    /// Refus du `Mapper` de `silex-paging`.
-    Map(MapError),
-    /// Segment sous `KERNEL_BASE` : il tomberait dans la moitié basse,
-    /// recopiée du firmware, où le `Mapper` parcourrait ses tables.
-    BelowKernelBase,
-    /// Segment à la fois inscriptible et exécutable.
-    WritableExecutable,
-    /// Adresse ou fin de plage qui déborde ou n'est pas canonique.
-    BadAddress,
-    /// Plus de `MAX_KERNEL_RANGES` plages (segments et pile).
-    TooManySegments,
-}
-
 impl From<MapFailure> for BootError {
     fn from(reason: MapFailure) -> Self {
         Self::CannotMap(reason)
@@ -84,18 +68,6 @@ impl From<MapFailure> for BootError {
 impl From<MapError> for BootError {
     fn from(err: MapError) -> Self {
         Self::CannotMap(MapFailure::Map(err))
-    }
-}
-
-impl fmt::Display for MapFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Map(err) => err.fmt(f),
-            Self::BelowKernelBase => f.write_str("segment below kernel base"),
-            Self::WritableExecutable => f.write_str("writable and executable segment"),
-            Self::BadAddress => f.write_str("address overflow or non-canonical address"),
-            Self::TooManySegments => f.write_str("too many kernel segments"),
-        }
     }
 }
 

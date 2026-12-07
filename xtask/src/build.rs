@@ -118,6 +118,9 @@ pub enum KernelImage {
     /// `LOWER_HALF_SEGMENT_ADDR` (moitié basse), pour éprouver le refus du
     /// chargeur.
     LowerHalfSegment,
+    /// Le noyau compilé, dernier segment `PT_LOAD` (données, RW) rendu aussi
+    /// exécutable, pour éprouver le refus W+X du chargeur.
+    WritableExecutableSegment,
 }
 
 /// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
@@ -129,10 +132,13 @@ fn read_le<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..at.checked_add(N)?)?.try_into().ok()
 }
 
-/// Copie de l'ELF `elf` dont le dernier segment `PT_LOAD` reçoit l'adresse
-/// virtuelle (et physique) `addr` ; `None` si l'ELF n'a pas de tel segment
-/// ou si sa table des segments est illisible.
-pub fn move_last_load_segment(elf: &[u8], addr: u64) -> Option<Vec<u8>> {
+/// Bit `PF_X` de `p_flags` : segment exécutable.
+const PF_X: u32 = 1;
+
+/// Copie de l'ELF `elf` où `patch` a modifié l'en-tête (56 octets) du
+/// dernier segment `PT_LOAD` ; `None` si l'ELF n'a pas de tel segment ou si
+/// sa table des segments est illisible.
+fn patch_last_load_header(elf: &[u8], patch: impl FnOnce(&mut [u8])) -> Option<Vec<u8>> {
     let phoff = usize::try_from(u64::from_le_bytes(read_le(elf, 32)?)).ok()?;
     let phentsize = usize::from(u16::from_le_bytes(read_le(elf, 54)?));
     let phnum = usize::from(u16::from_le_bytes(read_le(elf, 56)?));
@@ -140,15 +146,33 @@ pub fn move_last_load_segment(elf: &[u8], addr: u64) -> Option<Vec<u8>> {
         let at = phoff.checked_add(i.checked_mul(phentsize)?)?;
         (u32::from_le_bytes(read_le(elf, at)?) == PT_LOAD).then_some(at)
     })?;
-    // `p_vaddr` (+16) et `p_paddr` (+24) : l'en-tête entier (56 octets)
-    // doit tenir dans le fichier.
-    if elf.len() < header.checked_add(56)? {
-        return None;
-    }
+    // L'en-tête entier (56 octets) doit tenir dans le fichier.
+    let end = header.checked_add(56)?;
     let mut patched = elf.to_vec();
-    patched[header + 16..header + 24].copy_from_slice(&addr.to_le_bytes());
-    patched[header + 24..header + 32].copy_from_slice(&addr.to_le_bytes());
+    patch(patched.get_mut(header..end)?);
     Some(patched)
+}
+
+/// Copie de l'ELF `elf` dont le dernier segment `PT_LOAD` reçoit l'adresse
+/// virtuelle (et physique) `addr` (voir `patch_last_load_header`).
+pub fn move_last_load_segment(elf: &[u8], addr: u64) -> Option<Vec<u8>> {
+    patch_last_load_header(elf, |header| {
+        // `p_vaddr` (+16) et `p_paddr` (+24).
+        header[16..24].copy_from_slice(&addr.to_le_bytes());
+        header[24..32].copy_from_slice(&addr.to_le_bytes());
+    })
+}
+
+/// Copie de l'ELF `elf` dont le dernier segment `PT_LOAD` reçoit aussi le
+/// droit d'exécution (`PF_X` dans `p_flags`, +4 ; voir
+/// `patch_last_load_header`).
+pub fn make_last_load_segment_executable(elf: &[u8]) -> Option<Vec<u8>> {
+    patch_last_load_header(elf, |header| {
+        let mut flags = [0; 4];
+        flags.copy_from_slice(&header[4..8]);
+        let flags = u32::from_le_bytes(flags) | PF_X;
+        header[4..8].copy_from_slice(&flags.to_le_bytes());
+    })
 }
 
 /// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau compilé.
@@ -159,6 +183,10 @@ fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
         KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
             .ok_or_else(|| {
                 io::Error::other("noyau sans segment PT_LOAD : impossible de le déplacer")
+            }),
+        KernelImage::WritableExecutableSegment => make_last_load_segment_executable(kernel)
+            .ok_or_else(|| {
+                io::Error::other("noyau sans segment PT_LOAD : impossible de le rendre exécutable")
             }),
     }
 }
@@ -289,6 +317,33 @@ mod tests {
         assert!(last.virt_addr < silex_boot_info::KERNEL_BASE);
         assert_eq!(last.data, before.last().unwrap().data);
         assert_eq!(others, &before[..before.len() - 1]);
+    }
+
+    /// Compile le noyau : lent la première fois.
+    #[test]
+    fn writable_executable_image_adds_execute_to_the_last_load_segment_only() {
+        let built = build_kernel(&[]).unwrap();
+        let patched = kernel_bytes(KernelImage::WritableExecutableSegment, &built).unwrap();
+        let before: Vec<_> = silex_elf::ElfFile::parse(&built)
+            .unwrap()
+            .segments()
+            .collect();
+        let elf = silex_elf::ElfFile::parse(&patched).unwrap();
+        let after: Vec<_> = elf.segments().collect();
+        let (last, others) = after.split_last().unwrap();
+        let original = before.last().unwrap();
+        assert!(original.flags.write && !original.flags.execute);
+        assert!(last.flags.write && last.flags.execute && last.flags.read);
+        assert_eq!(last.virt_addr, original.virt_addr);
+        assert_eq!(last.data, original.data);
+        assert_eq!(others, &before[..before.len() - 1]);
+    }
+
+    #[test]
+    fn making_a_segment_executable_needs_a_readable_load_segment() {
+        assert_eq!(make_last_load_segment_executable(&[0x7F; 16]), None);
+        assert_eq!(make_last_load_segment_executable(&[0; 64]), None);
+        assert!(kernel_bytes(KernelImage::WritableExecutableSegment, &[0; 64]).is_err());
     }
 
     #[test]

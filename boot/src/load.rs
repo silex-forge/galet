@@ -2,15 +2,17 @@
 
 use core::ptr::NonNull;
 
-use silex_boot_info::{KERNEL_BASE, PAGE_SIZE};
+use silex_boot_info::KERNEL_BASE;
 use silex_elf::Segment;
-use silex_paging::{FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, VirtAddr};
+use silex_paging::{
+    FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, plan_segment,
+};
 use uefi::boot::{self, MemoryType};
 use uefi::cstr16;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 
+use crate::BootError;
 use crate::memory::{LoadGuard, allocate_pages, page_count};
-use crate::{BootError, MapFailure};
 
 /// Contenu du fichier noyau, dans des pages `LOADER_DATA` à libérer.
 pub struct KernelFile {
@@ -98,22 +100,19 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     segment: &Segment<'_>,
     guard: &mut LoadGuard,
 ) -> Result<(), BootError> {
-    if segment.mem_size == 0 {
+    // Contrôles avant toute allocation pour ce segment (`silex-elf` ne
+    // vérifie ni sa fin ni ses droits).
+    let Some(pages) = plan_segment(
+        segment.virt_addr,
+        segment.mem_size,
+        segment.flags.write,
+        segment.flags.execute,
+        KERNEL_BASE,
+    )?
+    else {
         return Ok(());
-    }
-    if segment.virt_addr < KERNEL_BASE {
-        return Err(MapFailure::BelowKernelBase.into());
-    }
-    if segment.flags.write && segment.flags.execute {
-        return Err(MapFailure::WritableExecutable.into());
-    }
-    // `silex-elf` ne vérifie pas la fin du segment : arithmétique contrôlée.
-    let len = segment
-        .mem_size
-        .checked_next_multiple_of(PAGE_SIZE)
-        .filter(|len| segment.virt_addr.checked_add(*len).is_some())
-        .ok_or(MapFailure::BadAddress)?;
-    let virt = VirtAddr::new(segment.virt_addr).map_err(|_| MapFailure::BadAddress)?;
+    };
+    let (virt, len) = (pages.virt, pages.len);
     let size = usize::try_from(len).map_err(|_| BootError::OutOfMemory)?;
     let start = guard.allocate_kernel(len, segment.flags.write)?;
     // SAFETY: pages fraîchement allouées (`size` octets), accessibles
