@@ -5,13 +5,14 @@ use core::ptr;
 
 use silex_bootmenu::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, MAX_ENTRY_BYTES,
-    PartitionSearch, expand_file_only, expand_with_first, find_partition, is_file_only,
-    is_short_form, launch, load_from_first,
+    MediaKind, PartitionSearch, expand_file_only, expand_with_first, find_partition,
+    in_expansion_order, is_file_only, is_short_form, launch, load_connecting_once, load_from_first,
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol, SearchType};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
+use uefi::proto::media::block::BlockIO;
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{Handle, Identify, Status};
 
@@ -90,17 +91,30 @@ fn image_path<'p>(option: &LoadOption<'p>, expanded: &'p mut [u8]) -> uefi::Resu
 
 /// `LoadImage` d'une entrée qui ne nomme que son fichier (`file_only`,
 /// premier nœud « File Path ») : le fichier est cherché sur chaque volume,
-/// dans l'ordre des poignées que rend le micrologiciel, et le premier dont
-/// le chargement n'échoue pas gagne (`load_from_first`), comme le fait
-/// EDK2 pour ses propres entrées. Le chemin essayé (volume puis fichier)
-/// est écrit dans `out`, qui garde celui de l'image chargée jusqu'au
-/// retour de `StartImage`.
+/// dans l'ordre d'EDK2 (`in_expansion_order` : supports amovibles, puis
+/// fixes, puis volumes sans périphérique bloc ; dans chaque classe, l'ordre
+/// des poignées du micrologiciel), et le premier dont le chargement
+/// n'échoue pas gagne (`load_from_first`). Si aucun ne convient, tous les
+/// contrôleurs sont connectés une fois et la recherche refaite une fois
+/// (`load_connecting_once`) : avec un démarrage « rapide », le volume du
+/// fichier n'a peut-être pas encore de pilote. Le chemin essayé (volume
+/// puis fichier) est écrit dans `out`, qui garde celui de l'image chargée
+/// jusqu'au retour de `StartImage`.
 fn load_file_only(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
+    load_connecting_once(
+        || load_file_only_once(file_only, out),
+        connect_all_controllers,
+    )
+}
+
+/// Une recherche de `load_file_only`, sur les volumes présents.
+fn load_file_only_once(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))
     else {
         return (Status::NOT_FOUND.0, None);
     };
-    let volumes = handles.iter().filter_map(|&handle| volume_path(handle));
+    let by_media = handles.iter().map(|&handle| (media_kind(handle), handle));
+    let volumes = in_expansion_order(by_media).filter_map(volume_path);
     load_from_first(volumes, |volume| {
         let path = expand_file_only(volume.as_ref(), file_only, out)
             .ok()
@@ -111,6 +125,29 @@ fn load_file_only(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handle>) {
             None => (Status::INVALID_PARAMETER.0, None),
         }
     })
+}
+
+/// Support du volume `handle` : amovible ou fixe selon son périphérique
+/// bloc (`RemovableMedia`), ou sans périphérique bloc.
+fn media_kind(handle: Handle) -> MediaKind {
+    // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes qui
+    // utilisent ce protocole ne sont pas déconnectés ; seul le support est
+    // lu, pendant que le protocole est ouvert.
+    let block_io = unsafe {
+        boot::open_protocol::<BlockIO>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    };
+    match block_io {
+        Ok(block_io) if block_io.media().is_removable_media() => MediaKind::Removable,
+        Ok(_) => MediaKind::Fixed,
+        Err(_) => MediaKind::NoBlockIo,
+    }
 }
 
 /// `LoadImage` depuis `device_path`, par l'appel brut : `boot::load_image`

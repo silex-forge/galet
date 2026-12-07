@@ -600,38 +600,16 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             timeout: None,
         },
-        Scenario {
-            name: "reconnect",
-            purpose: "une partition déconnectée est retrouvée après la connexion de tous les contrôleurs",
-            kernel_features: &[],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![
-                contains(MENU_TITLE),
-                contains(&TESTOS_ENTRY),
-                // Premier lancement : testos déconnecte les pilotes de son
-                // volume (plus de système de fichiers) et rend la main…
-                contains(testos::STARTED_DISCONNECTED),
-                contains(&TESTOS_RETURNED),
-                // … relancé, il n'est trouvé qu'après la connexion de tous
-                // les contrôleurs par le chargeur.
-                contains(testos::STARTED_DISCONNECTED),
-                contains(&TESTOS_RETURNED),
-            ],
-            // Le volume de Silex est de nouveau déconnecté : le menu attend,
-            // QEMU est arrêté après les attentes.
-            exit_code: None,
-            forbids_before_input: &[],
-            forbids: vec![CANNOT_START_TESTOS.as_str(), "testos: error"],
-            testos: Some(Testos {
-                features: &["register-disconnect"],
-                on_esp: true,
-            }),
-            input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
-            max_count: &[],
-            slow: false,
-            timeout: None,
-        },
+        reconnect(
+            "reconnect",
+            "une partition déconnectée est retrouvée après la connexion de tous les contrôleurs",
+            &["register-disconnect"],
+        ),
+        reconnect(
+            "reconnect-file-only",
+            "une entrée réduite au fichier sur un volume déconnecté est lancée après la connexion de tous les contrôleurs",
+            &["register-disconnect", "register-file-only"],
+        ),
         Scenario {
             name: "large-bootorder",
             purpose: "un BootOrder de plus de 128 identifiants est lu en entier",
@@ -1012,6 +990,49 @@ fn testos_started(
     }
 }
 
+/// Scénario de reconnexion : `silex-testos`, inscrit avec
+/// `testos_features` (dont `register-disconnect`), est lancé ; il
+/// déconnecte les pilotes de son volume et rend la main ; relancé, il n'est
+/// trouvé qu'après la connexion de tous les contrôleurs par le chargeur.
+fn reconnect(
+    name: &'static str,
+    purpose: &'static str,
+    testos_features: &'static [&'static str],
+) -> Scenario {
+    Scenario {
+        name,
+        purpose,
+        kernel_features: &[],
+        boot_features: &[],
+        kernel_image: KernelImage::Built,
+        expects: vec![
+            contains(MENU_TITLE),
+            contains(&TESTOS_ENTRY),
+            // Premier lancement : testos déconnecte les pilotes de son
+            // volume (plus de système de fichiers) et rend la main…
+            contains(testos::STARTED_DISCONNECTED),
+            contains(&TESTOS_RETURNED),
+            // … relancé, il n'est trouvé qu'après la connexion de tous
+            // les contrôleurs par le chargeur.
+            contains(testos::STARTED_DISCONNECTED),
+            contains(&TESTOS_RETURNED),
+        ],
+        // Le volume de Silex est de nouveau déconnecté : le menu attend,
+        // QEMU est arrêté après les attentes.
+        exit_code: None,
+        forbids_before_input: &[],
+        forbids: vec![CANNOT_START_TESTOS.as_str(), "testos: error"],
+        testos: Some(Testos {
+            features: testos_features,
+            on_esp: true,
+        }),
+        input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
+        max_count: &[],
+        slow: false,
+        timeout: None,
+    }
+}
+
 /// Choisit `Silex test OS` dans le menu.
 fn pick_testos() -> Vec<Input> {
     vec![Input::on(MENU_TITLE, "2")]
@@ -1209,6 +1230,7 @@ mod tests {
                 "chainload-fail",
                 "returns",
                 "reconnect",
+                "reconnect-file-only",
                 "large-bootorder",
                 "self-entries",
                 "many-entries",
@@ -1486,6 +1508,20 @@ mod tests {
         // touche envoyée avant (dès la ligne du retour) serait jetée avec
         // les touches en attente.
         assert_eq!(s.input[1].trigger, "> 2. Silex test OS");
+    }
+
+    #[test]
+    fn reconnect_file_only_scenario_is_reconnect_with_a_file_only_entry() {
+        let s = named("reconnect-file-only");
+        let r = named("reconnect");
+        assert_eq!(
+            s.testos.unwrap().features,
+            ["register-disconnect", "register-file-only"]
+        );
+        assert_eq!(s.expects, r.expects);
+        assert_eq!(s.forbids, r.forbids);
+        assert_eq!(s.input, r.input);
+        assert_eq!(s.exit_code, None);
     }
 
     #[test]

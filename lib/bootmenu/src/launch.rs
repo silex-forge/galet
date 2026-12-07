@@ -54,6 +54,27 @@ pub fn load_from_first<C, I>(
     (last, None)
 }
 
+/// `LoadImage` par `load` ; en cas d'échec ([`LoadImage::Failed`]), tous
+/// les contrôleurs sont connectés une fois (`connect_all`) et `load` est
+/// essayé une seconde fois, dont le résultat est rendu. Avec un démarrage
+/// « rapide », le micrologiciel ne connecte que le périphérique de
+/// démarrage : le disque d'une entrée au chemin complet, ou le volume du
+/// fichier d'une entrée réduite au fichier, n'a peut-être pas encore de
+/// pilote (EDK2 connecte, lui, avant de charger ses propres entrées). Une
+/// image chargée, ou refusée par la politique de sécurité (poignée à
+/// décharger), est rendue aussitôt.
+pub fn load_connecting_once<I>(
+    mut load: impl FnMut() -> (usize, Option<I>),
+    connect_all: impl FnOnce(),
+) -> (usize, Option<I>) {
+    let first = load();
+    if load_image_outcome(first.0) != LoadImage::Failed {
+        return first;
+    }
+    connect_all();
+    load()
+}
+
 /// Délai, en secondes, du chien de garde que le micrologiciel arme avant de
 /// lancer une option de démarrage (spécification UEFI : 5 minutes), et que
 /// le chargeur réarme avant de lancer un autre système.
@@ -274,6 +295,71 @@ mod tests {
         assert_eq!(
             load_from_first(0..0, |_: usize| (0, Some(1u8))),
             (NOT_FOUND, None)
+        );
+    }
+
+    /// Appels enregistrés par `load_connecting_once` : chargement (avec le
+    /// code rendu) ou connexion de tous les contrôleurs.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Step {
+        Load(usize),
+        ConnectAll,
+    }
+
+    /// Lance `load_connecting_once` avec des chargements aux résultats
+    /// imposés, dans l'ordre ; rend son résultat et les appels.
+    fn connecting(results: &[(usize, Option<u8>)]) -> ((usize, Option<u8>), Vec<Step>) {
+        let steps = core::cell::RefCell::new(Vec::new());
+        let mut next = results.iter().copied();
+        let found = load_connecting_once(
+            || {
+                let result = next.next().expect("chargement de trop");
+                steps.borrow_mut().push(Step::Load(result.0));
+                result
+            },
+            || steps.borrow_mut().push(Step::ConnectAll),
+        );
+        (found, steps.into_inner())
+    }
+
+    #[test]
+    fn an_image_loaded_at_once_connects_nothing() {
+        assert_eq!(
+            connecting(&[(0, Some(7))]),
+            ((0, Some(7)), std::vec![Step::Load(0)])
+        );
+        // Refusée par la politique de sécurité : chargée, rien à chercher.
+        assert_eq!(
+            connecting(&[(SECURITY_VIOLATION, Some(7))]),
+            (
+                (SECURITY_VIOLATION, Some(7)),
+                std::vec![Step::Load(SECURITY_VIOLATION)]
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_load_connects_every_controller_once_then_loads_again() {
+        // Démarrage rapide : le contrôleur du disque n'était pas connecté.
+        assert_eq!(
+            connecting(&[(NOT_FOUND, None), (0, Some(7))]),
+            (
+                (0, Some(7)),
+                std::vec![Step::Load(NOT_FOUND), Step::ConnectAll, Step::Load(0)]
+            )
+        );
+        // Toujours introuvable : un seul nouvel essai, son code est rendu.
+        const LOAD_ERROR: usize = ERROR_BIT | 1;
+        assert_eq!(
+            connecting(&[(NOT_FOUND, None), (LOAD_ERROR, None)]),
+            (
+                (LOAD_ERROR, None),
+                std::vec![
+                    Step::Load(NOT_FOUND),
+                    Step::ConnectAll,
+                    Step::Load(LOAD_ERROR)
+                ]
+            )
         );
     }
 

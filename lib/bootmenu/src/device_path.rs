@@ -150,6 +150,37 @@ pub fn expand_file_only(
     )
 }
 
+/// Support d'un volume, pour l'ordre dans lequel une entrée réduite au
+/// fichier est cherchée.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MediaKind {
+    /// Volume sur un périphérique bloc amovible (clé USB, CD…).
+    Removable,
+    /// Volume sur un périphérique bloc fixe (disque interne).
+    Fixed,
+    /// Volume sans périphérique bloc (système de fichiers fourni autrement).
+    NoBlockIo,
+}
+
+/// Les volumes de `volumes` (support, volume) dans l'ordre où une entrée
+/// réduite au fichier les essaie, celui d'EDK2 (`BmExpandFileDevicePath`) :
+/// d'abord les supports amovibles, puis les fixes, puis les volumes sans
+/// périphérique bloc ; dans chaque classe, l'ordre donné (celui des
+/// poignées du micrologiciel). Trois passes sur `volumes`, sans allocation.
+pub fn in_expansion_order<C, I>(volumes: I) -> impl Iterator<Item = C>
+where
+    I: Iterator<Item = (MediaKind, C)> + Clone,
+{
+    [MediaKind::Removable, MediaKind::Fixed, MediaKind::NoBlockIo]
+        .into_iter()
+        .flat_map(move |kind| {
+            volumes
+                .clone()
+                .filter(move |(media, _)| *media == kind)
+                .map(|(_, volume)| volume)
+        })
+}
+
 /// Services de recherche de la partition d'un chemin court, injectés dans
 /// [`find_partition`].
 pub trait PartitionSearch {
@@ -661,6 +692,29 @@ mod tests {
             expand_file_only(&partition(5), &file_only(), &mut small),
             Err(LoadOptionError::BufferTooSmall)
         );
+    }
+
+    #[test]
+    fn file_only_volumes_are_tried_removable_then_fixed_then_without_block_io() {
+        use MediaKind::{Fixed, NoBlockIo, Removable};
+        let volumes = [
+            (NoBlockIo, 1),
+            (Fixed, 2),
+            (Removable, 3),
+            (Fixed, 4),
+            (NoBlockIo, 5),
+            (Removable, 6),
+        ];
+        let order: Vec<i32> = in_expansion_order(volumes.iter().copied()).collect();
+        // Ordre d'EDK2 (`BmExpandFileDevicePath`), stable dans chaque classe.
+        assert_eq!(order, [3, 6, 2, 4, 1, 5]);
+        assert_eq!(
+            in_expansion_order(core::iter::empty::<(MediaKind, i32)>()).count(),
+            0
+        );
+        // Chaque volume une fois, quelle que soit sa classe.
+        let one: Vec<i32> = in_expansion_order([(Fixed, 9)].into_iter()).collect();
+        assert_eq!(one, [9]);
     }
 
     #[test]
