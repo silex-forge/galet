@@ -5,15 +5,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use silex_boot_info::KERNEL_PATH;
+use silex_bootmenu::{FALLBACK_LOADER_PATH, testos};
+
 use crate::check::workspace_root;
 use crate::env;
 
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const BOOT_TARGET: &str = "x86_64-unknown-uefi";
-/// Chemin de démarrage par défaut d'un support amovible x86_64.
-const BOOT_PATH: &str = "EFI/BOOT/BOOTX64.EFI";
-/// Emplacement de `silex-testos`, désigné par l'entrée `Boot0100`.
-const TESTOS_PATH: &str = "EFI/testos/testos.efi";
+
+/// Chemin relatif à la racine de l'ESP (séparateur `/`) d'un chemin UEFI
+/// (depuis la racine du volume, séparateur `\`) : les chemins de l'ESP
+/// n'ont ainsi qu'une définition, celle que lisent le chargeur et le
+/// micrologiciel.
+fn esp_path(uefi_path: &str) -> String {
+    uefi_path.trim_start_matches('\\').replace('\\', "/")
+}
 
 /// Échoue clairement si le dossier `<dir>/Cargo.toml` est absent de `root`.
 fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
@@ -238,16 +245,21 @@ pub fn assemble_esp(
     testos: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
     let kernel = kernel_bytes(image, kernel)?;
-    let mut files = vec![(BOOT_PATH, boot), ("silex/kernel.elf", kernel.as_slice())];
+    let (boot_path, kernel_path) = (esp_path(FALLBACK_LOADER_PATH), esp_path(KERNEL_PATH));
+    let testos_path = esp_path(testos::FILE_PATH);
+    let mut files = vec![
+        (boot_path.as_str(), boot),
+        (kernel_path.as_str(), kernel.as_slice()),
+    ];
     if let Some(testos) = testos {
-        files.push((TESTOS_PATH, testos));
+        files.push((testos_path.as_str(), testos));
     }
     write_esp(esp_dir, &files)
 }
 
 /// Assemble l'ESP d'inscription : `silex-testos` en `EFI/BOOT/BOOTX64.EFI`.
 pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
-    write_esp(esp_dir, &[(BOOT_PATH, testos)])
+    write_esp(esp_dir, &[(&esp_path(FALLBACK_LOADER_PATH), testos)])
 }
 
 #[cfg(test)]
@@ -284,6 +296,13 @@ mod tests {
         );
         // Un modèle hérité contraire est suivi du nôtre : le dernier gagne.
         assert!(kernel_rustflags(None, Some("-C relocation-model=pic")).ends_with(STATIC));
+    }
+
+    #[test]
+    fn esp_paths_come_from_the_uefi_paths() {
+        assert_eq!(esp_path(FALLBACK_LOADER_PATH), "EFI/BOOT/BOOTX64.EFI");
+        assert_eq!(esp_path(KERNEL_PATH), "silex/kernel.elf");
+        assert_eq!(esp_path(testos::FILE_PATH), "EFI/testos/testos.efi");
     }
 
     #[test]

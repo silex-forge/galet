@@ -101,13 +101,22 @@ pub fn launch<S: ImageServices>(services: &mut S) -> Launch {
     }
 }
 
-/// Écrit la ligne qui suit le lancement de `label` :
-/// `boot: error: cannot start <label>` s'il n'a pas démarré,
-/// `boot: <label> returned` s'il a rendu la main.
-pub fn write_launch_outcome(out: &mut impl fmt::Write, launch: Launch, label: &str) -> fmt::Result {
-    match launch {
-        Launch::NotStarted => writeln!(out, "boot: error: cannot start {label}"),
-        Launch::Returned => writeln!(out, "boot: {label} returned"),
+/// Ligne (sans fin de ligne) que le chargeur écrit après le lancement de
+/// l'entrée `label` : `boot: error: cannot start <label>` si elle n'a pas
+/// démarré, `boot: <label> returned` si elle a rendu la main. La seule
+/// définition de ces textes : le chargeur l'écrit, `xtask` l'attend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchOutcome<'a> {
+    pub launch: Launch,
+    pub label: &'a str,
+}
+
+impl fmt::Display for LaunchOutcome<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.launch {
+            Launch::NotStarted => write!(f, "boot: error: cannot start {}", self.label),
+            Launch::Returned => write!(f, "boot: {} returned", self.label),
+        }
     }
 }
 
@@ -116,26 +125,28 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use std::string::String;
+    use std::string::{String, ToString};
     use std::vec::Vec;
 
     fn line(launch: Launch) -> String {
-        let mut out = String::new();
-        write_launch_outcome(&mut out, launch, "Silex test OS").unwrap();
-        out
+        LaunchOutcome {
+            launch,
+            label: "Silex test OS",
+        }
+        .to_string()
     }
 
     #[test]
     fn a_failed_launch_is_an_error() {
         assert_eq!(
             line(Launch::NotStarted),
-            "boot: error: cannot start Silex test OS\n"
+            "boot: error: cannot start Silex test OS"
         );
     }
 
     #[test]
     fn an_image_that_returned_is_not_an_error() {
-        assert_eq!(line(Launch::Returned), "boot: Silex test OS returned\n");
+        assert_eq!(line(Launch::Returned), "boot: Silex test OS returned");
     }
 
     /// Appel enregistré par [`Fake`].

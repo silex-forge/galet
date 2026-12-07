@@ -11,8 +11,8 @@ use silex_boot_info::{
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, PhysmapPage, RamRange, RamRanges, Table, TableAccess, VirtAddr,
-    physmap_page, uses_five_level_paging, visit_tables,
+    PageFlags, PageSize, PhysAddr, PhysmapPage, RamRange, RamRanges, TABLE_ENTRIES, Table,
+    TableAccess, VirtAddr, physmap_page, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
@@ -81,7 +81,8 @@ impl TableAccess for IdentityTables {
     }
 }
 
-/// Nouvelle table racine : mise à zéro, puis entrées 0 à 255 recopiées de
+/// Nouvelle table racine : mise à zéro, puis entrées de la moitié basse
+/// (0 à `LOWER_HALF_ENTRIES - 1`) recopiées de
 /// la racine du firmware (le chargeur reste projeté après le changement de
 /// `CR3`). Refuse un firmware en pagination à 5 niveaux, dont la racine
 /// n'est pas une table de niveau 4.
@@ -93,11 +94,11 @@ pub fn new_root(
         return Err(BootError::UnsupportedPagingMode);
     }
     let root = frames.allocate_frame().ok_or(BootError::OutOfMemory)?;
-    let mut lower_half = [0u64; 256];
-    lower_half.copy_from_slice(&tables.table(handoff::current_root())[..256]);
+    let mut lower_half = [0u64; LOWER_HALF_ENTRIES];
+    lower_half.copy_from_slice(&tables.table(handoff::current_root())[..LOWER_HALF_ENTRIES]);
     let table = tables.table(root);
     table.fill(0);
-    table[..256].copy_from_slice(&lower_half);
+    table[..LOWER_HALF_ENTRIES].copy_from_slice(&lower_half);
     Ok(root)
 }
 
@@ -211,9 +212,12 @@ impl Drop for LoadGuard {
             // Moitié haute seulement : la moitié basse désigne les tables du
             // firmware. Chaque table est rendue après ses filles, donc après
             // sa dernière lecture.
-            visit_tables(&mut tables, root, LOWER_HALF_ENTRIES..512, &mut |frame| {
-                free_frame(frame)
-            });
+            visit_tables(
+                &mut tables,
+                root,
+                LOWER_HALF_ENTRIES..TABLE_ENTRIES,
+                &mut |frame| free_frame(frame),
+            );
             free_frame(root);
         }
         for range in self.kernel_ranges() {

@@ -3,10 +3,7 @@
 use core::arch::asm;
 
 use silex_boot_info::KERNEL_STACK_TOP;
-use silex_paging::PhysAddr;
-
-/// Bits 12..=51 de `CR3` : adresse physique de la table racine.
-const CR3_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+use silex_paging::{PhysAddr, root_from_cr3};
 
 /// Table racine active (celle du firmware tant que le noyau n'est pas lancé).
 pub fn current_root() -> PhysAddr {
@@ -14,7 +11,7 @@ pub fn current_root() -> PhysAddr {
     // SAFETY: lecture de `CR3`, sans effet de bord, permise au niveau 0 où
     // s'exécute une application UEFI.
     unsafe { asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)) };
-    PhysAddr::new(cr3 & CR3_ADDR_MASK)
+    root_from_cr3(cr3)
 }
 
 /// Valeur courante de `CR4`.

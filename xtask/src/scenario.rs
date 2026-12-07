@@ -3,17 +3,21 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use silex_boot_info::{QEMU_EXIT_FAILURE, QEMU_EXIT_SUCCESS, qemu_exit_status};
 use silex_bootmenu::{
-    FIRMWARE_WATCHDOG_SECS, Launch, MENU_TIMEOUT_TICKS, TICK_MS, testos, write_launch_outcome,
+    COUNTDOWN_PREFIX, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MENU_TIMEOUT_TICKS,
+    MENU_TITLE, TICK_MS, testos,
 };
 
 use crate::build::KernelImage;
 use crate::runner::{Input, RunEnd};
 
-/// Code de sortie QEMU après une écriture de `0x10` sur `isa-debug-exit`.
-pub const EXIT_SUCCESS: i32 = 33;
-/// Code de sortie QEMU après une écriture de `0x11` sur `isa-debug-exit`.
-pub const EXIT_FAILURE: i32 = 35;
+/// Code de sortie QEMU après l'écriture de `QEMU_EXIT_SUCCESS` sur
+/// `isa-debug-exit` (33).
+pub const EXIT_SUCCESS: i32 = qemu_exit_status(QEMU_EXIT_SUCCESS);
+/// Code de sortie QEMU après l'écriture de `QEMU_EXIT_FAILURE` sur
+/// `isa-debug-exit` (35).
+pub const EXIT_FAILURE: i32 = qemu_exit_status(QEMU_EXIT_FAILURE);
 /// Code de sortie QEMU après une triple faute, avec `-no-reboot` : la
 /// demande de redémarrage devient un arrêt ordinaire.
 pub const EXIT_TRIPLE_FAULT: i32 = 0;
@@ -211,9 +215,6 @@ pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
 /// Ligne du noyau : l'alias du trou VGA (`0xA0000`, jamais de la mémoire
 /// vive) n'est pas dans la projection physique.
 pub const NON_RAM_UNMAPPED: &str = "paging: physmap excludes non-RAM (0xa0000 unmapped)";
-
-/// Titre du menu de démarrage ; sert aussi de déclencheur à `input`.
-pub const MENU_TITLE: &str = "Silex boot menu";
 
 fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
@@ -532,7 +533,7 @@ const WATCHDOG_WAIT: Duration = Duration::from_secs(330);
 
 /// Début de la ligne du compte à rebours du menu, quelle que soit l'entrée
 /// sélectionnée.
-const COUNTDOWN: &str = "Booting ";
+const COUNTDOWN: &str = COUNTDOWN_PREFIX;
 /// Attente au-delà du compte à rebours du menu (3 s) : un menu qui l'aurait
 /// relancé aurait déjà démarré Silex.
 const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64 * TICK_MS + 1000);
@@ -541,18 +542,18 @@ const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64
 /// de sélection.
 static TESTOS_ENTRY: LazyLock<String> = LazyLock::new(|| format!("2. {}", testos::DESCRIPTION));
 /// Ligne du chargeur quand `silex-testos` n'a pas pu être lancé.
-static CANNOT_START_TESTOS: LazyLock<String> =
-    LazyLock::new(|| launch_line(Launch::NotStarted, testos::DESCRIPTION));
+static CANNOT_START_TESTOS: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::NotStarted));
 /// Ligne du chargeur quand `silex-testos` a rendu la main.
-static TESTOS_RETURNED: LazyLock<String> =
-    LazyLock::new(|| launch_line(Launch::Returned, testos::DESCRIPTION));
+static TESTOS_RETURNED: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::Returned));
 
-/// Ligne écrite par le chargeur après le lancement de `label`, telle que
-/// la produit `silex_bootmenu::write_launch_outcome` (sans fin de ligne).
-fn launch_line(launch: Launch, label: &str) -> String {
-    let mut line = String::new();
-    write_launch_outcome(&mut line, launch, label).expect("écriture dans une String");
-    line.trim_end().to_string()
+/// Ligne écrite par le chargeur après le lancement de `silex-testos`
+/// (`silex_bootmenu::LaunchOutcome`, la seule définition de ce texte).
+fn testos_outcome(launch: Launch) -> String {
+    LaunchOutcome {
+        launch,
+        label: testos::DESCRIPTION,
+    }
+    .to_string()
 }
 
 /// Choisit `Silex test OS` dans le menu.

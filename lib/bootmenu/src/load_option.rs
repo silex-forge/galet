@@ -10,10 +10,15 @@ const ATTR_HIDDEN: u32 = 1 << 3;
 const HEADER_SIZE: usize = 6;
 /// Taille de l'en-tête d'un nœud de chemin de périphérique.
 const NODE_HEADER_SIZE: usize = 4;
-pub(crate) const TYPE_MEDIA: u8 = 0x04;
-const SUBTYPE_FILE_PATH: u8 = 0x04;
+/// Type des nœuds « Media » d'un chemin de périphérique.
+pub const TYPE_MEDIA: u8 = 0x04;
+/// Sous-type « File Path » des nœuds « Media ».
+pub const SUBTYPE_FILE_PATH: u8 = 0x04;
 const TYPE_END: u8 = 0x7F;
 const SUBTYPE_END: u8 = 0xFF;
+/// Nœud de fin de chemin complet, sous sa forme canonique (type `0x7F`,
+/// sous-type `0xFF`, longueur 4).
+pub const END_NODE: [u8; 4] = [TYPE_END, SUBTYPE_END, 0x04, 0x00];
 
 /// Une entrée de démarrage du micrologiciel, empruntant le tampon lu.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

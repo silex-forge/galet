@@ -27,16 +27,19 @@ pub use device_path::{
     same_partition,
 };
 pub use launch::{
-    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadImage, SECURITY_VIOLATION, launch,
-    load_image_outcome, write_launch_outcome,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, SECURITY_VIOLATION,
+    launch, load_image_outcome,
 };
 pub use load_option::{
-    FALLBACK_LOADER_PATH, LoadOption, LoadOptionError, OwnImage, description_to_ascii,
-    file_path_of, is_bootable_entry, parse_load_option,
+    END_NODE, FALLBACK_LOADER_PATH, LoadOption, LoadOptionError, OwnImage, SUBTYPE_FILE_PATH,
+    TYPE_MEDIA, description_to_ascii, file_path_of, is_bootable_entry, parse_load_option,
 };
 pub use menu::{
     Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, MenuView, Outcome,
     Redraw, TICK_MS, key_from_uefi, redraw,
 };
-pub use render::{MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown, render_menu};
+pub use render::{
+    COUNTDOWN_PREFIX, MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown,
+    render_menu,
+};
 pub use wait::{TickSource, Wake, wait_key_or_tick};

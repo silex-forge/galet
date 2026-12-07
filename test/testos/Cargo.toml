@@ -29,6 +29,7 @@ register-large-bootorder = []
 register-self-entries = []
 
 [dependencies]
+silex-boot-info = { path = "../../lib/boot-info" }
 silex-bootmenu = { path = "../../lib/bootmenu" }
 uefi = { version = "0.42.0", default-features = false }
 

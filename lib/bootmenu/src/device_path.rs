@@ -4,12 +4,10 @@
 //! ne les résout pas : il faut les développer à partir du chemin complet de
 //! la partition correspondante.
 
-use crate::load_option::{LoadOptionError, TYPE_MEDIA, next_node};
+use crate::load_option::{END_NODE, LoadOptionError, TYPE_MEDIA, next_node};
 
 /// Sous-type « Hard Drive » des nœuds « Media ».
 const SUBTYPE_HARD_DRIVE: u8 = 0x01;
-/// Nœud de fin de chemin complet, écrit sous sa forme canonique.
-const END_NODE: [u8; 4] = [0x7F, 0xFF, 0x04, 0x00];
 
 /// Octets bruts (en-tête compris) du premier nœud de `list` et le reste ;
 /// `None` en fin de liste, au nœud de fin ou sur un nœud malformé.

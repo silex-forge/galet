@@ -8,6 +8,11 @@ use core::ops::Range;
 /// Description de l'entrée `Boot0100` que `silex-testos` inscrit.
 pub const DESCRIPTION: &str = "Silex test OS";
 
+/// Fichier de `silex-testos` sur l'ESP de l'exécution vérifiée, à la
+/// manière UEFI (depuis la racine du volume, séparateur `\`) : désigné par
+/// `Boot0100`, placé là par `xtask`.
+pub const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
+
 /// Identifiants des entrées inactives que `silex-testos` ajoute à
 /// `BootOrder`, avant `Boot0100`, avec `register-large-bootorder` :
 /// `BootOrder` dépasse alors les 128 identifiants du tampon sur la pile du

@@ -32,13 +32,15 @@ use core::arch::asm;
 use core::ops::Range;
 use core::panic::PanicInfo;
 
+use silex_boot_info::{QEMU_EXIT_FAILURE, QEMU_EXIT_PORT, QEMU_EXIT_SUCCESS};
 use silex_bootmenu::testos::{
-    BOOT_ORDER_HOLDS, DESCRIPTION, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
+    BOOT_ORDER_HOLDS, DESCRIPTION, FILE_PATH, PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE,
     STARTED_MISSING, STARTED_OK, STARTED_RETURNING,
 };
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, FALLBACK_LOADER_PATH, VariableRead, ascii_to_utf16le, boot_order_ids,
-    boot_variable_name, hard_drive_node, other_partition, read_growing,
+    BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
+    VariableRead, ascii_to_utf16le, boot_order_ids, boot_variable_name, hard_drive_node,
+    other_partition, read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;
@@ -46,25 +48,17 @@ use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
 use uefi::{CStr16, Status, cstr16, entry, println};
 
-/// Port d'E/S du périphérique `isa-debug-exit` de QEMU.
-const EXIT_PORT: u16 = 0xf4;
-/// Valeur écrite pour un arrêt réussi (QEMU sort avec le code 33).
-const EXIT_SUCCESS: u32 = 0x10;
-/// Valeur écrite pour un arrêt en échec (QEMU sort avec le code 35).
-const EXIT_FAILURE: u32 = 0x11;
 /// Identifiant de l'entrée inscrite (variable `Boot0100`).
 const BOOT_ID: u16 = 0x0100;
-const BOOT_VARIABLE: &CStr16 = cstr16!("Boot0100");
 /// Entrées inscrites, après `Boot0100`, avec `register-self-entries` :
 /// `Boot0101` (Silex de cette partition, à cacher) et `Boot0102` (le même
 /// fichier sur une autre partition, à proposer).
 const SELF_IDS: Range<u16> = 0x0101..0x0103;
-const SELF_HERE_VARIABLE: &CStr16 = cstr16!("Boot0101");
-const SELF_ELSEWHERE_VARIABLE: &CStr16 = cstr16!("Boot0102");
+const SELF_HERE_ID: u16 = SELF_IDS.start;
+const SELF_ELSEWHERE_ID: u16 = SELF_IDS.start + 1;
 /// Taille maximale du nœud « Hard Drive » forgé (42 octets selon UEFI).
 const PARTITION_MAX: usize = 64;
 const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
-const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
 /// Options de chargement (UTF-16LE sans zéro final) qui font arrêter QEMU.
 const OPTIONS_EXIT: &str = "silex-testos";
 /// Options de chargement qui font rendre la main au lanceur.
@@ -82,14 +76,12 @@ const OPTION_MAX: usize = 1024;
 const OPTIONS_MAX: usize = 64;
 /// Description des entrées de rembourrage.
 const PADDING_DESCRIPTION: &str = "Silex padding";
-/// Nœud « Media / File Path » (type 4, sous-type 4).
-const FILE_PATH_NODE: [u8; 2] = [0x04, 0x04];
-/// Nœud de fin de chemin de périphérique (type 0x7F, sous-type 0xFF, 4 octets).
-const END_NODE: [u8; 4] = [0x7F, 0xFF, 0x04, 0x00];
+/// En-tête (type, sous-type) d'un nœud « Media / File Path ».
+const FILE_PATH_NODE: [u8; 2] = [TYPE_MEDIA, SUBTYPE_FILE_PATH];
 
 #[entry]
 fn main() -> Status {
-    let code = if variable_exists(BOOT_VARIABLE) {
+    let code = if variable_exists(BOOT_ID) {
         if received_options(OPTIONS_RETURN) {
             println!("{STARTED_RETURNING}");
             return Status::SUCCESS;
@@ -100,17 +92,17 @@ fn main() -> Status {
             println!("{STARTED_MISSING}");
         }
         report_boot_order_size();
-        EXIT_SUCCESS
+        QEMU_EXIT_SUCCESS
     } else {
         match register() {
             Ok(()) => {
                 println!("{REGISTERED}");
                 report_boot_order_size();
-                EXIT_SUCCESS
+                QEMU_EXIT_SUCCESS
             }
             Err(err) => {
                 println!("testos: error: cannot register ({:?})", err.status());
-                EXIT_FAILURE
+                QEMU_EXIT_FAILURE
             }
         }
     };
@@ -136,9 +128,22 @@ fn boot_variable_attributes() -> VariableAttributes {
         | VariableAttributes::RUNTIME_ACCESS
 }
 
-fn variable_exists(name: &CStr16) -> bool {
+/// Exécute `f` avec le nom de la variable `Boot####` d'identifiant `id`
+/// (voir `boot_variable_name`).
+fn with_boot_variable<R>(id: u16, f: impl FnOnce(&CStr16) -> uefi::Result<R>) -> uefi::Result<R> {
+    let name = boot_variable_name(id);
+    f(CStr16::from_u16_with_nul(&name).map_err(|_| Status::INVALID_PARAMETER)?)
+}
+
+/// Vrai si la variable `Boot####` d'identifiant `id` existe.
+fn variable_exists(id: u16) -> bool {
     let mut probe = [0; 1];
-    match runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut probe) {
+    let read = with_boot_variable(id, |name| {
+        runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut probe)
+            .map(|_| ())
+            .map_err(|err| err.status().into())
+    });
+    match read {
         Ok(_) => true,
         Err(err) => err.status() == Status::BUFFER_TOO_SMALL,
     }
@@ -166,26 +171,14 @@ fn received_options(text: &str) -> bool {
 /// de `SELF_IDS` avec `register-self-entries`.
 fn register() -> uefi::Result {
     with_own_partition(|partition| {
-        write_entry(
-            BOOT_VARIABLE,
-            DESCRIPTION,
-            partition,
-            FILE_PATH,
-            OPTIONAL_DATA,
-        )?;
+        write_entry(BOOT_ID, DESCRIPTION, partition, FILE_PATH, OPTIONAL_DATA)?;
         if cfg!(feature = "register-self-entries") {
-            write_entry(
-                SELF_HERE_VARIABLE,
-                SELF_HERE,
-                partition,
-                FALLBACK_LOADER_PATH,
-                "",
-            )?;
+            write_entry(SELF_HERE_ID, SELF_HERE, partition, FALLBACK_LOADER_PATH, "")?;
             let mut forged = [0; PARTITION_MAX];
             let len = other_partition(partition, &mut forged).ok_or(Status::BUFFER_TOO_SMALL)?;
             let forged = forged.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
             write_entry(
-                SELF_ELSEWHERE_VARIABLE,
+                SELF_ELSEWHERE_ID,
                 SELF_ELSEWHERE,
                 forged,
                 FALLBACK_LOADER_PATH,
@@ -205,11 +198,11 @@ fn register() -> uefi::Result {
     Ok(())
 }
 
-/// Écrit dans `variable` une entrée active, en forme courte (`partition`
-/// puis `file_path`), de description `description` et de données
-/// optionnelles `optional_data`.
+/// Écrit dans la variable `Boot####` d'identifiant `id` une entrée active,
+/// en forme courte (`partition` puis `file_path`), de description
+/// `description` et de données optionnelles `optional_data`.
 fn write_entry(
-    variable: &CStr16,
+    id: u16,
     description: &str,
     partition: &[u8],
     file_path: &str,
@@ -224,12 +217,14 @@ fn write_entry(
         optional_data,
     )?;
     let option = option.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
-    runtime::set_variable(
-        variable,
-        &VariableVendor::GLOBAL_VARIABLE,
-        boot_variable_attributes(),
-        option,
-    )
+    with_boot_variable(id, |name| {
+        runtime::set_variable(
+            name,
+            &VariableVendor::GLOBAL_VARIABLE,
+            boot_variable_attributes(),
+            option,
+        )
+    })
 }
 
 /// Écrit une entrée `Boot####` inactive (sans chemin) pour chaque
@@ -248,14 +243,14 @@ fn write_padding_entries() -> uefi::Result {
     let len = out.len;
     let option = option.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?;
     for id in PADDING_IDS {
-        let name = boot_variable_name(id);
-        let name = CStr16::from_u16_with_nul(&name).map_err(|_| Status::INVALID_PARAMETER)?;
-        runtime::set_variable(
-            name,
-            &VariableVendor::GLOBAL_VARIABLE,
-            boot_variable_attributes(),
-            option,
-        )?;
+        with_boot_variable(id, |name| {
+            runtime::set_variable(
+                name,
+                &VariableVendor::GLOBAL_VARIABLE,
+                boot_variable_attributes(),
+                option,
+            )
+        })?;
     }
     Ok(())
 }
@@ -449,7 +444,7 @@ fn exit_qemu(code: u32) -> ! {
     // SAFETY: écriture 32 bits sur un port d'E/S, sans accès mémoire ni pile ;
     // une application UEFI s'exécute en anneau 0.
     unsafe {
-        asm!("out dx, eax", in("dx") EXIT_PORT, in("eax") code, options(nomem, nostack, preserves_flags));
+        asm!("out dx, eax", in("dx") QEMU_EXIT_PORT, in("eax") code, options(nomem, nostack, preserves_flags));
     }
     halt()
 }

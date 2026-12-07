@@ -6,6 +6,9 @@ use crate::menu::Menu;
 
 /// Titre affiché en tête du menu.
 pub const MENU_TITLE: &str = "Silex boot menu";
+/// Début de la ligne du compte à rebours, quelle que soit l'entrée
+/// sélectionnée.
+pub const COUNTDOWN_PREFIX: &str = "Booting ";
 
 /// Écrit le menu complet, une ligne par entrée (`Silex <version>` puis
 /// `others`, l'entrée sélectionnée précédée de `> `, les autres de deux
@@ -31,7 +34,7 @@ pub fn render_countdown(out: &mut impl fmt::Write, menu: &Menu) -> fmt::Result {
     match menu.seconds_left() {
         Some(seconds) => writeln!(
             out,
-            "Booting {} in {seconds} s - press a number",
+            "{COUNTDOWN_PREFIX}{} in {seconds} s - press a number",
             menu.selected() + 1
         ),
         None => Ok(()),

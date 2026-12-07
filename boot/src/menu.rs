@@ -5,14 +5,15 @@
 //! prise par `silex-bootmenu` ; ce module ne fait que les entrées-sorties
 //! UEFI. Une entrée illisible est ignorée : le menu ne bloque jamais Silex.
 
+use core::fmt::Write;
 use core::time::Duration;
 
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, Event, FALLBACK_LOADER_PATH, Key, Launch, LoadOption, MAX_OTHER_ENTRIES,
-    MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource, VariableRead, Wake,
-    ascii_to_utf16le, boot_order_ids, boot_variable_name, description_to_ascii, file_path_of,
-    hard_drive_node, is_bootable_entry, key_from_uefi, parse_load_option, read_growing, redraw,
-    render_countdown, render_menu, write_launch_outcome,
+    BOOT_ORDER_MAX_BYTES, Event, FALLBACK_LOADER_PATH, Key, Launch, LaunchOutcome, LoadOption,
+    MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource,
+    VariableRead, Wake, ascii_to_utf16le, boot_order_ids, boot_variable_name, description_to_ascii,
+    file_path_of, hard_drive_node, is_bootable_entry, key_from_uefi, parse_load_option,
+    read_growing, redraw, render_countdown, render_menu,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -100,7 +101,11 @@ pub fn run(version: &str) {
             .option()
             .map_or(Launch::NotStarted, |option| chainload::start(&option));
         system::with_stdout(|out| {
-            let _ = write_launch_outcome(out, launch, entry.label());
+            let outcome = LaunchOutcome {
+                launch,
+                label: entry.label(),
+            };
+            let _ = writeln!(out, "{outcome}");
         });
         // Sélection laissée sur l'entrée essayée : `Entrée` la relance.
         menu = Menu::after_launch(entries.count + 1, choice);
