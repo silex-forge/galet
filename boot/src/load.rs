@@ -4,14 +4,12 @@ use core::ptr::NonNull;
 
 use silex_boot_info::{KERNEL_BASE, PAGE_SIZE};
 use silex_elf::Segment;
-use silex_paging::{
-    FrameAllocator, KernelRange, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, VirtAddr,
-};
+use silex_paging::{FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, VirtAddr};
 use uefi::boot::{self, MemoryType};
 use uefi::cstr16;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 
-use crate::memory::{KERNEL_MEMORY, allocate_pages, page_count};
+use crate::memory::{LoadGuard, allocate_pages, page_count};
 use crate::{BootError, MapFailure};
 
 /// Contenu du fichier noyau, dans des pages `LOADER_DATA` à libérer.
@@ -93,14 +91,15 @@ fn file_len(file: &mut RegularFile) -> Result<usize, BootError> {
 }
 
 /// Copie un segment dans des pages du noyau (reste mis à zéro jusqu'à la fin
-/// de la dernière page) et le projette avec ses permissions. Renvoie la
-/// plage physique occupée (`None` pour un segment vide).
+/// de la dernière page) et le projette avec ses permissions. Les pages sont
+/// inscrites dans `guard` avec leurs droits.
 pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
     segment: &Segment<'_>,
-) -> Result<Option<KernelRange>, BootError> {
+    guard: &mut LoadGuard,
+) -> Result<(), BootError> {
     if segment.mem_size == 0 {
-        return Ok(None);
+        return Ok(());
     }
     if segment.virt_addr < KERNEL_BASE {
         return Err(MapFailure::BelowKernelBase.into());
@@ -115,10 +114,9 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
         .filter(|len| segment.virt_addr.checked_add(*len).is_some())
         .ok_or(MapFailure::BadAddress)?;
     let virt = VirtAddr::new(segment.virt_addr).map_err(|_| MapFailure::BadAddress)?;
-    let pages = usize::try_from(len / PAGE_SIZE).map_err(|_| BootError::OutOfMemory)?;
-    let start = allocate_pages(KERNEL_MEMORY, pages)?;
     let size = usize::try_from(len).map_err(|_| BootError::OutOfMemory)?;
-    // SAFETY: `pages` pages fraîchement allouées (`size` octets), accessibles
+    let start = guard.allocate_kernel(len, segment.flags.write)?;
+    // SAFETY: pages fraîchement allouées (`size` octets), accessibles
     // par la projection identité du firmware, non partagées.
     let memory = unsafe { core::slice::from_raw_parts_mut(start.as_ptr(), size) };
     let (data, rest) = memory.split_at_mut(segment.data.len());
@@ -133,9 +131,5 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     };
     let phys = PhysAddr::new(start.as_ptr() as u64);
     mapper.map_range(virt, phys, len, PageSize::Size4K, flags)?;
-    Ok(Some(KernelRange {
-        start: phys,
-        len,
-        writable: flags.writable,
-    }))
+    Ok(())
 }

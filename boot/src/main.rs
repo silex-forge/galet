@@ -26,7 +26,7 @@ use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{Status, entry, println};
 
-use memory::{IdentityTables, KernelRanges, UefiFrames};
+use memory::{IdentityTables, LoadGuard, UefiFrames};
 
 /// Échec du chargement ; affiché `boot: error: <texte>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,35 +115,45 @@ fn boot() -> Result<Infallible, BootError> {
     let file = load::read_kernel_file()?;
     let elf = ElfFile::parse(file.bytes()).map_err(BootError::Elf)?;
 
+    // Déclaré avant le `Mapper` : détruit après lui, il rend toutes les
+    // pages allouées si une étape échoue.
+    let mut guard = LoadGuard::new();
     let mut frames = UefiFrames;
-    let mut tables = IdentityTables;
+    // SAFETY: services de démarrage actifs jusqu'à `exit_boot_services`,
+    // après la dernière utilisation de `tables` ; le firmware projette la
+    // mémoire à l'identique ; seuls la racine du firmware, les trames de
+    // `UefiFrames` et les tables qu'elles désignent sont passées à `table`
+    // (par `new_root` et le `Mapper`), sans autre emprunt Rust.
+    let mut tables = unsafe { IdentityTables::new() };
     let root = memory::new_root(&mut frames, &mut tables)?;
+    guard.set_root(root);
     let mut mapper = Mapper::new(root, &mut frames, &mut tables);
-    let mut kernel = KernelRanges::new();
     for segment in elf.segments() {
-        if let Some(range) = load::load_and_map_segment(&mut mapper, &segment)? {
-            kernel.push(range)?;
-        }
+        load::load_and_map_segment(&mut mapper, &segment, &mut guard)?;
     }
     let entry = elf.entry();
     drop(file);
-    kernel.push(memory::map_stack(&mut mapper)?)?;
-    memory::map_physical_memory(&mut mapper, memory::highest_physical_address()?, &kernel)?;
+    memory::map_stack(&mut mapper, &mut guard)?;
+    let physmap_end = memory::physical_memory_end()?;
+    memory::map_physical_memory(&mut mapper, physmap_end, guard.kernel_ranges())?;
 
     let framebuffer = framebuffer();
     let rsdp = rsdp();
-    let handoff = memory::allocate_handoff_area()?;
+    let handoff = memory::allocate_handoff_area(&mut guard)?;
 
+    // Plus aucun échec possible : tout ce qui a été alloué revient au noyau.
+    guard.keep();
     // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
     // (ni affichage, ni allocation) ; la carte rendue est lue tout de suite.
     let map = unsafe { boot::exit_boot_services(None) };
-    let regions_len = handoff.fill_regions(&map);
+    let regions = handoff.fill_regions(&map);
     let info = BootInfo {
         magic: BOOT_INFO_MAGIC,
         version: BOOT_INFO_VERSION,
+        truncated: regions.truncated,
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
-        regions_len,
+        regions_len: regions.len as u64,
         framebuffer,
         rsdp,
     };

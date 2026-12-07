@@ -151,7 +151,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids: &[MENU_TITLE],
+            forbids: &[MENU_TITLE, "memory: map truncated"],
             register_testos: false,
             input: None,
         },
@@ -315,6 +315,15 @@ mod tests {
                 "lowhalf-segment"
             ]
         );
+    }
+
+    #[test]
+    fn boot_scenario_forbids_a_truncated_memory_map() {
+        let boot = named("boot");
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
+                   paging: lower half unmapped\nboot: ok\n";
+        let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
+        assert!(err.contains("memory: map truncated"), "{err}");
     }
 
     #[test]
