@@ -115,15 +115,18 @@ fn firmware(scenario: &Scenario) -> io::Result<Firmware> {
     })
 }
 
-/// Commande QEMU démarrant `esp` avec `firmware`.
-fn qemu_command(firmware: &Firmware, esp: &Path, headless: bool) -> Command {
-    let kvm = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
+/// Commande QEMU démarrant `esp` avec `firmware` ; KVM s'il est utilisable
+/// et que `SILEX_NO_KVM` ne l'écarte pas.
+fn qemu_command(firmware: &Firmware, esp: &Path, headless: bool) -> io::Result<Command> {
+    let kvm_usable = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
+    let kvm = qemu::use_kvm(std::env::var(qemu::ENV_NO_KVM).ok().as_deref(), kvm_usable)
+        .map_err(io::Error::other)?;
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
         .kvm(kvm);
     let mut cmd = Command::new("qemu-system-x86_64");
     cmd.args(qemu.args());
-    cmd
+    Ok(cmd)
 }
 
 /// Rapport d'échec : raison, délai éventuel et sortie série complète.
@@ -148,7 +151,7 @@ fn run_window() -> io::Result<()> {
     let boot = build::build_boot()?;
     let scenario = boot_scenario();
     let esp = build_scenario_esp(&scenario, &boot, None)?;
-    let status = qemu_command(&firmware(&scenario)?, &esp, false).status()?;
+    let status = qemu_command(&firmware(&scenario)?, &esp, false)?.status()?;
     println!("QEMU terminé ({status})");
     Ok(())
 }
@@ -171,7 +174,7 @@ fn register_testos(
 ) -> Result<(), String> {
     let esp_dir = build::esp_root().join(scenario.name).join("register");
     let esp = build::assemble_testos_esp(&esp_dir, testos).map_err(|e| e.to_string())?;
-    let cmd = qemu_command(firmware, &esp, true);
+    let cmd = qemu_command(firmware, &esp, true).map_err(|e| e.to_string())?;
     let (end, output) = run_with_timeout(cmd, timeout, None, &mut |_| false)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     scenario::registration_verdict(&output, &end)
@@ -194,7 +197,7 @@ fn run_scenario(
         None
     };
     let esp = build_scenario_esp(scenario, boot, testos).map_err(|e| e.to_string())?;
-    let cmd = qemu_command(&firmware, &esp, true);
+    let cmd = qemu_command(&firmware, &esp, true).map_err(|e| e.to_string())?;
     let stop_early = scenario.exit_code.is_none();
     let input = scenario.input.map(|text| (MENU_TITLE, text));
     let (end, output) = run_with_timeout(cmd, timeout, input, &mut |out| {

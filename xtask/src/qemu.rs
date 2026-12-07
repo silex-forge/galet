@@ -2,6 +2,23 @@
 
 use std::path::Path;
 
+/// Variable d'environnement qui, à `1`, impose TCG même si KVM est utilisable.
+pub const ENV_NO_KVM: &str = "SILEX_NO_KVM";
+
+/// Faut-il accélérer par KVM ? `no_kvm` est la valeur de `SILEX_NO_KVM` :
+/// absente, vide ou `0` laisse KVM s'il est utilisable (`kvm_usable`), `1`
+/// impose TCG ; toute autre valeur est une erreur (jamais ignorée en silence).
+pub fn use_kvm(no_kvm: Option<&str>, kvm_usable: bool) -> Result<bool, String> {
+    match no_kvm {
+        None | Some("" | "0") => Ok(kvm_usable),
+        Some("1") => Ok(false),
+        Some(other) => Err(format!(
+            "{ENV_NO_KVM} vaut « {other} » : seules les valeurs 1 (TCG imposé) \
+             et 0 ou vide (KVM si disponible) sont admises"
+        )),
+    }
+}
+
 /// Commande QEMU ; ne lance rien, produit seulement les arguments.
 #[derive(Debug, Clone)]
 pub struct QemuCommand {
@@ -42,13 +59,16 @@ impl QemuCommand {
         self
     }
 
-    /// Arguments à passer à `qemu-system-x86_64`.
+    /// Arguments à passer à `qemu-system-x86_64`. La pagination à 5 niveaux
+    /// (`la57`) n'est jamais offerte : un micrologiciel qui l'activerait
+    /// ferait refuser le démarrage par le chargeur (`unsupported paging
+    /// mode`), et `-cpu max` (TCG) l'offre par défaut.
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["-machine".to_string(), "q35".to_string()];
         if self.kvm {
-            args.extend(["-cpu", "host", "-accel", "kvm"].map(String::from));
+            args.extend(["-cpu", "host,la57=off", "-accel", "kvm"].map(String::from));
         } else {
-            args.extend(["-cpu", "max"].map(String::from));
+            args.extend(["-cpu", "max,la57=off"].map(String::from));
         }
         args.extend([
             "-m".to_string(),
@@ -85,7 +105,7 @@ mod tests {
         let a = cmd().args().join(" ");
         for needle in [
             "-machine q35",
-            "-cpu max",
+            "-cpu max,la57=off",
             "-m 256M",
             "-display none",
             "-serial stdio",
@@ -113,8 +133,35 @@ mod tests {
     #[test]
     fn qemu_kvm_adds_accel_and_host_cpu() {
         let a = cmd().kvm(true).args().join(" ");
-        assert!(a.contains("-cpu host") && a.contains("-accel kvm"));
+        assert!(a.contains("-cpu host,la57=off") && a.contains("-accel kvm"));
         assert!(!a.contains("-cpu max"));
+    }
+
+    #[test]
+    fn five_level_paging_is_never_offered() {
+        for kvm in [false, true] {
+            let args = cmd().kvm(kvm).args();
+            let cpu = args.iter().position(|a| a == "-cpu").unwrap();
+            assert!(args[cpu + 1].ends_with(",la57=off"), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn silex_no_kvm_forces_tcg() {
+        assert_eq!(use_kvm(None, true), Ok(true));
+        assert_eq!(use_kvm(None, false), Ok(false));
+        assert_eq!(use_kvm(Some("1"), true), Ok(false));
+        assert_eq!(use_kvm(Some("1"), false), Ok(false));
+        assert_eq!(use_kvm(Some("0"), true), Ok(true));
+        assert_eq!(use_kvm(Some(""), true), Ok(true));
+    }
+
+    #[test]
+    fn silex_no_kvm_rejects_other_values() {
+        for value in ["yes", "2", " 1"] {
+            let err = use_kvm(Some(value), true).unwrap_err();
+            assert!(err.contains("SILEX_NO_KVM") && err.contains(value), "{err}");
+        }
     }
 
     #[test]
