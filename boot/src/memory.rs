@@ -167,8 +167,9 @@ pub fn map_stack<A: FrameAllocator, T: TableAccess>(
 }
 
 /// Contrôle final, une fois segments, pile et projection physique posés :
-/// la page de garde sous la pile (`KERNEL_STACK_GUARD`) ne se traduit en
-/// rien ; sinon `kernel stack guard page mapped`.
+/// aucune entrée ne couvre la page de garde sous la pile
+/// (`KERNEL_STACK_GUARD`), quelle que soit la taille de sa page (4 Kio,
+/// 2 Mio, 1 Gio) ; sinon `kernel stack guard page mapped`.
 pub fn check_stack_guard_unmapped<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
 ) -> Result<(), BootError> {
