@@ -32,6 +32,8 @@ pub enum Expect {
     UsableMib { min: u64, max: u64 },
     /// Une ligne où `text` est suivi immédiatement d'un nombre `>= min`.
     AtLeast { text: &'static str, min: u64 },
+    /// Une ligne contenant chacun de ces textes.
+    AllOf(Vec<String>),
 }
 
 impl Expect {
@@ -42,6 +44,7 @@ impl Expect {
                 usable_mib(line).is_some_and(|n| (*min..=*max).contains(&n))
             }
             Self::AtLeast { text, min } => number_after(line, text).is_some_and(|n| n >= *min),
+            Self::AllOf(texts) => texts.iter().all(|text| line.contains(text)),
         }
     }
 
@@ -52,6 +55,10 @@ impl Expect {
                 format!("« memory: <n> MiB usable » avec {min} <= n <= {max}")
             }
             Self::AtLeast { text, min } => format!("« {text}<n> » avec n >= {min}"),
+            Self::AllOf(texts) => {
+                let texts: Vec<String> = texts.iter().map(|t| format!("« {t} »")).collect();
+                format!("une ligne avec {}", texts.join(" et "))
+            }
         }
     }
 }
@@ -549,7 +556,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
                 contains(testos::STARTED_RETURNING),
-                contains(&TESTOS_RETURNED),
+                // Console réinitialisée (écran effacé) avant la ligne qui
+                // suit le retour : testos a pu la laisser dans un autre
+                // état.
+                Expect::AllOf(vec![CLEAR_SCREEN.to_string(), TESTOS_RETURNED.clone()]),
                 // Menu réaffiché, sélection sur l'entrée essayée.
                 contains(&format!("> {}", *TESTOS_ENTRY)),
                 contains("boot: ok"),
@@ -658,6 +668,35 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "early-keys",
+            purpose: "les touches frappées avant le menu sont ignorées, le compte à rebours va au bout",
+            kernel_features: &[],
+            // Le chargeur attend 2 s avant d'afficher le menu : les
+            // touches envoyées dès son lancement sont arrivées avant. Seul
+            // le moment change, le vidage de l'entrée est le vrai.
+            boot_features: &["selftest-early-keys"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(MENU_TITLE),
+                contains(&TESTOS_ENTRY),
+                contains(&countdown_line(3)),
+                contains(&countdown_line(2)),
+                contains(&countdown_line(1)),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            // `2` frappé avant le menu aurait lancé testos.
+            forbids: vec![testos::STARTED],
+            testos: Some(TESTOS),
+            input: keys_before_the_menu(),
+            // Le menu n'est dessiné qu'une fois : aucune touche ne l'a
+            // touché (pas de compte à rebours arrêté, pas de sélection).
+            max_count: &[(MENU_TITLE, 1)],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "truncate",
             purpose: "une carte mémoire tronquée est signalée sans empêcher le démarrage",
             kernel_features: &[],
@@ -751,6 +790,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     ]
 }
 
+/// Effacement de l'écran (séquence ANSI) que le terminal série d'OVMF
+/// écrit quand la console est réinitialisée (`Reset` de la sortie texte).
+const CLEAR_SCREEN: &str = "\x1b[2J";
+
 /// Bannière écrite par le firmware à chaque démarrage d'une entrée.
 const FIRMWARE_BANNER: &str = "BdsDxe: starting";
 /// Délai du chien de garde armé par le firmware avant de lancer une entrée.
@@ -814,6 +857,12 @@ fn pick_testos_then_silex_after(after: &'static str) -> Vec<Input> {
         Input::on(MENU_TITLE, "2"),
         Input::on(after, "1").after_waiting(PAST_COUNTDOWN),
     ]
+}
+
+/// `2` puis `Entrée` frappés dès que le micrologiciel lance le chargeur,
+/// avant que le menu n'apparaisse.
+fn keys_before_the_menu() -> Vec<Input> {
+    vec![Input::on(FIRMWARE_BANNER, "2\r")]
 }
 
 /// Une touche ignorée arrête le compte à rebours ; `1` (Silex) part après
@@ -913,6 +962,34 @@ mod tests {
     }
 
     #[test]
+    fn all_of_needs_every_text_on_one_line() {
+        let e = [Expect::AllOf(vec!["a".to_string(), "b".to_string()])];
+        assert!(check_output("x a b y\n", &e).is_ok());
+        assert!(check_output("a\nb\n", &e).is_err());
+        assert!(
+            check_output("a\n", &e)
+                .unwrap_err()
+                .contains("« a » et « b »")
+        );
+    }
+
+    #[test]
+    fn early_keys_scenario_sends_keys_before_the_menu_and_expects_the_full_countdown() {
+        let s = named("early-keys");
+        assert_eq!(s.testos, Some(TESTOS));
+        assert_eq!(s.input.len(), 1);
+        assert_eq!(s.input[0].trigger, FIRMWARE_BANNER);
+        assert!(!MENU_TITLE.contains(FIRMWARE_BANNER));
+        let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
+                   Booting 1 in 3 s - press a number\nBooting 1 in 2 s - press a number\n\
+                   Booting 1 in 1 s - press a number\nboot: ok\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[0]).is_ok());
+        let launched = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
+                        testos: started (options ok)\n";
+        assert!(verdict(&s, launched, &RunEnd::Exited(EXIT_SUCCESS), &[0]).is_err());
+    }
+
+    #[test]
     fn scenarios_are_the_known_ones() {
         let names: Vec<_> = scenarios("1.2.3").iter().map(|s| s.name).collect();
         assert_eq!(
@@ -933,6 +1010,7 @@ mod tests {
                 "reconnect",
                 "large-bootorder",
                 "self-entries",
+                "early-keys",
                 "truncate",
                 "unmapped",
                 "watchdog"
@@ -1037,7 +1115,7 @@ mod tests {
 
     /// Vérifie un scénario « lancement puis retour au menu » : `after` est
     /// la ligne qui suit le lancement de testos (précédée de `ran`).
-    fn check_back_to_the_menu_then_silex(s: &Scenario, ran: &str, after: &str) {
+    fn check_back_to_the_menu_then_silex(s: &Scenario, ran: &str, cleared: &str, after: &str) {
         let [pick, silex] = s.input.as_slice() else {
             panic!("deux envois attendus : {:?}", s.input)
         };
@@ -1047,7 +1125,9 @@ mod tests {
         assert!(silex.wait > Duration::from_secs(3), "{:?}", silex.wait);
         let first = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
                      Booting 1 in 3 s - press a number\n";
-        let back = format!("{ran}{after}\nSilex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n");
+        let back = format!(
+            "{ran}{cleared}{after}\nSilex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n"
+        );
         let out = format!("{first}{back}boot: ok\n");
         let sent = [first.len(), first.len() + back.len()];
         let ok = RunEnd::Exited(EXIT_SUCCESS);
@@ -1111,7 +1191,7 @@ mod tests {
         assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
         assert!(testos.features.is_empty());
         let error = "boot: error: cannot start Silex test OS";
-        check_back_to_the_menu_then_silex(&s, "", error);
+        check_back_to_the_menu_then_silex(&s, "", "", error);
         // testos ne doit jamais démarrer.
         let started = format!(
             "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
@@ -1166,7 +1246,13 @@ mod tests {
         );
         let returned = "boot: Silex test OS returned";
         let ran = "testos: started (options ok), returning\n";
-        check_back_to_the_menu_then_silex(&s, ran, returned);
+        check_back_to_the_menu_then_silex(&s, ran, CLEAR_SCREEN, returned);
+        // Sans console réinitialisée avant la ligne du retour : échec.
+        let first = "Silex boot menu\n  2. Silex test OS\n";
+        let uncleared = format!("{first}{ran}{returned}\n> 2. Silex test OS\nboot: ok\n");
+        let sent = [first.len(), uncleared.len() - 9];
+        let err = verdict(&s, &uncleared, &RunEnd::Exited(EXIT_SUCCESS), &sent).unwrap_err();
+        assert!(err.contains("returned"), "{err}");
         // L'ancien message d'échec pour une image revenue est interdit.
         let error = format!(
             "Silex boot menu\n  2. Silex test OS\n{ran}{returned}\n\
@@ -1289,6 +1375,7 @@ mod tests {
                 "lowhalf-segment" => &["selftest"],
                 "la57" => &["selftest-la57"],
                 "no-nx" => &["selftest-no-nx"],
+                "early-keys" => &["selftest-early-keys"],
                 "truncate" => &["selftest-truncate"],
                 "unmapped" => &["selftest-unmapped"],
                 _ => &[],

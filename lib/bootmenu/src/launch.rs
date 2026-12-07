@@ -15,6 +15,15 @@ pub enum Launch {
     Returned,
 }
 
+impl Launch {
+    /// Vrai si la console doit être réinitialisée (couleurs, mode,
+    /// curseur, écran effacé) avant de réafficher le menu : seulement après
+    /// une image qui a tourné, et qui a pu la laisser dans un autre état.
+    pub fn resets_console(self) -> bool {
+        self == Self::Returned
+    }
+}
+
 /// Bit de poids fort d'un `EFI_STATUS` : code d'erreur. Sans lui, le code
 /// est un succès (0) ou un avertissement.
 const ERROR_BIT: usize = 1 << (usize::BITS - 1);
@@ -262,6 +271,15 @@ mod tests {
             fake.calls,
             [Call::Load, Call::SetOptions(7), Call::Unload(7)]
         );
+    }
+
+    #[test]
+    fn the_console_is_reset_after_an_image_that_ran() {
+        // Une image qui a tourné a pu changer couleurs, mode, curseur ;
+        // une image jamais démarrée n'a rien touché (et l'écran garde ce
+        // qu'il montrait).
+        assert!(Launch::Returned.resets_console());
+        assert!(!Launch::NotStarted.resets_console());
     }
 
     #[test]

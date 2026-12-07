@@ -27,6 +27,12 @@ selftest-la57 = []
 # privé du bit NX, pour éprouver le refus `unsupported CPU: no NX` sous
 # QEMU, dont le processeur virtuel offre toujours NX (scénario `no-nx`).
 selftest-no-nx = []
+# Attente de 2 s avant le premier affichage du menu (avant que les
+# touches en attente ne soient jetées) : les touches que le banc de test
+# envoie dès que le micrologiciel lance le chargeur sont arrivées, comme
+# celles frappées pendant le démarrage d'une vraie machine (scénario
+# `early-keys`). Seul le moment change, pas la décision.
+selftest-early-keys = []
 # Capacité du tableau des régions réduite à `SELFTEST_REGION_CAPACITY`, bien
 # moins que les entrées d'une carte OVMF : le noyau reçoit une carte
 # tronquée et l'annonce (`memory: map truncated`, scénario `truncate`).

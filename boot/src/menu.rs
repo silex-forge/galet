@@ -11,9 +11,9 @@ use core::time::Duration;
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, Event, FILE_PATH_MAX, Key, Launch, LaunchOutcome, LoadOption,
     MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, Redraw, TICK_MS, TickSource,
-    VariableRead, Wake, boot_order_ids, boot_variable_name, entry_label, hard_drive_node,
-    is_bootable_entry, key_from_uefi, own_file_path, parse_load_option, read_growing, redraw,
-    render_countdown, render_menu,
+    VariableRead, Wake, boot_order_ids, boot_variable_name, discards_pending_keys, entry_label,
+    hard_drive_node, is_bootable_entry, key_from_uefi, own_file_path, parse_load_option,
+    read_growing, redraw, render_countdown, render_menu,
 };
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
@@ -36,6 +36,10 @@ const BOOT_ORDER_INLINE: usize = 256;
 /// Taille maximale du nœud « Hard Drive » de la partition du chargeur
 /// (42 octets selon UEFI).
 const OWN_PARTITION_MAX: usize = 64;
+
+/// Attente de la fonctionnalité `selftest-early-keys` avant le premier
+/// affichage du menu.
+const SELFTEST_EARLY_KEYS_WAIT: Duration = Duration::from_secs(2);
 
 /// Une entrée `Boot####` retenue : la variable brute et sa description ASCII.
 struct Entry {
@@ -89,6 +93,12 @@ pub fn run(version: &str) {
     // Le menu peut attendre indéfiniment une touche : pas de réinitialisation
     // de la machine par le chien de garde armé par le micrologiciel.
     chainload::disable_watchdog();
+    if cfg!(feature = "selftest-early-keys") {
+        // Les touches envoyées par le banc de test dès le lancement du
+        // chargeur arrivent pendant cette attente, avant le premier
+        // affichage (et le vidage de l'entrée qui le précède).
+        boot::stall(SELFTEST_EARLY_KEYS_WAIT);
+    }
     let mut menu = Menu::new(entries.count + 1, MENU_TIMEOUT_TICKS);
     loop {
         let choice = choose(&mut menu, &entries, version);
@@ -99,6 +109,11 @@ pub fn run(version: &str) {
             .option()
             .map_or(Launch::NotStarted, |option| chainload::start(&option));
         system::with_stdout(|out| {
+            if launch.resets_console() {
+                // Couleurs, mode, curseur laissés par l'image : état par
+                // défaut, écran effacé. Un échec est sans conséquence.
+                let _ = out.reset(false);
+            }
             let outcome = LaunchOutcome {
                 launch,
                 label: entry.label(),
@@ -256,6 +271,9 @@ fn choose(menu: &mut Menu, entries: &Entries, version: &str) -> usize {
     let mut shown = None;
     loop {
         let view = menu.view();
+        if discards_pending_keys(shown) {
+            discard_pending_keys();
+        }
         system::with_stdout(|out| {
             let _ = match redraw(shown, view) {
                 Redraw::Nothing => Ok(()),
@@ -327,6 +345,23 @@ impl TickSource for UefiTick {
         // Un échec de la vérification termine le tick : jamais d'attente
         // sans fin.
         boot::check_event(timer).unwrap_or(true)
+    }
+}
+
+/// Nombre maximal de touches lues pour vider l'entrée si sa
+/// réinitialisation échoue.
+const DRAIN_MAX_KEYS: usize = 64;
+
+/// Jette les touches en attente : réinitialisation de l'entrée (tampons
+/// du clavier et du terminal série vidés) ou, si elle échoue, lecture d'au
+/// plus [`DRAIN_MAX_KEYS`] touches.
+fn discard_pending_keys() {
+    if system::with_stdin(|stdin| stdin.reset(false)).is_err() {
+        for _ in 0..DRAIN_MAX_KEYS {
+            if read_key().is_none() {
+                break;
+            }
+        }
     }
 }
 

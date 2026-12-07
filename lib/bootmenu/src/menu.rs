@@ -90,6 +90,16 @@ pub fn redraw(shown: Option<MenuView>, now: MenuView) -> Redraw {
     }
 }
 
+/// Vrai si les touches en attente doivent être jetées avant d'afficher le
+/// menu, `shown` étant ce qui en est déjà affiché (`None` : rien) : avant
+/// le premier affichage d'un menu, neuf ou revenu après un lancement. Une
+/// touche frappée avant que le menu ne soit visible (pendant le démarrage
+/// du micrologiciel, ou dans l'autre système) ne doit rien lancer ni
+/// arrêter le compte à rebours.
+pub fn discards_pending_keys(shown: Option<MenuView>) -> bool {
+    shown.is_none()
+}
+
 /// État du menu : entrée sélectionnée et compte à rebours éventuel.
 #[derive(Clone, Copy, Debug)]
 pub struct Menu {
@@ -396,6 +406,19 @@ mod tests {
     #[test]
     fn a_stopped_countdown_redraws_the_menu_without_its_line() {
         assert_eq!(redraw(Some(view(0, Some(2))), view(0, None)), Redraw::Full);
+    }
+
+    #[test]
+    fn pending_keys_are_discarded_before_each_first_draw_of_a_menu() {
+        // Premier affichage d'un menu neuf, ou du menu revenu après un
+        // lancement : rien d'affiché encore. Une touche frappée avant (au
+        // démarrage du micrologiciel, pendant l'autre système) ne compte
+        // pas.
+        assert!(discards_pending_keys(None));
+        // Menu déjà affiché : chaque touche lue est une réponse au menu.
+        for shown in [view(0, Some(3)), view(1, None)] {
+            assert!(!discards_pending_keys(Some(shown)));
+        }
     }
 
     #[test]
