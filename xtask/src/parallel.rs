@@ -1,0 +1,254 @@
+//! Scénarios exécutés en parallèle : nombre de tâches, ordre de lancement
+//! et compte rendu dans l'ordre demandé, quel que soit l'ordre de fin.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+
+/// Variable d'environnement du nombre de scénarios exécutés en même temps.
+pub const ENV_TEST_JOBS: &str = "SILEX_TEST_JOBS";
+
+/// Nombre de scénarios exécutés en même temps par défaut, pour `cores`
+/// cœurs disponibles : la moitié, au moins un.
+///
+/// Mesuré (16 cœurs, 28 scénarios) : une machine virtuelle passe
+/// l'essentiel de son temps à attendre (délais de grâce, compte à rebours,
+/// touches), avec KVM comme en émulation (TCG). Les 28 scénarios
+/// consomment environ 55 s de processeur avec KVM et 61 s sans, pour 96 s
+/// et 78 s d'exécution l'un après l'autre : moins d'un cœur par machine,
+/// et la moitié d'un cœur chacune à quatre tâches sur quatre cœurs (sans
+/// KVM). La même règle vaut donc dans les deux cas ; l'autre moitié des
+/// cœurs reste aux compilations et au reste de la machine. Sur 2 cœurs,
+/// une seule tâche, comme avant ; sur 4 (intégration continue), deux.
+pub fn default_jobs(cores: usize) -> usize {
+    (cores / 2).max(1)
+}
+
+/// Nombre de tâches lu dans `raw`, valeur de `source` (`--jobs` ou
+/// `SILEX_TEST_JOBS`) : un nombre entier supérieur à zéro, écrit en
+/// chiffres seuls ; toute autre valeur est une erreur qui la cite.
+pub fn parse_jobs(source: &str, raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(jobs) if jobs > 0 && raw.bytes().all(|b| b.is_ascii_digit()) => Ok(jobs),
+        _ => Err(format!(
+            "{source} vaut « {raw} » : un nombre entier de tâches supérieur à \
+             zéro est attendu (1 : un scénario à la fois)"
+        )),
+    }
+}
+
+/// Ordre de lancement des scénarios, par leurs indices dans la sélection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schedule {
+    /// Scénarios marqués `serial`, dans l'ordre de la sélection : chacun
+    /// tourne seul, avant tous les autres.
+    pub serial: Vec<usize>,
+    /// Les autres, répartis entre les tâches : les lents d'abord (le plus
+    /// long commence le plus tôt), puis dans l'ordre de la sélection.
+    pub parallel: Vec<usize>,
+}
+
+/// Ordre de lancement de scénarios décrits, dans l'ordre de la sélection,
+/// par `(lent, serial)`.
+pub fn schedule(flags: &[(bool, bool)]) -> Schedule {
+    let serial = (0..flags.len()).filter(|&i| flags[i].1).collect();
+    let mut parallel: Vec<usize> = (0..flags.len()).filter(|&i| !flags[i].1).collect();
+    // Tri stable : l'ordre de la sélection départage.
+    parallel.sort_by_key(|&i| !flags[i].0);
+    Schedule { serial, parallel }
+}
+
+/// Exécute `run` sur chaque élément de `items` selon `schedule` : ceux de
+/// `schedule.serial` un par un, chacun seul, puis ceux de
+/// `schedule.parallel` répartis entre `jobs` tâches au plus. `report`
+/// reçoit chaque résultat dans l'ordre des indices de `items` (pas dans
+/// l'ordre de fin), dès que tous ceux qui le précèdent sont connus :
+/// l'affichage est le même quel que soit `jobs`.
+pub fn run_in_order<T: Sync, R: Send>(
+    items: &[T],
+    schedule: &Schedule,
+    jobs: usize,
+    run: &(dyn Fn(&T) -> R + Sync),
+    report: &mut dyn FnMut(usize, R),
+) {
+    let (tx, rx) = mpsc::channel::<(usize, R)>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            for &index in &schedule.serial {
+                let _ = tx.send((index, run(&items[index])));
+            }
+            let next = AtomicUsize::new(0);
+            let workers = jobs.clamp(1, schedule.parallel.len().max(1));
+            thread::scope(|pool| {
+                for _ in 0..workers {
+                    let tx = tx.clone();
+                    let next = &next;
+                    pool.spawn(move || {
+                        while let Some(&index) =
+                            schedule.parallel.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            let _ = tx.send((index, run(&items[index])));
+                        }
+                    });
+                }
+            });
+        });
+        // Résultats remis dans l'ordre des indices, au fil de l'eau.
+        let mut done: BTreeMap<usize, R> = BTreeMap::new();
+        let mut reported = 0;
+        for (index, result) in rx {
+            done.insert(index, result);
+            while let Some(result) = done.remove(&reported) {
+                report(reported, result);
+                reported += 1;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn half_the_cores_run_scenarios_with_or_without_kvm() {
+        assert_eq!(default_jobs(16), 8);
+        assert_eq!(default_jobs(8), 4);
+        // Intégration continue : 4 cœurs, 2 tâches ; 2 cœurs, une seule.
+        assert_eq!(default_jobs(4), 2);
+        assert_eq!(default_jobs(3), 1);
+        assert_eq!(default_jobs(2), 1);
+    }
+
+    #[test]
+    fn there_is_always_at_least_one_job() {
+        assert_eq!(default_jobs(1), 1);
+        assert_eq!(default_jobs(0), 1);
+    }
+
+    #[test]
+    fn jobs_are_a_positive_number_of_tasks() {
+        assert_eq!(parse_jobs("--jobs", "1"), Ok(1));
+        assert_eq!(parse_jobs("SILEX_TEST_JOBS", "12"), Ok(12));
+        for bad in [
+            "0",
+            "",
+            "-2",
+            "1.5",
+            " 4",
+            "4 ",
+            "x",
+            "99999999999999999999999",
+        ] {
+            let err = parse_jobs("SILEX_TEST_JOBS", bad).unwrap_err();
+            assert!(
+                err.contains("SILEX_TEST_JOBS") && err.contains(&format!("« {bad} »")),
+                "{bad} : {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn serial_scenarios_run_alone_first_and_slow_ones_start_the_pool() {
+        // (lent, serial) dans l'ordre de la sélection.
+        let flags = [
+            (false, false),
+            (false, true),
+            (true, false),
+            (false, false),
+            (false, true),
+        ];
+        assert_eq!(
+            schedule(&flags),
+            Schedule {
+                serial: vec![1, 4],
+                parallel: vec![2, 0, 3],
+            }
+        );
+        assert_eq!(
+            schedule(&[]),
+            Schedule {
+                serial: vec![],
+                parallel: vec![],
+            }
+        );
+    }
+
+    /// Exécute des « scénarios » qui durent `ms[i]` millisecondes et
+    /// relève l'ordre du compte rendu et le nombre maximal d'exécutions
+    /// simultanées, en tout et pendant chaque scénario `serial`.
+    fn simulate(ms: &[u64], serial: &[bool], jobs: usize) -> (Vec<usize>, usize, Vec<usize>) {
+        let flags: Vec<(bool, bool)> = serial.iter().map(|&s| (false, s)).collect();
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let peak_during_serial = Mutex::new(Vec::new());
+        let items: Vec<usize> = (0..ms.len()).collect();
+        let run = |&i: &usize| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            if serial[i] {
+                peak_during_serial.lock().unwrap().push(now);
+            }
+            thread::sleep(Duration::from_millis(ms[i]));
+            if serial[i] {
+                // Toujours seul à la fin aussi.
+                peak_during_serial
+                    .lock()
+                    .unwrap()
+                    .push(running.load(Ordering::SeqCst));
+            }
+            running.fetch_sub(1, Ordering::SeqCst);
+            i * 10
+        };
+        let mut reported = Vec::new();
+        run_in_order(&items, &schedule(&flags), jobs, &run, &mut |i, r| {
+            assert_eq!(r, i * 10);
+            reported.push(i);
+        });
+        let during_serial = peak_during_serial.into_inner().unwrap();
+        (reported, peak.into_inner(), during_serial)
+    }
+
+    #[test]
+    fn results_are_reported_in_the_order_of_the_selection_whatever_ends_first() {
+        // Le premier finit en dernier : rien n'est rapporté avant lui.
+        let (reported, peak, _) = simulate(&[300, 10, 10, 10], &[false; 4], 4);
+        assert_eq!(reported, [0, 1, 2, 3]);
+        assert_eq!(peak, 4);
+    }
+
+    #[test]
+    fn no_more_than_jobs_scenarios_run_at_once() {
+        let (reported, peak, _) = simulate(&[50; 8], &[false; 8], 3);
+        assert_eq!(reported, (0..8).collect::<Vec<_>>());
+        assert_eq!(peak, 3);
+    }
+
+    #[test]
+    fn one_job_runs_one_scenario_at_a_time() {
+        let start = Instant::now();
+        let (reported, peak, _) = simulate(&[40; 4], &[false; 4], 1);
+        assert_eq!(reported, [0, 1, 2, 3]);
+        assert_eq!(peak, 1);
+        assert!(start.elapsed() >= Duration::from_millis(160));
+    }
+
+    #[test]
+    fn a_serial_scenario_never_shares_the_machine() {
+        let serial = [false, true, false, false, true, false];
+        let (reported, peak, during_serial) = simulate(&[60; 6], &serial, 6);
+        assert_eq!(reported, (0..6).collect::<Vec<_>>());
+        assert_eq!(peak, 4, "les quatre autres ensemble");
+        assert_eq!(during_serial, [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn nothing_to_run_reports_nothing() {
+        let (reported, peak, _) = simulate(&[], &[], 8);
+        assert!(reported.is_empty());
+        assert_eq!(peak, 0);
+    }
+}

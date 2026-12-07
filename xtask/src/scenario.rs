@@ -138,6 +138,10 @@ pub struct Scenario {
     pub max_count: &'static [(&'static str, usize)],
     /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
     pub slow: bool,
+    /// Scénario sensible au temps (sa vérification dépend de la vitesse de
+    /// la machine) : exécuté seul, jamais en même temps qu'un autre, quel
+    /// que soit le nombre de tâches (`parallel::schedule`).
+    pub serial: bool,
     /// Délai propre au scénario ; `None` : le délai commun.
     pub timeout: Option<Duration>,
 }
@@ -387,6 +391,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -403,6 +408,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -422,6 +428,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -446,6 +453,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[(MENU_TITLE, 1)],
             slow: false,
+            serial: false,
             timeout: None,
         },
         testos_started(
@@ -495,6 +503,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -515,6 +524,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -531,6 +541,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -552,6 +563,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -573,6 +585,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -602,6 +615,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -640,6 +654,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             slow: false,
+            serial: false,
             timeout: None,
         },
         reconnect(
@@ -685,6 +700,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: pick_testos(),
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -719,6 +735,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -759,6 +776,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[(MENU_TITLE, 1)],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -788,6 +806,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // touché (pas de compte à rebours arrêté, pas de sélection).
             max_count: &[(MENU_TITLE, 1)],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -821,6 +840,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -859,6 +879,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -882,6 +903,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -912,6 +934,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -937,6 +960,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             slow: false,
+            serial: false,
             timeout: None,
         },
         Scenario {
@@ -959,6 +983,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // réaffichage complet à l'arrêt du compte à rebours.
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
             slow: true,
+            serial: false,
             timeout: Some(Duration::from_secs(
                 WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
             )),
@@ -1092,6 +1117,7 @@ fn testos_started(
         input: pick_testos(),
         max_count: &[],
         slow: false,
+        serial: false,
         timeout: None,
     }
 }
@@ -1135,6 +1161,7 @@ fn reconnect(
         input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
         max_count: &[],
         slow: false,
+        serial: false,
         timeout: None,
     }
 }

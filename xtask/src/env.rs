@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::ovmf::Ovmf;
+use crate::parallel::ENV_TEST_JOBS;
 
 /// Valeur textuelle de la variable `name`, lue brute (`raw`, comme la rend
 /// `std::env::var_os`) : absente → `None` ; une valeur qui n'est pas de
@@ -40,13 +41,17 @@ pub struct QemuSettings {
     pub tcg_forced: bool,
     /// `SILEX_TEST_TIMEOUT`, si la commande le lit (`test`).
     pub timeout: Option<Duration>,
+    /// `SILEX_TEST_JOBS`, si la commande le lit (`test`) et qu'elle est
+    /// définie et non vide ; `None` : nombre de tâches par défaut.
+    pub jobs: Option<usize>,
 }
 
 /// Lit et valide toutes les variables `SILEX_*` d'une commande qui lance
 /// QEMU (`run`, `test`, et `check` pour son étape `qemu-test`) :
 /// `SILEX_NO_KVM`, `SILEX_OVMF_CODE`/`SILEX_OVMF_VARS` et, si
-/// `with_timeout`, `SILEX_TEST_TIMEOUT`. Toutes les erreurs sont rendues
-/// ensemble, une par ligne.
+/// `with_timeout` (commandes qui lancent les scénarios), `SILEX_TEST_TIMEOUT`
+/// et `SILEX_TEST_JOBS`. Toutes les erreurs sont rendues ensemble, une par
+/// ligne.
 pub fn qemu_settings(
     env: &dyn Fn(&str) -> Option<OsString>,
     exists: &dyn Fn(&Path) -> bool,
@@ -66,15 +71,29 @@ pub fn qemu_settings(
     } else {
         Some(None)
     };
+    let jobs = if with_timeout {
+        text(ENV_TEST_JOBS, env(ENV_TEST_JOBS))
+            .and_then(|value| match value.as_deref() {
+                None | Some("") => Ok(None),
+                Some(raw) => crate::parallel::parse_jobs(ENV_TEST_JOBS, raw).map(Some),
+            })
+            .map_err(|err| errors.push(err))
+            .ok()
+    } else {
+        Some(None)
+    };
     let ovmf = crate::ovmf::locate_ovmf(env, exists)
         .map_err(|err| errors.push(err.to_string()))
         .ok();
-    match (ovmf, tcg_forced, timeout) {
-        (Some(ovmf), Some(tcg_forced), Some(timeout)) if errors.is_empty() => Ok(QemuSettings {
-            ovmf,
-            tcg_forced,
-            timeout,
-        }),
+    match (ovmf, tcg_forced, timeout, jobs) {
+        (Some(ovmf), Some(tcg_forced), Some(timeout), Some(jobs)) if errors.is_empty() => {
+            Ok(QemuSettings {
+                ovmf,
+                tcg_forced,
+                timeout,
+                jobs,
+            })
+        }
         _ => Err(errors.join("\n")),
     }
 }
@@ -112,6 +131,27 @@ mod tests {
         let s = settings(&[], true).unwrap();
         assert!(!s.tcg_forced);
         assert_eq!(s.timeout, Some(Duration::from_secs(60)));
+        assert_eq!(s.jobs, None);
+    }
+
+    #[test]
+    fn the_number_of_jobs_is_read_with_the_timeout() {
+        let s = settings(&[("SILEX_TEST_JOBS", b"3")], true).unwrap();
+        assert_eq!(s.jobs, Some(3));
+        // Vide : comme absente, le défaut.
+        assert_eq!(
+            settings(&[("SILEX_TEST_JOBS", b"")], true).unwrap().jobs,
+            None
+        );
+        // Lue seulement par les commandes qui lancent les scénarios.
+        assert_eq!(
+            settings(&[("SILEX_TEST_JOBS", b"x")], false).unwrap().jobs,
+            None
+        );
+        for bad in [&b"0"[..], b"two", b"-1", b" 2", &[0xFF]] {
+            let err = settings(&[("SILEX_TEST_JOBS", bad)], true).unwrap_err();
+            assert!(err.contains("SILEX_TEST_JOBS"), "{err}");
+        }
     }
 
     #[test]
@@ -120,6 +160,7 @@ mod tests {
             &[
                 ("SILEX_NO_KVM", b"yes"),
                 ("SILEX_TEST_TIMEOUT", b"0"),
+                ("SILEX_TEST_JOBS", b"0"),
                 ("SILEX_OVMF_CODE", b"/x/code.fd"),
             ],
             true,
@@ -128,12 +169,13 @@ mod tests {
         for name in [
             "SILEX_NO_KVM",
             "SILEX_TEST_TIMEOUT",
+            "SILEX_TEST_JOBS",
             "SILEX_OVMF_CODE",
             "SILEX_OVMF_VARS",
         ] {
             assert!(err.contains(name), "{name} : {err}");
         }
-        assert_eq!(err.lines().count(), 3, "{err}");
+        assert_eq!(err.lines().count(), 4, "{err}");
     }
 
     #[test]

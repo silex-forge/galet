@@ -7,6 +7,7 @@ mod check;
 mod docs;
 mod env;
 mod ovmf;
+mod parallel;
 mod qemu;
 mod runner;
 mod scenario;
@@ -27,7 +28,7 @@ use scenario::{Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--slow|--list|<scénario>…]|dist|docs|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|docs|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -165,18 +166,24 @@ fn firmware(settings: &QemuSettings, vars: PathBuf) -> io::Result<Firmware> {
     })
 }
 
+/// Vrai si QEMU sera accéléré par KVM : `/dev/kvm` s'ouvre en écriture et
+/// `SILEX_NO_KVM` (déjà validée dans `settings`) ne l'écarte pas.
+fn kvm_enabled(settings: &QemuSettings) -> bool {
+    let kvm_usable = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
+    qemu::use_kvm(settings.tcg_forced, kvm_usable)
+}
+
 /// Commande QEMU démarrant `esp` avec `firmware` ; KVM s'il est utilisable
-/// et que `SILEX_NO_KVM` (déjà validée dans `settings`) ne l'écarte pas.
+/// et que `SILEX_NO_KVM` ne l'écarte pas (`kvm_enabled`).
 fn qemu_command(
     settings: &QemuSettings,
     firmware: &Firmware,
     esp: &Path,
     headless: bool,
 ) -> Command {
-    let kvm_usable = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
-        .kvm(qemu::use_kvm(settings.tcg_forced, kvm_usable));
+        .kvm(kvm_enabled(settings));
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
     cmd
@@ -264,34 +271,43 @@ fn register_testos(
 enum TestRequest {
     /// `--list` : afficher chaque scénario, son objet et s'il est lent.
     List,
-    /// Exécuter ces scénarios, dans cet ordre.
-    Run(Vec<Scenario>),
+    /// Exécuter ces scénarios, comptés rendus dans cet ordre, avec `jobs`
+    /// tâches au plus (`--jobs`) ; `None` : `SILEX_TEST_JOBS` ou le défaut.
+    Run {
+        selected: Vec<Scenario>,
+        jobs: Option<usize>,
+    },
 }
 
 /// Requête de `test <args>` parmi les scénarios `all` : rien, tous les
 /// scénarios sauf les lents ; `--slow`, les seuls lents ; `--list`, la
-/// liste ; sinon des noms de scénarios (lents compris), exécutés dans
-/// l'ordre donné, chacun une fois. Un nom inconnu est une erreur qui donne
-/// les noms valides ; une option ne se combine avec rien.
+/// liste ; sinon des noms de scénarios (lents compris), comptés rendus dans
+/// l'ordre donné, chacun une fois. `--jobs <n>`, en tête, fixe le nombre de
+/// scénarios exécutés en même temps (sauf avec `--list`). Un nom inconnu
+/// est une erreur qui donne les noms valides ; `--slow` et `--list` ne se
+/// combinent avec rien d'autre que `--jobs`.
 fn test_request(args: &[String], all: Vec<Scenario>) -> Result<TestRequest, String> {
+    let (jobs, args) = match args {
+        [flag, value, rest @ ..] if flag == "--jobs" => {
+            (Some(parallel::parse_jobs("--jobs", value)?), rest)
+        }
+        [flag] if flag == "--jobs" => {
+            return Err("--jobs attend un nombre de tâches : --jobs <n>".to_string());
+        }
+        _ => (None, args),
+    };
+    let run = |selected| Ok(TestRequest::Run { selected, jobs });
     match args {
-        [] => {
-            return Ok(TestRequest::Run(
-                all.into_iter().filter(|s| !s.slow).collect(),
-            ));
-        }
-        [flag] if flag == "--slow" => {
-            return Ok(TestRequest::Run(
-                all.into_iter().filter(|s| s.slow).collect(),
-            ));
-        }
-        [flag] if flag == "--list" => return Ok(TestRequest::List),
+        [] => return run(all.into_iter().filter(|s| !s.slow).collect()),
+        [flag] if flag == "--slow" => return run(all.into_iter().filter(|s| s.slow).collect()),
+        [flag] if flag == "--list" && jobs.is_none() => return Ok(TestRequest::List),
         _ => {}
     }
     if let Some(option) = args.iter().find(|a| a.starts_with('-')) {
         return Err(format!(
             "option de test refusée : « {option} » (seules --slow ou --list, \
-             employées seules, sont admises ; sinon des noms de scénarios)"
+             employées seules, sont admises, --slow éventuellement après \
+             --jobs <n> ; sinon des noms de scénarios)"
         ));
     }
     let mut selected: Vec<Scenario> = Vec::new();
@@ -310,7 +326,7 @@ fn test_request(args: &[String], all: Vec<Scenario>) -> Result<TestRequest, Stri
             }
         }
     }
-    Ok(TestRequest::Run(selected))
+    run(selected)
 }
 
 /// Lignes de `test --list` : nom, `lent` ou `normal`, objet, en colonnes.
@@ -381,7 +397,7 @@ fn test(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Ok(TestRequest::Run(selected)) => test_scenarios(&selected),
+        Ok(TestRequest::Run { selected, jobs }) => test_scenarios(&selected, jobs),
         Err(err) => report(Err(err)),
     }
 }
@@ -397,8 +413,11 @@ fn scenario_line(name: &str, result: &Result<(), String>, elapsed: Duration) -> 
     }
 }
 
-/// Exécute `selected` sans s'arrêter au premier échec.
-fn test_scenarios(selected: &[Scenario]) -> ExitCode {
+/// Exécute `selected` sans s'arrêter au premier échec, `jobs` scénarios
+/// au plus en même temps (`--jobs`, sinon `SILEX_TEST_JOBS`, sinon
+/// `parallel::default_jobs`), les scénarios `serial` seuls ; une ligne par
+/// scénario, dans l'ordre de `selected`.
+fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
     // Toutes les variables `SILEX_*` d'abord : une valeur refusée arrête
     // tout avant de compiler.
     let settings = match env::process_qemu_settings(true) {
@@ -411,6 +430,10 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
     let timeout = settings
         .timeout
         .unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS));
+    let jobs = jobs.or(settings.jobs).unwrap_or_else(|| {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        parallel::default_jobs(cores)
+    });
     let boot = match build::build_boot(&[]) {
         Ok(boot) => boot,
         Err(err) => {
@@ -418,21 +441,41 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut failed = 0;
-    for scenario in selected {
+    println!("{}", jobs_line(selected.len(), jobs));
+    let flags: Vec<(bool, bool)> = selected.iter().map(|s| (s.slow, s.serial)).collect();
+    let run = |scenario: &Scenario| {
         let start = Instant::now();
         let result = run_scenario(&settings, scenario, &boot, timeout);
-        if result.is_err() {
-            failed += 1;
-        }
-        println!("{}", scenario_line(scenario.name, &result, start.elapsed()));
-    }
+        (result, start.elapsed())
+    };
+    let mut failed = 0;
+    parallel::run_in_order(
+        selected,
+        &parallel::schedule(&flags),
+        jobs,
+        &run,
+        &mut |index, (result, elapsed)| {
+            if result.is_err() {
+                failed += 1;
+            }
+            println!("{}", scenario_line(selected[index].name, &result, elapsed));
+        },
+    );
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
         eprintln!("{failed} scénario(s) en échec");
         ExitCode::FAILURE
     }
+}
+
+/// Première ligne de `test` : nombre de scénarios et de tâches.
+fn jobs_line(scenarios: usize, jobs: usize) -> String {
+    let plural = |n: usize| if n > 1 { "s" } else { "" };
+    format!(
+        "{scenarios} scénario{}, {jobs} à la fois au plus",
+        plural(scenarios)
+    )
 }
 
 /// `dist` : archive d'une ESP de Silex dans `target/dist/`.
@@ -611,6 +654,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn no_two_scenarios_share_a_file_so_they_can_run_at_once() {
+        // Chaque scénario écrit ses partitions et ses variables UEFI ; QEMU
+        // ne partage rien d'autre (sortie série sur son propre tube,
+        // fichier temporaire de la partition `fat:rw:` créé unique par
+        // QEMU, réseau utilisateur isolé sans port de l'hôte).
+        let target = Path::new("/t");
+        let mut dirs = Vec::new();
+        let mut vars = Vec::new();
+        for scenario in scenarios(VERSION) {
+            dirs.push((scenario.name, scenario_esp_dir(target, &scenario)));
+            dirs.push((scenario.name, register_esp_dir(target, &scenario)));
+            vars.push(scenario_vars_file(target, &scenario));
+        }
+        for (i, (a, dir_a)) in dirs.iter().enumerate() {
+            for (b, dir_b) in &dirs[i + 1..] {
+                if a == b {
+                    // Inscription et exécution vérifiée d'un même scénario
+                    // se suivent ; leurs dossiers restent distincts.
+                    assert_ne!(dir_a, dir_b, "{a}");
+                    continue;
+                }
+                assert!(
+                    !dir_a.starts_with(dir_b) && !dir_b.starts_with(dir_a),
+                    "{a} et {b}"
+                );
+            }
+        }
+        let mut unique = vars.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), vars.len());
+    }
+
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| (*a).to_string()).collect()
     }
@@ -618,7 +695,7 @@ mod tests {
     /// Noms des scénarios que `test <args>` exécuterait.
     fn names(raw: &[&str]) -> Vec<&'static str> {
         match test_request(&args(raw), scenarios(VERSION)) {
-            Ok(TestRequest::Run(selected)) => selected.iter().map(|s| s.name).collect(),
+            Ok(TestRequest::Run { selected, .. }) => selected.iter().map(|s| s.name).collect(),
             other => panic!("{raw:?} : {other:?}"),
         }
     }
@@ -668,6 +745,46 @@ mod tests {
             let err = test_request(&args(bad), scenarios(VERSION)).unwrap_err();
             assert!(err.contains("--slow") && err.contains("--list"), "{err}");
         }
+    }
+
+    /// Nombre de tâches que `test <args>` demande.
+    fn jobs(raw: &[&str]) -> Option<usize> {
+        match test_request(&args(raw), scenarios(VERSION)) {
+            Ok(TestRequest::Run { jobs, .. }) => jobs,
+            other => panic!("{raw:?} : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn jobs_come_first_and_combine_with_any_selection() {
+        assert_eq!(jobs(&[]), None);
+        assert_eq!(jobs(&["--jobs", "3"]), Some(3));
+        assert_eq!(names(&["--jobs", "3"]), names(&[]));
+        assert_eq!(jobs(&["--jobs", "1", "--slow"]), Some(1));
+        assert_eq!(names(&["--jobs", "1", "--slow"]), ["watchdog"]);
+        assert_eq!(jobs(&["--jobs", "2", "boot", "panic"]), Some(2));
+        assert_eq!(names(&["--jobs", "2", "boot", "panic"]), ["boot", "panic"]);
+    }
+
+    #[test]
+    fn jobs_must_be_a_positive_number_given_once_in_front() {
+        for bad in [
+            &["--jobs"][..],
+            &["--jobs", "0"],
+            &["--jobs", "x", "boot"],
+            &["--jobs", "2", "--jobs", "3"],
+            &["boot", "--jobs", "2"],
+            &["--jobs", "2", "--list"],
+        ] {
+            let err = test_request(&args(bad), scenarios(VERSION)).unwrap_err();
+            assert!(err.contains("--jobs"), "{bad:?} : {err}");
+        }
+    }
+
+    #[test]
+    fn the_first_line_gives_the_number_of_scenarios_and_of_jobs() {
+        assert_eq!(jobs_line(28, 8), "28 scénarios, 8 à la fois au plus");
+        assert_eq!(jobs_line(1, 1), "1 scénario, 1 à la fois au plus");
     }
 
     #[test]
@@ -817,6 +934,7 @@ mod tests {
             },
             tcg_forced: true,
             timeout: None,
+            jobs: None,
         };
         let cmd = qemu_command(&settings, &firmware, Path::new("/esp"), true);
         assert!(cmd.get_args().any(|a| a == "max,la57=off"), "{cmd:?}");
