@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 const ENV_CODE: &str = "SILEX_OVMF_CODE";
 const ENV_VARS: &str = "SILEX_OVMF_VARS";
 
-/// Couples (code, variables) connus, essayés après les variables d'environnement.
-const KNOWN_PATHS: [(&str, &str); 2] = [
+/// Couples (code, variables) connus, essayés dans cet ordre en l'absence
+/// des variables d'environnement : Arch Linux (`edk2-ovmf`), Debian et
+/// Ubuntu (`ovmf`), Fedora (`edk2-ovmf`, chemins non vérifiés sur une
+/// machine Fedora).
+const KNOWN_PATHS: [(&str, &str); 3] = [
     (
         "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
         "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
@@ -16,6 +19,10 @@ const KNOWN_PATHS: [(&str, &str); 2] = [
     (
         "/usr/share/OVMF/OVMF_CODE_4M.fd",
         "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    ),
+    (
+        "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+        "/usr/share/edk2/ovmf/OVMF_VARS.fd",
     ),
 ];
 
@@ -216,6 +223,17 @@ mod tests {
         let ovmf = locate_ovmf(&|_| None, &exists).unwrap();
         assert_eq!(ovmf.code, Path::new("/usr/share/OVMF/OVMF_CODE_4M.fd"));
         assert_eq!(ovmf.vars, Path::new("/usr/share/OVMF/OVMF_VARS_4M.fd"));
+    }
+
+    #[test]
+    fn locate_ovmf_knows_the_fedora_paths() {
+        let exists = |p: &Path| {
+            p == Path::new("/usr/share/edk2/ovmf/OVMF_CODE.fd")
+                || p == Path::new("/usr/share/edk2/ovmf/OVMF_VARS.fd")
+        };
+        let ovmf = locate_ovmf(&|_| None, &exists).unwrap();
+        assert_eq!(ovmf.code, Path::new("/usr/share/edk2/ovmf/OVMF_CODE.fd"));
+        assert_eq!(ovmf.vars, Path::new("/usr/share/edk2/ovmf/OVMF_VARS.fd"));
     }
 
     #[test]
