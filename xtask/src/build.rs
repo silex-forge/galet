@@ -8,7 +8,7 @@ use std::process::Command;
 use silex_boot_info::KERNEL_PATH;
 use silex_bootmenu::{FALLBACK_LOADER_PATH, testos};
 
-use crate::check::workspace_root;
+use crate::check::{root_command, workspace_root};
 use crate::env;
 
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
@@ -112,6 +112,22 @@ fn artifact_path(target_dir: &Path, target: &str, artifact: &str) -> PathBuf {
     target_dir.join(target).join("release").join(artifact)
 }
 
+/// Commande cargo qui compile `package` (voir `cargo_build_args`), lancée
+/// depuis la racine de l'espace de travail, avec `envs` en plus dans son
+/// environnement.
+fn cargo_build_command(
+    package: &str,
+    target: &str,
+    features: &[&str],
+    target_dir: &Path,
+    envs: &[(&str, &str)],
+) -> Command {
+    let mut cmd = root_command("cargo");
+    cmd.args(cargo_build_args(package, target, features, target_dir))
+        .envs(envs.iter().copied());
+    cmd
+}
+
 /// Compile `package` en `--release` pour `target` (avec `envs` en plus dans
 /// l'environnement de cargo), dans le dossier cible de sa variante
 /// (`variant_target_dir`), et renvoie l'artefact.
@@ -126,11 +142,7 @@ fn cargo_build(
     let root = workspace_root();
     require_crate(&root, dir)?;
     let target_dir = variant_target_dir(&target_dir(), features);
-    let status = Command::new("cargo")
-        .current_dir(&root)
-        .args(cargo_build_args(package, target, features, &target_dir))
-        .envs(envs.iter().copied())
-        .status()?;
+    let status = cargo_build_command(package, target, features, &target_dir, envs).status()?;
     if !status.success() {
         return Err(io::Error::other(format!(
             "la compilation de {package} a échoué"
@@ -369,6 +381,22 @@ pub const DIST_FILES: [&str; 4] = ["LICENSE-MIT", "LICENSE-APACHE", "README.md",
 /// Dossier du manuel, joint en entier à l'archive de `dist`.
 pub const DIST_MANUAL: &str = "docs/manual";
 
+/// Commande `tar` qui crée l'archive de `dist` (voir `create_archive`),
+/// lancée depuis la racine de l'espace de travail.
+fn tar_command(archive: &Path, esp: &Path, root: &Path) -> Command {
+    let mut cmd = root_command("tar");
+    cmd.arg("-czf")
+        .arg(archive)
+        .arg("-C")
+        .arg(esp)
+        .arg(".")
+        .arg("-C")
+        .arg(root)
+        .args(DIST_FILES)
+        .arg(DIST_MANUAL);
+    cmd
+}
+
 /// Crée l'archive `archive` (tar compressé par gzip) : l'arborescence de
 /// l'ESP `esp` à la racine, puis, depuis le dépôt `root`, les fichiers
 /// [`DIST_FILES`] et le dossier [`DIST_MANUAL`] sous leurs chemins
@@ -388,17 +416,7 @@ pub fn create_archive(archive: &Path, esp: &Path, root: &Path) -> io::Result<()>
             format!("{DIST_MANUAL} manque dans {}", root.display()),
         ));
     }
-    let status = Command::new("tar")
-        .arg("-czf")
-        .arg(archive)
-        .arg("-C")
-        .arg(esp)
-        .arg(".")
-        .arg("-C")
-        .arg(root)
-        .args(DIST_FILES)
-        .arg(DIST_MANUAL)
-        .status()?;
+    let status = tar_command(archive, esp, root).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -522,6 +540,19 @@ mod tests {
             "build --release --locked --target-dir /w/target -p silex-kernel \
              --target x86_64-unknown-none"
         );
+    }
+
+    #[test]
+    fn nested_builds_and_the_archive_run_in_the_workspace_root() {
+        let cargo = cargo_build_command("silex-boot", BOOT_TARGET, &[], Path::new("/w/t"), &[]);
+        assert_eq!(cargo.get_current_dir(), Some(workspace_root().as_path()));
+        let tar = tar_command(
+            Path::new("/a.tar.gz"),
+            Path::new("/esp"),
+            Path::new("/repo"),
+        );
+        assert_eq!(tar.get_current_dir(), Some(workspace_root().as_path()));
+        assert_eq!(tar.get_program(), "tar");
     }
 
     #[test]

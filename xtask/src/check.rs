@@ -201,6 +201,24 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Commande `program` lancée depuis la racine de l'espace de travail,
+/// quel que soit le dossier d'où `xtask` a été appelé : dans un
+/// sous-dossier, une commande cargo ne viserait que le paquet de ce
+/// dossier. Toutes les commandes que lance `xtask` en partent.
+pub fn root_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(workspace_root());
+    cmd
+}
+
+/// Commande d'une étape, lancée depuis la racine, entrée standard fermée
+/// (Miri attend sinon sur un terminal interactif).
+fn step_command(step: &Step) -> Command {
+    let mut cmd = root_command(step.program);
+    cmd.args(&step.args).stdin(Stdio::null());
+    cmd
+}
+
 /// Exécute les étapes, s'arrête à la première qui échoue.
 pub fn run() -> ExitCode {
     let root = workspace_root();
@@ -225,11 +243,7 @@ pub fn run() -> ExitCode {
             step.program,
             step.args.join(" ")
         );
-        // Entrée standard fermée : Miri attend sinon sur un terminal interactif.
-        let status = Command::new(step.program)
-            .args(&step.args)
-            .stdin(Stdio::null())
-            .status();
+        let status = step_command(&step).status();
         match status {
             Ok(status) if status.success() => {}
             Ok(status) => {
@@ -379,6 +393,29 @@ mod tests {
                 .contains("lib/")
         );
         assert_eq!(skip_reason(&by_name("fmt"), none), None);
+    }
+
+    #[test]
+    fn a_root_command_runs_in_the_workspace_root() {
+        let cmd = root_command("cargo");
+        assert_eq!(cmd.get_current_dir(), Some(workspace_root().as_path()));
+        assert_eq!(cmd.get_program(), "cargo");
+    }
+
+    #[test]
+    fn every_step_runs_in_the_workspace_root() {
+        // Lancé depuis un sous-dossier, `cargo test` ne viserait que son paquet.
+        for step in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
+            let cmd = step_command(&step);
+            assert_eq!(
+                cmd.get_current_dir(),
+                Some(workspace_root().as_path()),
+                "{}",
+                step.name
+            );
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert_eq!(args, step.args, "{}", step.name);
+        }
     }
 
     #[test]

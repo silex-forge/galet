@@ -154,7 +154,7 @@ fn qemu_command(firmware: &Firmware, esp: &Path, headless: bool) -> io::Result<C
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
         .kvm(kvm);
-    let mut cmd = Command::new("qemu-system-x86_64");
+    let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
     Ok(cmd)
 }
@@ -479,6 +479,20 @@ mod tests {
                 .contains("texte interdit présent : « boot: ok »")
         );
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn qemu_runs_in_the_workspace_root() {
+        let firmware = Firmware {
+            code: PathBuf::from("/c.fd"),
+            vars: PathBuf::from("/v.fd"),
+        };
+        let cmd = qemu_command(&firmware, Path::new("/esp"), true).unwrap();
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(check::workspace_root().as_path())
+        );
+        assert_eq!(cmd.get_program(), "qemu-system-x86_64");
     }
 
     #[test]
