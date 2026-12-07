@@ -10,7 +10,7 @@ use silex_bootmenu::{
     entry_label, render_countdown, testos,
 };
 
-use crate::build::KernelImage;
+use crate::build::{KernelImage, Package, Variant};
 use crate::qemu::MEMORY_MIB;
 use crate::runner::{Input, RunEnd, Watch};
 
@@ -991,6 +991,27 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
     ]
 }
 
+/// Constructions qu'exigent les scénarios `selected`, chacune une fois,
+/// dans l'ordre (paquet, fonctionnalités) : le noyau de chaque scénario
+/// (sauf une image `Garbage`, qui n'en a pas besoin), son chargeur, et
+/// `silex-testos` s'il en inscrit un. Une variante qu'aucun scénario choisi
+/// n'emploie n'est pas construite.
+pub fn variants(selected: &[Scenario]) -> Vec<Variant> {
+    let mut variants: Vec<Variant> = Vec::new();
+    for scenario in selected {
+        if scenario.kernel_image != KernelImage::Garbage {
+            variants.push(Variant::new(Package::Kernel, scenario.kernel_features));
+        }
+        variants.push(Variant::new(Package::Boot, scenario.boot_features));
+        if let Some(testos) = scenario.testos {
+            variants.push(Variant::new(Package::Testos, testos.features));
+        }
+    }
+    variants.sort();
+    variants.dedup();
+    variants
+}
+
 /// Effacement de l'écran (séquence ANSI) que le terminal série d'OVMF
 /// écrit quand la console est réinitialisée (`Reset` de la sortie texte).
 const CLEAR_SCREEN: &str = "\x1b[2J";
@@ -1421,6 +1442,91 @@ mod tests {
         let launched = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
                         testos: started (options ok)\n";
         assert!(verdict(&s, launched, &RunEnd::Exited(EXIT_SUCCESS), &[0]).is_err());
+    }
+
+    fn variant(package: Package, features: &[&'static str]) -> Variant {
+        Variant::new(package, features)
+    }
+
+    #[test]
+    fn a_variant_is_a_package_and_its_sorted_features_without_duplicates() {
+        assert_eq!(
+            variant(
+                Package::Boot,
+                &["selftest-outside-physmap", "selftest", "selftest"]
+            ),
+            Variant {
+                package: Package::Boot,
+                features: vec!["selftest", "selftest-outside-physmap"],
+            }
+        );
+    }
+
+    #[test]
+    fn the_boot_scenario_needs_the_plain_loader_and_kernel_only() {
+        assert_eq!(
+            variants(&[named("boot")]),
+            [variant(Package::Kernel, &[]), variant(Package::Boot, &[])]
+        );
+    }
+
+    #[test]
+    fn each_scenario_adds_the_variants_it_uses_once() {
+        let selected = [
+            named("boot"),
+            named("panic"),
+            named("lowhalf-segment"),
+            named("outside-physmap"),
+            named("chainload"),
+            named("chainload-fail"),
+            named("reconnect-file-only"),
+        ];
+        assert_eq!(
+            variants(&selected),
+            [
+                variant(Package::Kernel, &[]),
+                variant(Package::Kernel, &["selftest-panic"]),
+                variant(Package::Boot, &[]),
+                variant(Package::Boot, &["selftest"]),
+                variant(Package::Boot, &["selftest", "selftest-outside-physmap"]),
+                // `chainload` et `chainload-fail` : le même testos.
+                variant(Package::Testos, &[]),
+                variant(
+                    Package::Testos,
+                    &["register-disconnect", "register-file-only"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_garbage_kernel_needs_no_kernel_build() {
+        assert_eq!(
+            variants(&[named("corrupt-kernel")]),
+            [variant(Package::Boot, &[])]
+        );
+    }
+
+    #[test]
+    fn a_variant_no_selected_scenario_uses_is_not_built() {
+        assert!(variants(&[]).is_empty());
+        let only_la57 = variants(&[named("la57")]);
+        assert_eq!(
+            only_la57,
+            [
+                variant(Package::Kernel, &[]),
+                variant(Package::Boot, &["selftest-la57"])
+            ]
+        );
+    }
+
+    #[test]
+    fn the_whole_suite_builds_each_distinct_variant_once() {
+        let all = variants(&scenarios("1.2.3"));
+        let count = |package| all.iter().filter(|v| v.package == package).count();
+        assert_eq!(count(Package::Kernel), 5);
+        assert_eq!(count(Package::Boot), 8);
+        assert_eq!(count(Package::Testos), 11);
     }
 
     #[test]

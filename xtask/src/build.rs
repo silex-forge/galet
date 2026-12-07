@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use silex_boot_info::KERNEL_PATH;
 use silex_bootmenu::{FALLBACK_LOADER_PATH, testos};
@@ -168,21 +168,86 @@ pub fn target_dir() -> PathBuf {
     workspace_root().join("target")
 }
 
-/// Dossier cible d'une construction avec `features` : `target` lui-même
-/// pour une construction simple (sans fonctionnalité), sinon
-/// `target/variants/<f1+f2…>` (noms triés, sans doublon). Chaque variante
-/// (auto-tests du noyau ou du chargeur, modes d'inscription de testos) a
-/// ainsi ses propres artefacts : les chemins que lisent `build`, `run` et
-/// `dist` ne sont écrits que par des constructions simples, même quand un
-/// `test` tourne en parallèle.
-fn variant_target_dir(target: &Path, features: &[&str]) -> PathBuf {
-    if features.is_empty() {
-        return target.to_path_buf();
+/// Paquet compilé pour les scénarios.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Package {
+    Kernel,
+    Boot,
+    Testos,
+}
+
+impl Package {
+    /// Nom du paquet Cargo.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Kernel => crate::changed::KERNEL,
+            Self::Boot => crate::changed::BOOT,
+            Self::Testos => crate::changed::TESTOS,
+        }
     }
-    let mut names = features.to_vec();
-    names.sort_unstable();
-    names.dedup();
-    target.join("variants").join(names.join("+"))
+}
+
+/// Dossier cible d'une construction de `package` avec `features` :
+/// `target` lui-même pour une construction simple (sans fonctionnalité),
+/// sinon `target/variants/<paquet>`, commun à toutes les variantes du
+/// paquet (auto-tests du noyau ou du chargeur, modes d'inscription de
+/// testos). Les chemins que lisent `build`, `run` et `dist` ne sont donc
+/// écrits que par des constructions simples, même quand un `test` tourne
+/// en parallèle. Dans le dossier commun, les dépendances du paquet ne
+/// sont compilées qu'une fois ; cargo y garde chaque variante dans son
+/// propre fichier (`deps/<paquet>-<empreinte des fonctionnalités>`) et ne
+/// recompile pas une variante inchangée, mais ne copie à l'emplacement lu
+/// (`release/<artefact>`) que la dernière construite : une variante est
+/// lue aussitôt après sa compilation, sous verrou (`cargo_build`).
+fn variant_target_dir(target: &Path, package: Package, features: &[&str]) -> PathBuf {
+    if features.is_empty() {
+        target.to_path_buf()
+    } else {
+        target.join("variants").join(package.name())
+    }
+}
+
+/// Variantes `variants` regroupées par dossier cible
+/// (`variant_target_dir`), dans leur ordre : chaque groupe se compile
+/// variante après variante (cargo n'en compilerait de toute façon qu'une à
+/// la fois dans un même dossier), les groupes en même temps.
+pub fn build_chains(target: &Path, variants: &[Variant]) -> Vec<Vec<Variant>> {
+    let mut chains: Vec<(PathBuf, Vec<Variant>)> = Vec::new();
+    for variant in variants {
+        let dir = variant_target_dir(target, variant.package, &variant.features);
+        match chains.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, chain)) => chain.push(variant.clone()),
+            None => chains.push((dir, vec![variant.clone()])),
+        }
+    }
+    chains.into_iter().map(|(_, chain)| chain).collect()
+}
+
+/// Une construction d'un scénario : un paquet et ses fonctionnalités,
+/// triées, sans doublon (même ensemble, même variante).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Variant {
+    pub package: Package,
+    pub features: Vec<&'static str>,
+}
+
+impl Variant {
+    pub fn new(package: Package, features: &[&'static str]) -> Self {
+        let mut features = features.to_vec();
+        features.sort_unstable();
+        features.dedup();
+        Self { package, features }
+    }
+
+    /// Nom lisible : `silex-kernel`, ou `silex-boot (selftest, …)`.
+    pub fn describe(&self) -> String {
+        let package = self.package.name();
+        if self.features.is_empty() {
+            package.to_string()
+        } else {
+            format!("{package} ({})", self.features.join(", "))
+        }
+    }
 }
 
 /// Arguments de `cargo` pour compiler `package` en `--release` pour
@@ -228,24 +293,65 @@ fn cargo_build_command(
     cmd
 }
 
+/// Sortie de cargo pendant une compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CargoOutput {
+    /// Affichée au fil de l'eau (`build`, `run`, `dist`).
+    Shown,
+    /// Recueillie, et rendue entière dans l'erreur si la compilation
+    /// échoue : les variantes des scénarios se compilent en même temps,
+    /// leurs sorties ne s'entremêlent pas.
+    Captured,
+}
+
 /// Compile `package` en `--release` pour `target` (avec `envs` en plus dans
 /// l'environnement de cargo), dans le dossier cible de sa variante
-/// (`variant_target_dir`), et renvoie l'artefact.
+/// (`variant_target_dir`), et renvoie l'artefact. Pour une variante (avec
+/// fonctionnalités), compilation et lecture se font sous le verrou
+/// `target/variants/<paquet>.lock` : un autre `xtask` qui compilerait au
+/// même moment une autre variante du paquet dans le même dossier ne peut
+/// pas remplacer l'artefact entre la fin de cargo et sa lecture.
 fn cargo_build(
-    dir: &str,
-    package: &str,
+    package: Package,
     target: &str,
     features: &[&str],
     envs: &[(&str, &str)],
     artifact: &str,
+    output: CargoOutput,
 ) -> io::Result<Vec<u8>> {
-    let root = workspace_root();
-    require_crate(&root, dir)?;
-    let target_dir = variant_target_dir(&target_dir(), features);
-    let status = cargo_build_command(package, target, features, &target_dir, envs).status()?;
-    if !status.success() {
+    let dir = match package {
+        Package::Kernel => "kernel",
+        Package::Boot => "boot",
+        Package::Testos => "test/testos",
+    };
+    require_crate(&workspace_root(), dir)?;
+    let target_dir = variant_target_dir(&self::target_dir(), package, features);
+    let _lock = if features.is_empty() {
+        None
+    } else {
+        fs::create_dir_all(&target_dir)?;
+        let lock = fs::File::create(target_dir.with_extension("lock"))?;
+        lock.lock()?;
+        Some(lock)
+    };
+    let name = package.name();
+    let mut cmd = cargo_build_command(name, target, features, &target_dir, envs);
+    let failure = match output {
+        CargoOutput::Shown => (!cmd.status()?.success()).then(String::new),
+        CargoOutput::Captured => {
+            let out = cmd.stdin(Stdio::null()).output()?;
+            (!out.status.success()).then(|| {
+                format!(
+                    "\n--- sortie de cargo ---\n{}{}--- fin ---",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+        }
+    };
+    if let Some(details) = failure {
         return Err(io::Error::other(format!(
-            "la compilation de {package} a échoué"
+            "la compilation de {name} a échoué{details}"
         )));
     }
     fs::read(artifact_path(&target_dir, target, artifact))
@@ -255,34 +361,42 @@ fn cargo_build(
 /// `-C relocation-model=static` est passé par `CARGO_ENCODED_RUSTFLAGS`,
 /// qui garde les drapeaux hérités (voir `kernel_rustflags`).
 pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
+    kernel(features, CargoOutput::Shown)
+}
+
+fn kernel(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = kernel_rustflags(encoded.as_deref(), plain.as_deref());
     cargo_build(
-        "kernel",
-        "silex-kernel",
+        Package::Kernel,
         KERNEL_TARGET,
         features,
         &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
         "silex-kernel",
+        output,
     )
 }
 
 /// Compile `silex-testos` (application UEFI de test, avec ses
 /// fonctionnalités) et la renvoie.
-pub fn build_testos(features: &[&str]) -> io::Result<Vec<u8>> {
+fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     cargo_build(
-        "test/testos",
-        "silex-testos",
+        Package::Testos,
         BOOT_TARGET,
         features,
         &[],
         "silex-testos.efi",
+        output,
     )
 }
 
 /// Compile `silex-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
 pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
+    boot(features, CargoOutput::Shown)
+}
+
+fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = loader_rustflags(
@@ -292,13 +406,25 @@ pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
         &workspace_root(),
     );
     cargo_build(
-        "boot",
-        "silex-boot",
+        Package::Boot,
         BOOT_TARGET,
         features,
         &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
         "silex-boot.efi",
+        output,
     )
+}
+
+/// Compile `variant` dans son propre dossier cible (`variant_target_dir`)
+/// sans rien afficher, et renvoie son artefact ; en cas d'échec, l'erreur
+/// contient toute la sortie de cargo.
+pub fn build_variant(variant: &Variant) -> io::Result<Vec<u8>> {
+    let output = CargoOutput::Captured;
+    match variant.package {
+        Package::Kernel => kernel(&variant.features, output),
+        Package::Boot => boot(&variant.features, output),
+        Package::Testos => testos(&variant.features, output),
+    }
 }
 
 /// Supprime le dossier `dir` et son contenu s'il existe ; son absence n'est
@@ -751,24 +877,32 @@ mod tests {
     #[test]
     fn plain_builds_use_the_target_directory_itself() {
         let target = Path::new("/w/target");
-        assert_eq!(variant_target_dir(target, &[]), target);
+        for package in [Package::Kernel, Package::Boot, Package::Testos] {
+            assert_eq!(variant_target_dir(target, package, &[]), target);
+        }
     }
 
     #[test]
-    fn each_feature_set_has_its_own_directory_under_variants() {
+    fn the_variants_of_a_package_share_one_directory_under_variants() {
+        // Les dépendances d'un paquet (`uefi`…) n'y sont compilées qu'une
+        // fois pour toutes ses variantes : chaque variante n'ajoute que
+        // le paquet lui-même, dans un fichier propre à ses fonctionnalités.
         let target = Path::new("/w/target");
         assert_eq!(
-            variant_target_dir(target, &["selftest"]),
-            Path::new("/w/target/variants/selftest")
+            variant_target_dir(target, Package::Boot, &["selftest"]),
+            Path::new("/w/target/variants/silex-boot")
         );
-        // Même ensemble, même dossier, quel que soit l'ordre.
         assert_eq!(
-            variant_target_dir(target, &["b", "a"]),
-            variant_target_dir(target, &["a", "b"])
+            variant_target_dir(target, Package::Boot, &["selftest-la57"]),
+            variant_target_dir(target, Package::Boot, &["selftest", "selftest-no-nx"])
         );
-        assert_ne!(
-            variant_target_dir(target, &["a"]),
-            variant_target_dir(target, &["a", "b"])
+        assert_eq!(
+            variant_target_dir(target, Package::Kernel, &["selftest-oom"]),
+            Path::new("/w/target/variants/silex-kernel")
+        );
+        assert_eq!(
+            variant_target_dir(target, Package::Testos, &["register-return"]),
+            Path::new("/w/target/variants/silex-testos")
         );
     }
 
@@ -778,14 +912,42 @@ mod tests {
         // le dossier des constructions simples. Aucune construction avec
         // fonctionnalités, celles des scénarios comprises, n'y écrit.
         let target = target_dir();
-        for s in crate::scenario::scenarios("1.2.3") {
-            let testos = s.testos.map_or(&[][..], |t| t.features);
-            for features in [s.kernel_features, s.boot_features, testos] {
-                let dir = variant_target_dir(&target, features);
-                assert_eq!(dir == target, features.is_empty(), "{}", s.name);
-                assert!(dir.starts_with(&target), "{}", s.name);
-            }
+        for v in crate::scenario::variants(&crate::scenario::scenarios("1.2.3")) {
+            let dir = variant_target_dir(&target, v.package, &v.features);
+            assert_eq!(dir == target, v.features.is_empty(), "{v:?}");
+            assert!(dir.starts_with(&target), "{v:?}");
         }
+    }
+
+    #[test]
+    fn variants_sharing_a_directory_are_built_one_after_the_other() {
+        let target = Path::new("/w/target");
+        let variants = [
+            Variant::new(Package::Kernel, &[]),
+            Variant::new(Package::Kernel, &["selftest-oom"]),
+            Variant::new(Package::Kernel, &["selftest-panic"]),
+            Variant::new(Package::Boot, &[]),
+            Variant::new(Package::Boot, &["selftest"]),
+            Variant::new(Package::Testos, &[]),
+        ];
+        let chains = build_chains(target, &variants);
+        // Un enchaînement par dossier cible, dans l'ordre des variantes :
+        // `target` (constructions simples des trois paquets, compilées
+        // l'une après l'autre comme cargo le ferait de toute façon),
+        // `variants/silex-kernel`, `variants/silex-boot`.
+        assert_eq!(
+            chains,
+            [
+                vec![
+                    variants[0].clone(),
+                    variants[3].clone(),
+                    variants[5].clone()
+                ],
+                vec![variants[1].clone(), variants[2].clone()],
+                vec![variants[4].clone()],
+            ]
+        );
+        assert!(build_chains(target, &[]).is_empty());
     }
 
     #[test]

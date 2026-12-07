@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
+use build::{KernelImage, Package, Variant};
 use env::QemuSettings;
 use qemu::QemuCommand;
 use runner::{Run, RunEnd, Watch, run_with_timeout};
@@ -340,13 +341,71 @@ fn list_lines(all: &[Scenario]) -> Vec<String> {
         .collect()
 }
 
+/// Artefacts des variantes compilées pour les scénarios choisis, avant
+/// qu'aucun ne démarre (`build_variants`).
+struct Artifacts(Vec<(Variant, Vec<u8>)>);
+
+impl Artifacts {
+    /// Artefact de `package` compilé avec `features`.
+    fn get(&self, package: Package, features: &[&'static str]) -> Result<&[u8], String> {
+        let wanted = Variant::new(package, features);
+        self.0
+            .iter()
+            .find(|(variant, _)| *variant == wanted)
+            .map(|(_, bytes)| bytes.as_slice())
+            .ok_or_else(|| format!("variante non construite : {}", wanted.describe()))
+    }
+}
+
+/// Compile les variantes `variants` sans rien afficher : celles qui
+/// partagent un dossier cible l'une après l'autre, les dossiers en même
+/// temps (`build::build_chains`) ; puis une ligne de bilan avec la durée.
+/// En cas d'échec, chaque erreur avec toute la sortie de cargo.
+fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
+    let start = Instant::now();
+    let chains = build::build_chains(&build::target_dir(), variants);
+    let flags = vec![(false, false); chains.len()];
+    let build_chain = |chain: &Vec<Variant>| {
+        chain
+            .iter()
+            .map(|variant| (variant.clone(), build::build_variant(variant)))
+            .collect::<Vec<_>>()
+    };
+    let mut built = Vec::new();
+    let mut errors = Vec::new();
+    parallel::run_in_order(
+        &chains,
+        &parallel::schedule(&flags),
+        chains.len(),
+        &build_chain,
+        &mut |_, results| {
+            for (variant, result) in results {
+                match result {
+                    Ok(bytes) => built.push((variant, bytes)),
+                    Err(err) => errors.push(format!("{} : {err}", variant.describe())),
+                }
+            }
+        },
+    );
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let plural = if variants.len() > 1 { "s" } else { "" };
+    println!(
+        "{} variante{plural} compilée{plural} ({})",
+        variants.len(),
+        timing::seconds(start.elapsed())
+    );
+    Ok(Artifacts(built))
+}
+
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
 /// L'exécution vérifiée a le délai propre du scénario s'il est plus long
-/// que `timeout`.
+/// que `timeout`. Les binaires viennent de `artifacts`, compilés d'avance.
 fn run_scenario(
     settings: &QemuSettings,
     scenario: &Scenario,
-    boot: &[u8],
+    artifacts: &Artifacts,
     timeout: Duration,
 ) -> Result<(), String> {
     let target = build::target_dir();
@@ -354,23 +413,20 @@ fn run_scenario(
         firmware(settings, scenario_vars_file(&target, scenario)).map_err(|e| e.to_string())?;
     let testos = match scenario.testos {
         Some(setup) => {
-            let testos = build::build_testos(setup.features)
-                .map_err(|e| format!("silex-testos indisponible : {e}"))?;
-            register_testos(settings, scenario, &firmware, &testos, timeout)?;
+            let testos = artifacts.get(Package::Testos, setup.features)?;
+            register_testos(settings, scenario, &firmware, testos, timeout)?;
             setup.on_esp.then_some(testos)
         }
         None => None,
     };
-    let own_boot;
-    let boot = if scenario.boot_features.is_empty() {
-        boot
-    } else {
-        own_boot = build::build_boot(scenario.boot_features)
-            .map_err(|e| format!("chargeur indisponible : {e}"))?;
-        own_boot.as_slice()
+    let boot = artifacts.get(Package::Boot, scenario.boot_features)?;
+    let kernel = match scenario.kernel_image {
+        // Pas un ELF : aucun noyau compilé n'y entre.
+        KernelImage::Garbage => &[][..],
+        _ => artifacts.get(Package::Kernel, scenario.kernel_features)?,
     };
     let esp_dir = scenario_esp_dir(&target, scenario);
-    let esp = build_scenario_esp(scenario, &esp_dir, boot, testos.as_deref())
+    let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, testos)
         .map_err(|e| e.to_string())?;
     let cmd = qemu_command(settings, &firmware, &esp, true);
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
@@ -434,18 +490,26 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         parallel::default_jobs(cores)
     });
-    let boot = match build::build_boot(&[]) {
-        Ok(boot) => boot,
-        Err(err) => {
-            eprintln!("erreur : {err}");
+    println!("{}", jobs_line(selected.len(), jobs));
+    // Toutes les variantes d'abord, en même temps : aucun scénario ne
+    // compile, et une compilation en échec arrête tout avant QEMU.
+    let artifacts = match build_variants(&scenario::variants(selected)) {
+        Ok(artifacts) => artifacts,
+        Err(errors) => {
+            for err in &errors {
+                eprintln!("erreur : {err}");
+            }
+            eprintln!(
+                "{} compilation(s) en échec : aucun scénario lancé",
+                errors.len()
+            );
             return ExitCode::FAILURE;
         }
     };
-    println!("{}", jobs_line(selected.len(), jobs));
     let flags: Vec<(bool, bool)> = selected.iter().map(|s| (s.slow, s.serial)).collect();
     let run = |scenario: &Scenario| {
         let start = Instant::now();
-        let result = run_scenario(&settings, scenario, &boot, timeout);
+        let result = run_scenario(&settings, scenario, &artifacts, timeout);
         (result, start.elapsed())
     };
     let mut failed = 0;
