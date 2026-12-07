@@ -191,7 +191,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains(MENU_TITLE),
                 contains("2. Silex test OS"),
-                contains("testos: started"),
+                contains("testos: started (options ok)"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids: &["boot: ok"],
@@ -290,8 +290,10 @@ mod tests {
         let s = named("chainload");
         assert!(s.register_testos);
         assert_eq!(s.input, Some("2"));
-        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started\n";
+        let out = "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS)).is_ok());
+        let missing = "Silex boot menu\n  2. Silex test OS\ntestos: started (options MISSING)\n";
+        assert!(verdict(&s, missing, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
         let with_kernel = format!("{out}boot: ok\n");
         let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS)).unwrap_err();
         assert!(err.contains("boot: ok"), "{err}");

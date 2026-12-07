@@ -8,7 +8,7 @@ const ATTR_HIDDEN: u32 = 1 << 3;
 const HEADER_SIZE: usize = 6;
 /// Taille de l'en-tête d'un nœud de chemin de périphérique.
 const NODE_HEADER_SIZE: usize = 4;
-const TYPE_MEDIA: u8 = 0x04;
+pub(crate) const TYPE_MEDIA: u8 = 0x04;
 const SUBTYPE_FILE_PATH: u8 = 0x04;
 const TYPE_END: u8 = 0x7F;
 const SUBTYPE_END: u8 = 0xFF;
@@ -39,6 +39,12 @@ pub enum LoadOptionError {
     DevicePathOutOfBounds,
     /// Un nœud a une longueur inférieure à 4 ou déborde de la liste.
     MalformedDevicePath,
+    /// Le chemin ne commence pas par un nœud « Hard Drive » (forme courte).
+    NotShortForm,
+    /// La partition candidate n'a pas le nœud « Hard Drive » du chemin court.
+    NoMatchingPartition,
+    /// Le tampon de sortie est trop petit pour le chemin développé.
+    BufferTooSmall,
 }
 
 fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
@@ -54,15 +60,15 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Un nœud de chemin de périphérique et le reste de la liste.
-struct Node<'a> {
-    kind: u8,
-    subkind: u8,
-    data: &'a [u8],
-    rest: &'a [u8],
+pub(crate) struct Node<'a> {
+    pub(crate) kind: u8,
+    pub(crate) subkind: u8,
+    pub(crate) data: &'a [u8],
+    pub(crate) rest: &'a [u8],
 }
 
 /// Lit le premier nœud de `list`. `Ok(None)` : liste épuisée ou nœud de fin.
-fn next_node(list: &[u8]) -> Result<Option<Node<'_>>, LoadOptionError> {
+pub(crate) fn next_node(list: &[u8]) -> Result<Option<Node<'_>>, LoadOptionError> {
     if list.is_empty() {
         return Ok(None);
     }

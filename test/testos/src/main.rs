@@ -1,16 +1,20 @@
 //! `silex-testos` : application UEFI de test qui joue « l'autre système »
 //! dans les scénarios QEMU du menu de démarrage.
 //!
-//! Sans variable `Boot0100` : l'inscrit (description `Silex test OS`, chemin
-//! = son propre volume + `\EFI\testos\testos.efi`), l'ajoute à la fin de
-//! `BootOrder` et écrit `testos: registered`. Sinon : écrit
-//! `testos: started`. Puis arrête QEMU par `isa-debug-exit` (code 33).
+//! Sans variable `Boot0100` : l'inscrit en forme courte, comme Windows ou
+//! `efibootmgr` (description `Silex test OS`, chemin = nœud « Hard Drive » de
+//! son volume + `\EFI\testos\testos.efi`, données optionnelles = la chaîne
+//! UTF-16LE `silex-testos`), l'ajoute à la fin de `BootOrder` et écrit
+//! `testos: registered`. Sinon : écrit `testos: started (options ok)` si ses
+//! options de chargement sont ces données, `testos: started (options
+//! MISSING)` sinon. Puis arrête QEMU par `isa-debug-exit` (code 33).
 #![no_std]
 #![no_main]
 
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+use silex_bootmenu::{boot_order_ids, hard_drive_node};
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
@@ -29,6 +33,11 @@ const BOOT_VARIABLE: &CStr16 = cstr16!("Boot0100");
 const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
 const DESCRIPTION: &str = "Silex test OS";
 const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
+/// Données optionnelles de `Boot0100`, en UTF-16LE sans zéro final : le
+/// chargeur doit les transmettre comme options de chargement.
+const OPTIONAL_DATA: &str = "silex-testos";
+/// Taille de `OPTIONAL_DATA` en UTF-16LE.
+const OPTIONAL_DATA_LEN: usize = OPTIONAL_DATA.len() * 2;
 /// Taille du tampon de l'`EFI_LOAD_OPTION` construite.
 const OPTION_MAX: usize = 1024;
 /// Taille maximale lue de `BootOrder` (identifiants de 2 octets).
@@ -41,7 +50,11 @@ const END_NODE: [u8; 4] = [0x7F, 0xFF, 0x04, 0x00];
 #[entry]
 fn main() -> Status {
     let code = if variable_exists(BOOT_VARIABLE) {
-        println!("testos: started");
+        if received_expected_options() {
+            println!("testos: started (options ok)");
+        } else {
+            println!("testos: started (options MISSING)");
+        }
         EXIT_SUCCESS
     } else {
         match register() {
@@ -74,6 +87,21 @@ fn variable_exists(name: &CStr16) -> bool {
     }
 }
 
+/// `OPTIONAL_DATA` en UTF-16LE.
+fn optional_data() -> [u8; OPTIONAL_DATA_LEN] {
+    let mut out = [0; OPTIONAL_DATA_LEN];
+    for (unit, byte) in out.chunks_exact_mut(2).zip(OPTIONAL_DATA.bytes()) {
+        unit.copy_from_slice(&u16::from(byte).to_le_bytes());
+    }
+    out
+}
+
+/// Vrai si les options de chargement reçues sont exactement `OPTIONAL_DATA`.
+fn received_expected_options() -> bool {
+    boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())
+        .is_ok_and(|image| image.load_options_as_bytes() == Some(&optional_data()[..]))
+}
+
 /// Inscrit `Boot0100` et l'ajoute à la fin de `BootOrder` (créé s'il manque).
 fn register() -> uefi::Result {
     let mut option = [0; OPTION_MAX];
@@ -93,10 +121,15 @@ fn register() -> uefi::Result {
         &mut order[..BOOT_ORDER_MAX],
     );
     let used = match read {
-        Ok((data, _)) => data.len(),
+        // Longueur impaire : l'octet final isolé n'est pas un identifiant.
+        Ok((data, _)) => data.len() & !1,
         Err(err) if err.status() == Status::NOT_FOUND => 0,
         Err(err) => return Err(err.status().into()),
     };
+    let current = order.get(..used).ok_or(Status::BUFFER_TOO_SMALL)?;
+    if boot_order_ids(current).any(|id| id == BOOT_ID) {
+        return Ok(());
+    }
     let end = used + 2;
     order
         .get_mut(used..end)
@@ -141,7 +174,8 @@ fn utf16_with_nul_len(text: &str) -> usize {
     (text.len() + 1) * 2
 }
 
-/// Construit l'`EFI_LOAD_OPTION` de `Boot0100` dans `buf` ; renvoie sa taille.
+/// Construit l'`EFI_LOAD_OPTION` de `Boot0100` (chemin court et données
+/// optionnelles) dans `buf` ; renvoie sa taille.
 fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
     let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?;
     let device = image.device().ok_or(Status::NOT_FOUND)?;
@@ -158,13 +192,13 @@ fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
             OpenProtocolAttributes::GetProtocol,
         )
     }?;
-    let volume_nodes = volume
-        .as_bytes()
-        .strip_suffix(&END_NODE)
-        .ok_or(Status::INVALID_PARAMETER)?;
+    let Some(partition) = hard_drive_node(volume.as_bytes()) else {
+        println!("testos: error: the volume device path has no Hard Drive node");
+        return Err(Status::NOT_FOUND.into());
+    };
 
     let file_node_len = FILE_PATH_NODE.len() + 2 + utf16_with_nul_len(FILE_PATH);
-    let path_len = volume_nodes.len() + file_node_len + END_NODE.len();
+    let path_len = partition.len() + file_node_len + END_NODE.len();
     let path_len = u16::try_from(path_len).map_err(|_| Status::BUFFER_TOO_SMALL)?;
     let file_node_len = u16::try_from(file_node_len).map_err(|_| Status::BUFFER_TOO_SMALL)?;
 
@@ -173,11 +207,13 @@ fn build_load_option(buf: &mut [u8]) -> uefi::Result<usize> {
     out.bytes(&1u32.to_le_bytes())?;
     out.bytes(&path_len.to_le_bytes())?;
     out.utf16_with_nul(DESCRIPTION)?;
-    out.bytes(volume_nodes)?;
+    // Forme courte : la partition seule, sans le chemin matériel.
+    out.bytes(partition)?;
     out.bytes(&FILE_PATH_NODE)?;
     out.bytes(&file_node_len.to_le_bytes())?;
     out.utf16_with_nul(FILE_PATH)?;
     out.bytes(&END_NODE)?;
+    out.bytes(&optional_data())?;
     Ok(out.len)
 }
 

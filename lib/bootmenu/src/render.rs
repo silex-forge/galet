@@ -8,7 +8,8 @@ use crate::menu::Menu;
 pub const MENU_TITLE: &str = "Silex boot menu";
 
 /// Écrit le menu complet, une ligne par entrée (`Silex <version>` puis
-/// `others`), suivi de la ligne du compte à rebours tant qu'il court. Lignes
+/// `others`, l'entrée sélectionnée précédée de `> `, les autres de deux
+/// espaces), suivi de la ligne du compte à rebours tant qu'il court. Lignes
 /// simples terminées par `\n`, sans séquence d'échappement.
 pub fn render_menu(
     out: &mut impl fmt::Write,
@@ -17,9 +18,10 @@ pub fn render_menu(
     others: &[&str],
 ) -> fmt::Result {
     writeln!(out, "{MENU_TITLE}")?;
-    writeln!(out, "  1. Silex {version}")?;
-    for (index, label) in others.iter().enumerate() {
-        writeln!(out, "  {}. {label}", index + 2)?;
+    let marker = |index: usize| if index == menu.selected() { ">" } else { " " };
+    writeln!(out, "{} 1. Silex {version}", marker(0))?;
+    for (index, label) in (1..).zip(others) {
+        writeln!(out, "{} {}. {label}", marker(index), index + 1)?;
     }
     if let Some(seconds) = menu.seconds_left() {
         writeln!(
@@ -65,7 +67,7 @@ mod tests {
         let menu = Menu::new(2, 30);
         assert_eq!(
             rendered(&menu, &["Silex test OS"]),
-            "Silex boot menu\n  1. Silex 1.2.3\n  2. Silex test OS\n\
+            "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
              Booting 1 in 3 s - press a number\n"
         );
     }
@@ -85,7 +87,7 @@ mod tests {
         menu.handle(Event::Key(Key::Down));
         assert_eq!(
             rendered(&menu, &["a", "b"]),
-            "Silex boot menu\n  1. Silex 1.2.3\n  2. a\n  3. b\n"
+            "Silex boot menu\n  1. Silex 1.2.3\n> 2. a\n  3. b\n"
         );
     }
 

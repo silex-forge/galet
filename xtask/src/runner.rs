@@ -49,8 +49,9 @@ fn kill_and_drain(
 /// la sortie cumulée après chaque ligne ; renvoyer vrai arrête et tue le
 /// processus. Avec `input = Some((déclencheur, texte))`, `texte` est écrit une
 /// fois sur l'entrée standard dès que la sortie cumulée contient
-/// `déclencheur` ; sans `input`, l'entrée standard est nulle. Renvoie la
-/// raison de l'arrêt et la sortie capturée.
+/// `déclencheur` ; sans `input`, l'entrée standard est nulle. Si cette
+/// écriture échoue, le processus est tué et l'erreur contient la sortie
+/// recueillie. Renvoie la raison de l'arrêt et la sortie capturée.
 pub fn run_with_timeout(
     mut cmd: Command,
     timeout: Duration,
@@ -104,9 +105,19 @@ pub fn run_with_timeout(
                     && output.contains(trigger)
                 {
                     pending_input = None;
-                    if let Some(pipe) = child_stdin.as_mut() {
+                    let written = child_stdin.as_mut().map_or(Ok(()), |pipe| {
                         pipe.write_all(text.as_bytes())?;
-                        pipe.flush()?;
+                        pipe.flush()
+                    });
+                    if let Err(err) = written {
+                        kill_and_drain(&mut child, &rx, &mut output)?;
+                        return Err(io::Error::new(
+                            err.kind(),
+                            format!(
+                                "écriture sur l'entrée standard impossible ({err})\n\
+                                 --- sortie ---\n{output}--- fin ---"
+                            ),
+                        ));
                     }
                 }
                 if done(&output) {
@@ -179,6 +190,22 @@ mod tests {
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
         assert!(out.contains("got 2"), "{out}");
+    }
+
+    #[test]
+    fn run_with_timeout_stops_the_child_when_the_input_cannot_be_written() {
+        let start = Instant::now();
+        let err = run_with_timeout(
+            sh("exec 0<&-; echo ready; exec sleep 60"),
+            Duration::from_secs(30),
+            Some(("ready", "2")),
+            &mut |_| false,
+        )
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("entrée"), "{message}");
+        assert!(message.contains("ready"), "{message}");
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

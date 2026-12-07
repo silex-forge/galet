@@ -1,19 +1,50 @@
 //! Lancement d'une autre application UEFI (autre système) désignée par une
 //! entrée `Boot####` du micrologiciel.
 
-use silex_bootmenu::LoadOption;
-use uefi::boot::{self, LoadImageSource};
+use silex_bootmenu::{
+    LoadOption, LoadOptionError, expand_short_form, is_short_form, matches_partition,
+};
+use uefi::boot::{self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
-use uefi::{Handle, Status};
+use uefi::proto::media::fs::SimpleFileSystem;
+use uefi::{Handle, Identify, Status};
 
-/// Charge l'image désignée par `option` (ses données optionnelles devenant
-/// les options de chargement) et la démarre. Ne revient que si le
-/// chargement ou le démarrage échoue, ou si l'image rend la main.
+/// Tampon du chemin développé d'une entrée en forme courte, sur la pile car
+/// la crate `uefi` est compilée sans `alloc`. 2 Kio : la liste de l'entrée
+/// tient dans 1 Kio (taille maximale d'une variable `Boot####` lue par le
+/// menu), et le chemin matériel d'une partition fait quelques dizaines
+/// d'octets en pratique.
+const EXPANDED_PATH_MAX: usize = 2048;
+/// Délai du chien de garde laissé à l'image lancée, comme le micrologiciel
+/// le fait pour chaque image qu'il démarre (5 minutes).
+const WATCHDOG_SECS: usize = 300;
+/// Code du chien de garde ; les codes inférieurs à 0x10000 sont réservés au
+/// micrologiciel.
+const WATCHDOG_CODE: u64 = 0x10000;
+
+/// Désarme le chien de garde ; un échec est ignoré (jamais fatal).
+pub fn disable_watchdog() {
+    let _ = boot::set_watchdog_timer(0, WATCHDOG_CODE, None);
+}
+
+/// Charge l'image désignée par `option` (chemin court développé avec la
+/// partition correspondante ; données optionnelles devenant les options de
+/// chargement) et la démarre avec un chien de garde de 5 minutes. Ne revient
+/// que si le chargement ou le démarrage échoue, ou si l'image rend la main ;
+/// le chien de garde est alors désarmé.
 pub fn start(option: &LoadOption<'_>) -> uefi::Result {
-    let device_path = <&DevicePath>::try_from(option.device_path)
-        .map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
+    // Vit jusqu'au retour de `start_image`, comme le chemin qu'il contient.
+    let mut expanded = [0; EXPANDED_PATH_MAX];
+    let path = if is_short_form(option.device_path) {
+        let len = expand_with_partition(option.device_path, &mut expanded)?;
+        expanded.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?
+    } else {
+        option.device_path
+    };
+    let device_path =
+        <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
     let image = boot::load_image(
         boot::image_handle(),
         LoadImageSource::FromDevicePath {
@@ -25,8 +56,43 @@ pub fn start(option: &LoadOption<'_>) -> uefi::Result {
         let _ = boot::unload_image(image);
         return Err(err);
     }
+    let _ = boot::set_watchdog_timer(WATCHDOG_SECS, WATCHDOG_CODE, None);
     // Une application qui rend la main est déchargée par le micrologiciel.
-    boot::start_image(image)
+    let started = boot::start_image(image);
+    disable_watchdog();
+    started
+}
+
+/// Développe le chemin court `short_form` dans `out` avec la première
+/// partition (porteuse d'un système de fichiers) dont le nœud « Hard Drive »
+/// est identique ; renvoie la longueur écrite. `NOT_FOUND` sans partition.
+fn expand_with_partition(short_form: &[u8], out: &mut [u8]) -> uefi::Result<usize> {
+    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))?;
+    for &handle in handles.iter() {
+        // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes qui
+        // utilisent ce protocole ne sont pas déconnectés ; il n'est que lu,
+        // pendant que `path` existe.
+        let opened = unsafe {
+            boot::open_protocol::<DevicePath>(
+                OpenProtocolParams {
+                    handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        };
+        let Ok(path) = opened else {
+            continue;
+        };
+        if matches_partition(short_form, path.as_bytes()) {
+            return expand_short_form(short_form, path.as_bytes(), out).map_err(|err| match err {
+                LoadOptionError::BufferTooSmall => Status::BUFFER_TOO_SMALL.into(),
+                _ => Status::INVALID_PARAMETER.into(),
+            });
+        }
+    }
+    Err(Status::NOT_FOUND.into())
 }
 
 /// Donne `data` comme options de chargement à l'image `image` (non démarrée).

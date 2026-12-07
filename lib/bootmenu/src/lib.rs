@@ -8,10 +8,14 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod boot_order;
+mod device_path;
 mod load_option;
 mod menu;
 mod render;
 
+pub use boot_order::{BootOrderIds, boot_order_ids};
+pub use device_path::{expand_short_form, hard_drive_node, is_short_form, matches_partition};
 pub use load_option::{
     LoadOption, LoadOptionError, description_to_ascii, file_path_of, is_bootable_entry,
     parse_load_option,
