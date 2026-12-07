@@ -48,14 +48,54 @@ pub fn hard_drive_node(device_path: &[u8]) -> Option<&[u8]> {
     up_to_hard_drive(device_path).map(|(_, node)| node)
 }
 
+/// Taille d'un nœud « Hard Drive » (en-tête compris).
+const HARD_DRIVE_NODE_SIZE: usize = 42;
+/// Champs d'un nœud « Hard Drive » (décalages depuis l'en-tête) : numéro de
+/// partition, début et taille (en blocs), signature sur 16 octets, format de
+/// partition (1 MBR, 2 GPT), type de signature (1 MBR, 2 GUID).
+const PARTITION_FIELDS: core::ops::Range<usize> = 4..24;
+const SIGNATURE_AT: usize = 24;
+const FORMAT_AND_KIND: core::ops::Range<usize> = 40..42;
+const SIGNATURE_TYPE_AT: usize = 41;
+/// Type de signature MBR : seuls les 4 premiers octets sont significatifs.
+const SIGNATURE_TYPE_MBR: u8 = 0x01;
+
+/// Vrai si les nœuds « Hard Drive » `a` et `b` (octets bruts, en-tête
+/// compris) désignent la même partition selon la règle UEFI : mêmes numéro,
+/// début, taille, format de partition et type de signature, et même
+/// signature — ses 16 octets (GUID) en général, ses 4 premiers seulement
+/// pour une signature MBR (les 12 autres sont inutilisés). Un nœud qui
+/// n'est pas « Hard Drive » ou qui est tronqué ne correspond à rien.
+pub fn same_partition(a: &[u8], b: &[u8]) -> bool {
+    let well_formed = |node: &[u8]| {
+        first_node(node).is_some_and(|(kind, subkind, raw, _)| {
+            is_hard_drive(kind, subkind) && raw.len() >= HARD_DRIVE_NODE_SIZE
+        })
+    };
+    if !well_formed(a) || !well_formed(b) {
+        return false;
+    }
+    let signature_len = match a.get(SIGNATURE_TYPE_AT) {
+        Some(&SIGNATURE_TYPE_MBR) => 4,
+        _ => 16,
+    };
+    let signature = SIGNATURE_AT..SIGNATURE_AT + signature_len;
+    [PARTITION_FIELDS, FORMAT_AND_KIND, signature]
+        .into_iter()
+        .all(|range| {
+            a.get(range.clone())
+                .is_some_and(|x| b.get(range) == Some(x))
+        })
+}
+
 /// Vrai si `short_form` est un chemin court et que le chemin complet
-/// `candidate` (celui d'une partition) a un nœud « Hard Drive » identique
-/// octet pour octet à son premier nœud.
+/// `candidate` (celui d'une partition) a un nœud « Hard Drive » qui désigne
+/// la même partition que son premier nœud ([`same_partition`]).
 pub fn matches_partition(short_form: &[u8], candidate: &[u8]) -> bool {
     is_short_form(short_form)
         && hard_drive_node(short_form)
             .zip(hard_drive_node(candidate))
-            .is_some_and(|(wanted, found)| wanted == found)
+            .is_some_and(|(wanted, found)| same_partition(wanted, found))
 }
 
 /// Nœuds qui suivent le premier nœud de `short_form`, nœud de fin exclu
@@ -190,6 +230,96 @@ mod tests {
         assert!(!matches_partition(&short(3), &join(&[pci_prefix(), end()])));
         let full = join(&[pci_prefix(), hard_drive(3), file("\\a"), end()]);
         assert!(!matches_partition(&full, &partition(3)));
+    }
+
+    /// Données d'un nœud « Hard Drive » : numéro, début, taille, signature,
+    /// format de partition, type de signature.
+    fn hard_drive_with(
+        number: u32,
+        start: u64,
+        size: u64,
+        sig: [u8; 16],
+        format: u8,
+        kind: u8,
+    ) -> Vec<u8> {
+        let mut data = number.to_le_bytes().to_vec();
+        data.extend_from_slice(&start.to_le_bytes());
+        data.extend_from_slice(&size.to_le_bytes());
+        data.extend_from_slice(&sig);
+        data.extend_from_slice(&[format, kind]);
+        node(0x04, 0x01, &data)
+    }
+
+    const MBR: (u8, u8) = (1, 1);
+    const GPT: (u8, u8) = (2, 2);
+
+    fn mbr(sig: [u8; 16]) -> Vec<u8> {
+        hard_drive_with(1, 2048, 4096, sig, MBR.0, MBR.1)
+    }
+
+    fn gpt(sig: [u8; 16]) -> Vec<u8> {
+        hard_drive_with(1, 2048, 4096, sig, GPT.0, GPT.1)
+    }
+
+    #[test]
+    fn mbr_partitions_compare_only_the_four_byte_disk_signature() {
+        let mut a = [0u8; 16];
+        a[..4].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let mut b = a;
+        b[4..].fill(0x5A);
+        assert!(same_partition(&mbr(a), &mbr(b)));
+        for byte in 0..4 {
+            let mut c = a;
+            c[byte] ^= 1;
+            assert!(!same_partition(&mbr(a), &mbr(c)), "octet {byte}");
+        }
+    }
+
+    #[test]
+    fn gpt_partitions_compare_the_whole_guid() {
+        let a = [0x11; 16];
+        assert!(same_partition(&gpt(a), &gpt(a)));
+        for byte in 0..16 {
+            let mut b = a;
+            b[byte] ^= 1;
+            assert!(!same_partition(&gpt(a), &gpt(b)), "octet {byte}");
+        }
+    }
+
+    #[test]
+    fn partitions_differing_in_number_start_size_format_or_kind_differ() {
+        let sig = [0x11; 16];
+        let base = hard_drive_with(1, 2048, 4096, sig, 2, 2);
+        for other in [
+            hard_drive_with(2, 2048, 4096, sig, 2, 2),
+            hard_drive_with(1, 2049, 4096, sig, 2, 2),
+            hard_drive_with(1, 2048, 4097, sig, 2, 2),
+            hard_drive_with(1, 2048, 4096, sig, 1, 2),
+            hard_drive_with(1, 2048, 4096, sig, 2, 1),
+        ] {
+            assert!(!same_partition(&base, &other));
+        }
+    }
+
+    #[test]
+    fn truncated_or_foreign_nodes_never_match() {
+        let full = gpt([0x11; 16]);
+        assert!(!same_partition(&full[..41], &full[..41]));
+        assert!(!same_partition(&full, &file("\\a")));
+        assert!(!same_partition(&[], &[]));
+    }
+
+    #[test]
+    fn an_mbr_short_form_matches_a_partition_differing_only_in_unused_signature_bytes() {
+        let mut sig = [0; 16];
+        sig[..4].copy_from_slice(&[1, 2, 3, 4]);
+        let mut noisy = sig;
+        noisy[4..].fill(0xFF);
+        let short_form = join(&[mbr(sig), file("\\EFI\\os\\boot.efi"), end()]);
+        let candidate = join(&[pci_prefix(), mbr(noisy), end()]);
+        assert!(matches_partition(&short_form, &candidate));
+        let mut out = [0; 512];
+        assert!(expand_short_form(&short_form, &candidate, &mut out).is_ok());
     }
 
     #[test]

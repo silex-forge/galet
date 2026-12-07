@@ -80,7 +80,15 @@ fn load(option: &LoadOption<'_>, expanded: &mut [u8]) -> uefi::Result<Handle> {
 
 /// Développe le chemin court `short_form` dans `out` avec la première
 /// partition (porteuse d'un système de fichiers) dont le nœud « Hard Drive »
-/// est identique ; renvoie la longueur écrite. `NOT_FOUND` sans partition.
+/// désigne la même partition (`matches_partition` : numéro, début, taille,
+/// format, type et signature) ; renvoie la longueur écrite. `NOT_FOUND` sans
+/// partition.
+///
+/// Disques clonés : deux disques copiés bloc à bloc portent des partitions
+/// aux nœuds identiques (même GUID ou même signature MBR) ; c'est alors la
+/// première trouvée, dans l'ordre des poignées que rend le firmware, qui
+/// est lancée, peut-être celle de l'autre disque. Le firmware fait de
+/// même pour ses propres entrées en forme courte.
 fn expand_with_partition(short_form: &[u8], out: &mut [u8]) -> uefi::Result<usize> {
     let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID))?;
     for &handle in handles.iter() {

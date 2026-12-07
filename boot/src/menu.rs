@@ -9,15 +9,18 @@ use core::time::Duration;
 
 use silex_bootmenu::{
     BOOT_ORDER_MAX_BYTES, Event, Key, Launch, LoadOption, MAX_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
-    Outcome, TICK_MS, VariableRead, boot_order_ids, boot_variable_name, description_to_ascii,
-    file_path_of, is_bootable_entry, key_from_uefi, parse_load_option, read_growing, render_menu,
-    write_launch_outcome,
+    Outcome, OwnImage, TICK_MS, VariableRead, boot_order_ids, boot_variable_name,
+    description_to_ascii, file_path_of, hard_drive_node, is_bootable_entry, key_from_uefi,
+    parse_load_option, read_growing, render_menu, write_launch_outcome,
 };
-use uefi::boot::{self, EventType, MemoryType, TimerTrigger, Tpl};
+use uefi::boot::{
+    self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
+};
 use uefi::proto::console::text::Key as UefiKey;
+use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::runtime::{self, VariableVendor};
-use uefi::{CStr16, Status, cstr16, system};
+use uefi::{CStr16, Handle, Status, cstr16, system};
 
 use crate::chainload;
 
@@ -30,6 +33,9 @@ const LABEL_MAX: usize = 64;
 const BOOT_ORDER_INLINE: usize = 256;
 /// Taille maximale du chemin du chargeur (UTF-16LE).
 const OWN_PATH_MAX: usize = 512;
+/// Taille maximale du nœud « Hard Drive » de la partition du chargeur
+/// (42 octets selon UEFI).
+const OWN_PARTITION_MAX: usize = 64;
 /// Chemin supposé du chargeur si le micrologiciel ne le donne pas.
 const FALLBACK_OWN_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 /// Autres systèmes affichables : une entrée est réservée à Silex.
@@ -78,8 +84,9 @@ impl Entries {
 /// Affiche le menu s'il existe d'autres systèmes et lance ceux choisis ;
 /// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul).
 pub fn run(version: &str) {
-    let mut own = [0; OWN_PATH_MAX];
-    let entries = read_entries(own_file_path(&mut own));
+    let mut own_path = [0; OWN_PATH_MAX];
+    let mut own_partition = [0; OWN_PARTITION_MAX];
+    let entries = read_entries(&own_image(&mut own_path, &mut own_partition));
     if entries.count == 0 {
         return;
     }
@@ -102,40 +109,73 @@ pub fn run(version: &str) {
     }
 }
 
-/// Chemin (UTF-16LE, sans zéro final) de l'image du chargeur, copié dans
-/// `buf` ; `\EFI\BOOT\BOOTX64.EFI` s'il est inconnu.
-fn own_file_path(buf: &mut [u8; OWN_PATH_MAX]) -> &[u8] {
-    let found = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())
-        .ok()
-        .and_then(|image| {
-            let path = file_path_of(image.file_path()?.as_bytes())?;
-            buf.get_mut(..path.len())?.copy_from_slice(path);
-            Some(path.len())
-        });
-    let len = found.unwrap_or_else(|| {
-        for (unit, byte) in buf.chunks_exact_mut(2).zip(FALLBACK_OWN_PATH.bytes()) {
+/// Image du chargeur : chemin de son fichier (UTF-16LE, sans zéro final,
+/// copié dans `path_buf` ; `\EFI\BOOT\BOOTX64.EFI` s'il est inconnu) et
+/// nœud « Hard Drive » de sa partition (copié dans `partition_buf`), s'il
+/// est connu.
+fn own_image<'a>(
+    path_buf: &'a mut [u8; OWN_PATH_MAX],
+    partition_buf: &'a mut [u8; OWN_PARTITION_MAX],
+) -> OwnImage<'a> {
+    let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok();
+    let found = image.as_ref().and_then(|image| {
+        let path = file_path_of(image.file_path()?.as_bytes())?;
+        path_buf.get_mut(..path.len())?.copy_from_slice(path);
+        Some(path.len())
+    });
+    let path_len = found.unwrap_or_else(|| {
+        for (unit, byte) in path_buf.chunks_exact_mut(2).zip(FALLBACK_OWN_PATH.bytes()) {
             unit.copy_from_slice(&u16::from(byte).to_le_bytes());
         }
         FALLBACK_OWN_PATH.len() * 2
     });
-    buf.get(..len).unwrap_or_default()
+    let partition_len = image
+        .as_ref()
+        .and_then(|image| image.device())
+        .and_then(|device| copy_partition_node(device, partition_buf));
+    OwnImage {
+        partition: partition_len.and_then(|len| partition_buf.get(..len)),
+        file_path: path_buf.get(..path_len).unwrap_or_default(),
+    }
+}
+
+/// Copie dans `buf` le nœud « Hard Drive » du chemin du périphérique
+/// `device` ; renvoie sa taille.
+fn copy_partition_node(device: Handle, buf: &mut [u8]) -> Option<usize> {
+    // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes du
+    // disque qui utilisent ce protocole ne sont pas déconnectés ; il n'est
+    // que lu, pendant que `path` existe.
+    let path = unsafe {
+        boot::open_protocol::<DevicePath>(
+            OpenProtocolParams {
+                handle: device,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()?;
+    let node = hard_drive_node(path.as_bytes())?;
+    buf.get_mut(..node.len())?.copy_from_slice(node);
+    Some(node.len())
 }
 
 /// Lit `BootOrder` puis chaque `Boot####`, et garde les autres systèmes.
-fn read_entries(own_path: &[u8]) -> Entries {
+fn read_entries(own: &OwnImage<'_>) -> Entries {
     let mut entries = Entries {
         items: [Entry::EMPTY; OTHERS_MAX],
         count: 0,
     };
     let mut inline = [0; BOOT_ORDER_INLINE];
     match read_boot_order(&mut inline) {
-        Ok(order) => keep_entries(order, own_path, &mut entries),
+        Ok(order) => keep_entries(order, own, &mut entries),
         Err(Some(size)) => {
             // Relue à sa nouvelle taille si elle a grandi entre-temps.
             read_growing(size, BOOT_ORDER_MAX_BYTES, |size| {
                 with_pool_buffer(size, |buf| match read_boot_order(buf) {
                     Ok(order) => {
-                        keep_entries(order, own_path, &mut entries);
+                        keep_entries(order, own, &mut entries);
                         VariableRead::Done
                     }
                     Err(Some(needed)) => VariableRead::TooSmall(needed),
@@ -178,19 +218,19 @@ fn with_pool_buffer<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> Option<R>
 
 /// Garde, dans l'ordre et sans doublon, les identifiants de `order` qui
 /// désignent d'autres systèmes amorçables.
-fn keep_entries(order: &[u8], own_path: &[u8], entries: &mut Entries) {
+fn keep_entries(order: &[u8], own: &OwnImage<'_>, entries: &mut Entries) {
     for id in boot_order_ids(order) {
         let Some(slot) = entries.items.get_mut(entries.count) else {
             break;
         };
-        if read_entry(id, own_path, slot) {
+        if read_entry(id, own, slot) {
             entries.count += 1;
         }
     }
 }
 
 /// Lit `Boot<id>` dans `slot` ; vrai si c'est un autre système amorçable.
-fn read_entry(id: u16, own_path: &[u8], slot: &mut Entry) -> bool {
+fn read_entry(id: u16, own: &OwnImage<'_>, slot: &mut Entry) -> bool {
     let name = boot_variable_name(id);
     let Ok(name) = CStr16::from_u16_with_nul(&name) else {
         return false;
@@ -204,7 +244,7 @@ fn read_entry(id: u16, own_path: &[u8], slot: &mut Entry) -> bool {
     let Some(Ok(option)) = slot.data.get(..len).map(parse_load_option) else {
         return false;
     };
-    if !is_bootable_entry(&option, own_path) {
+    if !is_bootable_entry(&option, own) {
         return false;
     }
     slot.label_len = description_to_ascii(option.description, &mut slot.label);

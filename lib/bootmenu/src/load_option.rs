@@ -1,5 +1,7 @@
 //! Lecture de la structure `EFI_LOAD_OPTION` (variables `Boot####`).
 
+use crate::device_path::{hard_drive_node, same_partition};
+
 /// Bit 0 des attributs : l'entrée est active.
 const ATTR_ACTIVE: u32 = 1;
 /// Bit 3 des attributs : l'entrée est cachée du menu.
@@ -182,14 +184,38 @@ fn utf16_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
             .all(|(x, y)| fold_ascii(unit_of(x)) == fold_ascii(unit_of(y)))
 }
 
-/// Active, non cachée, désigne un fichier, et ce fichier n'est pas
-/// `own_file_path` (UTF-16LE sans zéro final ; comparaison insensible à la
-/// casse pour l'ASCII seulement).
-pub fn is_bootable_entry(option: &LoadOption<'_>, own_file_path: &[u8]) -> bool {
+/// Image du chargeur, pour la reconnaître parmi les entrées.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct OwnImage<'a> {
+    /// Nœud « Hard Drive » de sa partition (octets bruts, en-tête compris),
+    /// s'il est connu.
+    pub partition: Option<&'a [u8]>,
+    /// Chemin de son fichier, UTF-16LE sans zéro final.
+    pub file_path: &'a [u8],
+}
+
+/// Active, non cachée, désigne un fichier, et n'est pas `own`.
+///
+/// Une entrée est celle du chargeur si son fichier est celui de `own`
+/// (comparaison insensible à la casse pour l'ASCII seulement) ET si elle
+/// n'a pas de nœud « Hard Drive » ou que ce nœud désigne la partition de
+/// `own` ([`same_partition`]). Le chargeur de secours `\EFI\BOOT\BOOTX64.EFI`
+/// d'un autre volume (celui d'un autre système) reste ainsi proposé ; si la
+/// partition de `own` est inconnue, toute entrée qui en nomme une l'est
+/// aussi (au pire, Silex figure dans son propre menu).
+pub fn is_bootable_entry(option: &LoadOption<'_>, own: &OwnImage<'_>) -> bool {
     option.active
         && !option.hidden
-        && file_path_of(option.device_path)
-            .is_some_and(|path| !utf16_eq_ignore_ascii_case(path, own_file_path))
+        && file_path_of(option.device_path).is_some_and(|path| {
+            let same_file = utf16_eq_ignore_ascii_case(path, own.file_path);
+            let same_partition = match hard_drive_node(option.device_path) {
+                None => true,
+                Some(entry) => own
+                    .partition
+                    .is_some_and(|partition| same_partition(entry, partition)),
+            };
+            !(same_file && same_partition)
+        })
 }
 
 /// Copie la description en ASCII (tout autre caractère devient `?`) dans
@@ -418,7 +444,9 @@ mod tests {
     fn bootable_requires_active_visible_and_a_file() {
         let own = utf16("\\EFI\\BOOT\\BOOTX64.EFI", false);
         let build = |attrs, nodes: &[Node]| load_option(attrs, "x", nodes, &[]);
-        let entry = |bytes: &Vec<u8>| is_bootable_entry(&parse_load_option(bytes).unwrap(), &own);
+        let entry = |bytes: &Vec<u8>| {
+            is_bootable_entry(&parse_load_option(bytes).unwrap(), &own_file(&own))
+        };
         assert!(entry(&build(1, &windows_path())));
         assert!(!entry(&build(0, &windows_path())));
         assert!(!entry(&build(1 | 1 << 3, &windows_path())));
@@ -436,13 +464,86 @@ mod tests {
         let parsed = parse_load_option(&bytes).unwrap();
         assert!(!is_bootable_entry(
             &parsed,
-            &utf16("\\efi\\boot\\bootx64.efi", false)
+            &own_file(&utf16("\\efi\\boot\\bootx64.efi", false))
         ));
         assert!(is_bootable_entry(
             &parsed,
-            &utf16("\\efi\\boot\\other.efi", false)
+            &own_file(&utf16("\\efi\\boot\\other.efi", false))
         ));
-        assert!(is_bootable_entry(&parsed, &utf16("\\efi\\boot", false)));
+        assert!(is_bootable_entry(
+            &parsed,
+            &own_file(&utf16("\\efi\\boot", false))
+        ));
+    }
+
+    /// Image du chargeur dont la partition est inconnue.
+    fn own_file(path: &[u8]) -> OwnImage<'_> {
+        OwnImage {
+            partition: None,
+            file_path: path,
+        }
+    }
+
+    /// Nœud « Hard Drive » GPT de la partition 1, de GUID `[sig; 16]`.
+    fn partition_node(sig: u8) -> Node {
+        let mut data = 1u32.to_le_bytes().to_vec();
+        data.extend(2048u64.to_le_bytes());
+        data.extend(4096u64.to_le_bytes());
+        data.extend([sig; 16]);
+        data.extend([2, 2]);
+        Node(TYPE_MEDIA, 0x01, data)
+    }
+
+    const FALLBACK: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+
+    fn bootable(nodes: &[Node], own_partition: Option<u8>) -> bool {
+        let bytes = load_option(1, "x", nodes, &[]);
+        let parsed = parse_load_option(&bytes).unwrap();
+        let partition = own_partition.map(|sig| encode_nodes(&[partition_node(sig)]));
+        let file_path = utf16(FALLBACK, false);
+        let own = OwnImage {
+            partition: partition.as_deref(),
+            file_path: &file_path,
+        };
+        is_bootable_entry(&parsed, &own)
+    }
+
+    #[test]
+    fn another_volumes_fallback_loader_is_not_hidden() {
+        let other = [partition_node(2), file_node(FALLBACK), end_node()];
+        assert!(bootable(&other, Some(1)));
+    }
+
+    #[test]
+    fn the_fallback_loader_of_our_own_partition_is_hidden() {
+        let short = [partition_node(1), file_node(FALLBACK), end_node()];
+        assert!(!bootable(&short, Some(1)));
+        let pci = Node(0x01, 0x01, std::vec![0x02, 0x1F]);
+        let full = [pci, partition_node(1), file_node(FALLBACK), end_node()];
+        assert!(!bootable(&full, Some(1)));
+    }
+
+    #[test]
+    fn an_entry_without_a_partition_is_compared_by_file_path_only() {
+        let bare = [file_node(FALLBACK), end_node()];
+        assert!(!bootable(&bare, Some(1)));
+        assert!(!bootable(&bare, None));
+    }
+
+    #[test]
+    fn an_entry_on_a_partition_is_not_ours_when_our_partition_is_unknown() {
+        let short = [partition_node(1), file_node(FALLBACK), end_node()];
+        assert!(bootable(&short, None));
+    }
+
+    #[test]
+    fn another_file_on_our_partition_is_bootable() {
+        let other = [
+            partition_node(1),
+            file_node("\\EFI\\os\\boot.efi"),
+            end_node(),
+        ];
+        assert!(bootable(&other, Some(1)));
     }
 
     #[test]
@@ -462,7 +563,7 @@ mod tests {
         let bytes = load_option(1, "Silex", &nodes, &[]);
         let parsed = parse_load_option(&bytes).unwrap();
         let own = utf16("\\efi\\boot\\bootx64.efi", false);
-        assert!(!is_bootable_entry(&parsed, &own));
+        assert!(!is_bootable_entry(&parsed, &own_file(&own)));
     }
 
     #[test]
@@ -477,7 +578,7 @@ mod tests {
         let nodes = [Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, odd.clone()), end_node()];
         let bytes = load_option(1, "x", &nodes, &[]);
         let parsed = parse_load_option(&bytes).unwrap();
-        assert!(is_bootable_entry(&parsed, &odd));
+        assert!(is_bootable_entry(&parsed, &own_file(&odd)));
     }
 
     #[test]
