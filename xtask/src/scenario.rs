@@ -327,6 +327,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
         },
         Scenario {
+            name: "la57",
+            kernel_features: &[],
+            // CR4 lu par le chargeur marqué LA57 : seule l'entrée de la
+            // décision change, le refus lui-même est le vrai.
+            boot_features: &["selftest-la57"],
+            kernel_image: KernelImage::Built,
+            expects: vec![contains("boot: error: unsupported paging mode")],
+            exit_code: None,
+            forbids: &["boot: ok"],
+            testos: None,
+            input: &[],
+            max_count: &[],
+            slow: false,
+            timeout: None,
+        },
+        Scenario {
             name: "chainload-fail",
             kernel_features: &[],
             boot_features: &[],
@@ -541,6 +557,7 @@ mod tests {
                 "lowhalf",
                 "lowhalf-segment",
                 "wx-segment",
+                "la57",
                 "chainload-fail",
                 "returns",
                 "large-bootorder",
@@ -715,15 +732,29 @@ mod tests {
     }
 
     #[test]
-    fn only_the_lowhalf_segment_scenario_uses_a_loader_feature() {
+    fn only_the_selftest_scenarios_use_a_loader_feature() {
         for s in scenarios("1.2.3") {
-            let expected: &[&str] = if s.name == "lowhalf-segment" {
-                &["selftest"]
-            } else {
-                &[]
+            let expected: &[&str] = match s.name {
+                "lowhalf-segment" => &["selftest"],
+                "la57" => &["selftest-la57"],
+                _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
         }
+    }
+
+    #[test]
+    fn la57_scenario_expects_the_paging_mode_refusal() {
+        let s = named("la57");
+        assert_eq!(s.kernel_image, KernelImage::Built);
+        let out = "boot: error: unsupported paging mode\n";
+        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
+        // Le chargeur a accepté la pagination : le noyau a démarré.
+        let booted = "silex 1.2.3\nboot: ok\n";
+        assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS)).is_err());
+        let both = format!("{out}boot: ok\n");
+        let err = verdict(&s, &both, &RunEnd::Matched).unwrap_err();
+        assert!(err.contains("boot: ok"), "{err}");
     }
 
     #[test]

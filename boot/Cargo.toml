@@ -17,6 +17,10 @@ bench = false
 # Bilan des pages après un échec du chargement (scénario `lowhalf-segment`) :
 # `boot: freed` si le chargeur a tout rendu, `boot: LEAKED <n> pages` sinon.
 selftest = []
+# CR4 vu par la décision du mode de pagination marqué LA57 (pagination à
+# 5 niveaux), pour éprouver le refus `unsupported paging mode` sous QEMU,
+# dont l'OVMF n'active jamais LA57 (scénario `la57`).
+selftest-la57 = []
 
 [dependencies]
 silex-boot-info = { path = "../lib/boot-info" }

@@ -10,9 +10,9 @@ use silex_boot_info::{
     region_capacity,
 };
 use silex_paging::{
-    FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper, PageFlags,
-    PageSize, PhysAddr, Table, TableAccess, VirtAddr, physmap_page, uses_five_level_paging,
-    visit_tables,
+    CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
+    PageFlags, PageSize, PhysAddr, Table, TableAccess, VirtAddr, physmap_page,
+    uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
@@ -89,7 +89,7 @@ pub fn new_root(
     frames: &mut UefiFrames,
     tables: &mut IdentityTables,
 ) -> Result<PhysAddr, BootError> {
-    if uses_five_level_paging(handoff::read_cr4()) {
+    if uses_five_level_paging(paging_mode_cr4()) {
         return Err(BootError::UnsupportedPagingMode);
     }
     let root = frames.allocate_frame().ok_or(BootError::OutOfMemory)?;
@@ -99,6 +99,19 @@ pub fn new_root(
     table.fill(0);
     table[..256].copy_from_slice(&lower_half);
     Ok(root)
+}
+
+/// `CR4` sur lequel se fonde le refus de la pagination à 5 niveaux. Avec la
+/// fonctionnalité `selftest-la57`, le bit `LA57` y est ajouté : seule cette
+/// valeur change, la décision et le refus restent ceux de toute exécution
+/// (scénario `la57` ; l'OVMF de QEMU n'active jamais LA57).
+fn paging_mode_cr4() -> u64 {
+    let cr4 = handoff::read_cr4();
+    if cfg!(feature = "selftest-la57") {
+        cr4 | CR4_LA57
+    } else {
+        cr4
+    }
 }
 
 /// Pile du noyau : `KERNEL_STACK_PAGES` pages RW non exécutables et
