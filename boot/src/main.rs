@@ -38,6 +38,8 @@ pub enum BootError {
     OutOfMemory,
     /// Projection impossible (débordement, conflit, adresse non canonique).
     CannotMap,
+    /// Firmware en pagination à 5 niveaux (`CR4.LA57`) : non gérée.
+    UnsupportedPagingMode,
 }
 
 impl fmt::Display for BootError {
@@ -48,6 +50,7 @@ impl fmt::Display for BootError {
             Self::Elf(err) => err.fmt(f),
             Self::OutOfMemory => f.write_str("out of memory"),
             Self::CannotMap => f.write_str("cannot map kernel"),
+            Self::UnsupportedPagingMode => f.write_str("unsupported paging mode"),
         }
     }
 }

@@ -17,6 +17,15 @@ pub fn current_root() -> PhysAddr {
     PhysAddr::new(cr3 & CR3_ADDR_MASK)
 }
 
+/// Valeur courante de `CR4`.
+pub fn read_cr4() -> u64 {
+    let cr4: u64;
+    // SAFETY: lecture de `CR4`, sans effet de bord, permise au niveau 0 où
+    // s'exécute une application UEFI.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    cr4
+}
+
 /// Coupe les interruptions, active `EFER.NXE` et `CR0.WP`, charge `root`
 /// dans `CR3`, place `rsp = KERNEL_STACK_TOP` puis une adresse de retour
 /// nulle (`rsp % 16 == 8`, comme après un `call`), `rdi = boot_info` et

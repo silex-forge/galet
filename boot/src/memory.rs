@@ -6,10 +6,11 @@ use core::ptr::NonNull;
 
 use silex_boot_info::{
     BootInfo, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, MemoryKind, MemoryRegion, PAGE_SIZE,
-    PHYS_OFFSET, highest_address, normalize,
+    PHYS_OFFSET, normalize,
 };
 use silex_paging::{
     FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, Table, TableAccess, VirtAddr,
+    uses_five_level_paging,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
@@ -49,25 +50,34 @@ impl FrameAllocator for UefiFrames {
 }
 
 /// Accès aux tables par la projection identité du firmware.
+///
+/// Valable uniquement pour des trames qui contiennent des tables de pages
+/// (racine du firmware ou trames de `UefiFrames`), tant que les services de
+/// démarrage sont actifs et que le firmware projette la mémoire à l'identique.
 pub struct IdentityTables;
 
 impl TableAccess for IdentityTables {
     fn table(&mut self, frame: PhysAddr) -> &mut Table {
-        // SAFETY: tant que les services de démarrage sont actifs, UEFI projette
-        // la mémoire physique à l'identique ; `frame` est une table de pages
-        // (du firmware ou allouée par `UefiFrames`), alignée sur 4 Kio. Le
-        // `Mapper` n'utilise jamais deux de ces références à la fois.
+        // SAFETY: `frame` est une table de pages (voir la doc du type) : trame
+        // de 4 Kio alignée, donc un `[u64; 512]` valide et aligné, projeté à
+        // l'identique et inscriptible par le firmware. Aucun objet Rust ne
+        // possède ni n'emprunte cette mémoire, et le firmware n'y touche pas
+        // pendant l'appel (services de démarrage mono-fil, aucun rappel).
         unsafe { &mut *(frame.as_u64() as *mut Table) }
     }
 }
 
 /// Nouvelle table racine : mise à zéro, puis entrées 0 à 255 recopiées de
 /// la racine du firmware (le chargeur reste projeté après le changement de
-/// `CR3`).
+/// `CR3`). Refuse un firmware en pagination à 5 niveaux, dont la racine
+/// n'est pas une table de niveau 4.
 pub fn new_root(
     frames: &mut UefiFrames,
     tables: &mut IdentityTables,
 ) -> Result<PhysAddr, BootError> {
+    if uses_five_level_paging(handoff::read_cr4()) {
+        return Err(BootError::UnsupportedPagingMode);
+    }
     let root = frames.allocate_frame().ok_or(BootError::OutOfMemory)?;
     let mut lower_half = [0u64; 256];
     lower_half.copy_from_slice(&tables.table(handoff::current_root())[..256]);
@@ -119,12 +129,16 @@ const DATA: PageFlags = PageFlags {
     global: false,
 };
 
-/// Fin (exclue) de la plus haute région de la carte UEFI actuelle.
+/// Fin (exclue, saturée à `u64::MAX`) de la plus haute région de la carte
+/// UEFI actuelle.
 pub fn highest_physical_address() -> Result<u64, BootError> {
     let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
     Ok(map
         .entries()
-        .map(|d| highest_address(&[region_of(d)]))
+        .map(|d| {
+            d.phys_start
+                .saturating_add(d.page_count.saturating_mul(PAGE_SIZE))
+        })
         .max()
         .unwrap_or(0))
 }
