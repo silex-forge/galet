@@ -133,6 +133,136 @@ pub fn set_readme_version(readme: &str, version: Version) -> Result<String, Stri
     ))
 }
 
+/// Valeur entre guillemets qui suit `key` (`name = "`, par exemple) au
+/// début de `line` (espaces de tête ignorés) : `(début, fin)` dans `line`.
+fn quoted_value(line: &str, key: &str) -> Option<(usize, usize)> {
+    let start = line.find(key)? + key.len();
+    if !line[..start].trim_start().starts_with(key) {
+        return None;
+    }
+    let len = line[start..].find('"')?;
+    Some((start, start + len))
+}
+
+/// Dossiers des membres de l'espace de travail : la liste `members = [...]`
+/// de la section `[workspace]` du `Cargo.toml` racine.
+pub fn workspace_members(cargo_toml: &str) -> Result<Vec<&str>, String> {
+    let missing = || "liste members = [...] absente de la section [workspace]".to_string();
+    let mut in_section = false;
+    let mut offset = 0;
+    for line in cargo_toml.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && !trimmed.starts_with("[\"") {
+            in_section = trimmed == "[workspace]";
+        } else if in_section && trimmed.starts_with("members = [") {
+            let open = offset + line.find('[').ok_or_else(missing)? + 1;
+            let len = cargo_toml[open..].find(']').ok_or_else(missing)?;
+            return Ok(cargo_toml[open..open + len]
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .collect());
+        }
+        offset += line.len();
+    }
+    Err(missing())
+}
+
+/// Nom du paquet d'un `Cargo.toml` de membre (`name` de sa section
+/// `[package]`).
+pub fn package_name(manifest: &str) -> Result<&str, String> {
+    let mut in_section = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[package]";
+        } else if in_section && let Some((start, end)) = quoted_value(line, NAME_KEY) {
+            return Ok(&line[start..end]);
+        }
+    }
+    Err("ligne name = \"…\" absente de la section [package]".to_string())
+}
+
+/// Noms des paquets de l'espace de travail du dépôt `root`, dont
+/// `cargo_toml` est le `Cargo.toml` racine.
+pub fn workspace_package_names(root: &Path, cargo_toml: &str) -> Result<Vec<String>, String> {
+    workspace_members(cargo_toml)?
+        .into_iter()
+        .map(|member| {
+            let path = root.join(member).join("Cargo.toml");
+            let manifest = fs::read_to_string(&path)
+                .map_err(|e| format!("lecture de {} : {e}", path.display()))?;
+            package_name(&manifest)
+                .map(str::to_string)
+                .map_err(|e| format!("{} : {e}", path.display()))
+        })
+        .collect()
+}
+
+const NAME_KEY: &str = "name = \"";
+
+/// Paquets du verrou : nom et position `(début, fin)` de la valeur de leur
+/// `version`, dans l'ordre du fichier.
+fn lock_packages(lock: &str) -> Vec<(&str, (usize, usize))> {
+    let mut packages = Vec::new();
+    let mut in_package = false;
+    let mut name = None;
+    let mut offset = 0;
+    for line in lock.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && !trimmed.starts_with("[\"") {
+            in_package = trimmed == "[[package]]";
+            name = None;
+        } else if in_package {
+            if let Some((start, end)) = quoted_value(line, NAME_KEY) {
+                name = Some(&line[start..end]);
+            } else if let (Some(found), Some((start, end))) =
+                (name, quoted_value(line, VERSION_KEY))
+            {
+                packages.push((found, (offset + start, offset + end)));
+            }
+        }
+        offset += line.len();
+    }
+    packages
+}
+
+/// Position de la version de chacun des paquets `members` dans le verrou ;
+/// erreur si l'un n'y est pas exactement une fois.
+fn member_spans(lock: &str, members: &[&str]) -> Result<Vec<(usize, usize)>, String> {
+    let packages = lock_packages(lock);
+    members
+        .iter()
+        .map(|member| {
+            let mut found = packages.iter().filter(|(name, _)| name == member);
+            match (found.next(), found.next()) {
+                (Some((_, span)), None) => Ok(*span),
+                (None, _) => Err(format!("paquet « {member} » absent de Cargo.lock")),
+                (Some(_), Some(_)) => Err(format!(
+                    "paquet « {member} » présent plusieurs fois dans Cargo.lock"
+                )),
+            }
+        })
+        .collect()
+}
+
+/// `lock` (texte de `Cargo.lock`) où les paquets `members`, ceux de
+/// l'espace de travail, portent `version` ; tout le reste est inchangé,
+/// paquets tiers ou étrangers de même version compris.
+pub fn set_lock_versions(lock: &str, members: &[&str], version: Version) -> Result<String, String> {
+    let mut spans = member_spans(lock, members)?;
+    spans.sort_unstable();
+    let mut out = String::with_capacity(lock.len());
+    let mut copied = 0;
+    for (start, end) in spans {
+        out.push_str(&lock[copied..start]);
+        out.push_str(&version.to_string());
+        copied = end;
+    }
+    out.push_str(&lock[copied..]);
+    Ok(out)
+}
+
 /// Pages du manuel (`*.html`) de `dir`, triées ; aucune si `dir` n'existe pas.
 pub fn manual_pages(dir: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     let entries = match fs::read_dir(dir) {
@@ -152,12 +282,11 @@ pub fn manual_pages(dir: &Path) -> io::Result<Vec<std::path::PathBuf>> {
 }
 
 /// `cargo xtask bump <X.Y.Z>` dans le dépôt `root` : version du
-/// `Cargo.toml` racine, `<span class="version">` de chaque page de
-/// `docs/manual/` et ligne d'état du README. Refuse une version qui n'est
-/// pas supérieure à l'actuelle. Tout est calculé avant la première
-/// écriture : une erreur ne laisse aucun fichier à moitié changé. Ne touche
-/// ni `CHANGELOG.md` ni `Cargo.lock` (le prochain appel de cargo met ce
-/// dernier à jour).
+/// `Cargo.toml` racine, version des paquets de l'espace de travail dans
+/// `Cargo.lock`, `<span class="version">` de chaque page de `docs/manual/`
+/// et ligne d'état du README. Refuse une version qui n'est pas supérieure
+/// à l'actuelle. Tout est calculé avant la première écriture : une erreur
+/// ne laisse aucun fichier à moitié changé. Ne touche pas `CHANGELOG.md`.
 pub fn bump(root: &Path, new: &str) -> Result<Vec<std::path::PathBuf>, String> {
     let new = Version::parse(new)?;
     let read = |path: &Path| {
@@ -166,7 +295,14 @@ pub fn bump(root: &Path, new: &str) -> Result<Vec<std::path::PathBuf>, String> {
     let cargo_toml = root.join("Cargo.toml");
     let cargo = read(&cargo_toml)?;
     check_bump(workspace_version(&cargo)?, new)?;
-    let mut writes = vec![(cargo_toml, set_workspace_version(&cargo, new)?)];
+    let names = workspace_package_names(root, &cargo)?;
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cargo_lock = root.join("Cargo.lock");
+    let lock = set_lock_versions(&read(&cargo_lock)?, &names, new)?;
+    let mut writes = vec![
+        (cargo_toml, set_workspace_version(&cargo, new)?),
+        (cargo_lock, lock),
+    ];
     let readme = root.join("README.md");
     writes.push((readme.clone(), set_readme_version(&read(&readme)?, new)?));
     let pages = manual_pages(&root.join(crate::docs::MANUAL_DIR))
@@ -271,15 +407,87 @@ mod tests {
         assert!(set_manual_version(&twice, v("0.1.0")).is_err());
     }
 
+    /// `Cargo.lock` : deux paquets de l'espace de travail (`xtask` et
+    /// `silex-arch`), un paquet tiers et un paquet local étranger à
+    /// l'espace de travail, tous deux à la même version que lui.
+    const CARGO_LOCK: &str = "# This file is automatically @generated by Cargo.\n\
+        version = 4\n\n\
+        [[package]]\nname = \"foo\"\nversion = \"0.0.56\"\n\
+        source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n\
+        [[package]]\nname = \"silex-arch\"\nversion = \"0.0.56\"\n\n\
+        [[package]]\nname = \"silex-archive\"\nversion = \"0.0.56\"\n\n\
+        [[package]]\nname = \"xtask\"\nversion = \"0.0.56\"\ndependencies = [\n \"silex-arch\",\n]\n";
+
+    const MEMBERS: [&str; 2] = ["xtask", "silex-arch"];
+
+    /// Versions que le verrou donne aux paquets `members`, dans leur ordre.
+    fn lock_versions(lock: &str, members: &[&str]) -> Result<Vec<Version>, String> {
+        member_spans(lock, members)?
+            .into_iter()
+            .map(|(start, end)| Version::parse(&lock[start..end]))
+            .collect()
+    }
+
+    #[test]
+    fn bumping_the_lock_changes_only_the_workspace_packages() {
+        let bumped = set_lock_versions(CARGO_LOCK, &MEMBERS, v("0.1.0")).unwrap();
+        let expected = CARGO_LOCK
+            .replace(
+                "name = \"silex-arch\"\nversion = \"0.0.56\"",
+                "name = \"silex-arch\"\nversion = \"0.1.0\"",
+            )
+            .replace(
+                "name = \"xtask\"\nversion = \"0.0.56\"",
+                "name = \"xtask\"\nversion = \"0.1.0\"",
+            );
+        assert_eq!(bumped, expected);
+        assert_eq!(lock_versions(&bumped, &MEMBERS), Ok(vec![v("0.1.0"); 2]));
+        // Un membre absent du verrou : erreur qui le nomme.
+        let err = set_lock_versions(CARGO_LOCK, &["silex-kernel"], v("0.1.0")).unwrap_err();
+        assert!(err.contains("silex-kernel"), "{err}");
+    }
+
+    #[test]
+    fn workspace_package_names_come_from_the_members_manifests() {
+        let cargo = "[workspace]\nresolver = \"3\"\nmembers = [\n    \"xtask\",\n    \"lib/arch\",\n]\n\
+                     default-members = [\"xtask\"]\n";
+        assert_eq!(workspace_members(cargo), Ok(vec!["xtask", "lib/arch"]));
+        assert!(workspace_members("[workspace]\n").is_err());
+        let manifest = "[package]\nname = \"silex-arch\"\nversion.workspace = true\n\n\
+                        [dependencies]\nname = \"x\"\n";
+        assert_eq!(package_name(manifest), Ok("silex-arch"));
+        assert!(package_name("[lib]\nname = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn the_xtask_alias_refuses_a_stale_lock() {
+        // Sans `--locked`, le premier `cargo xtask …` récrirait en silence
+        // un `Cargo.lock` en retard (cargo met à jour la version des
+        // paquets locaux) ; avec, il échoue avant de compiler. Les étapes de
+        // `check` passent aussi `--locked`.
+        let config =
+            fs::read_to_string(crate::check::workspace_root().join(".cargo/config.toml")).unwrap();
+        assert!(
+            config.contains("\nxtask = \"run --locked -p xtask --\"\n"),
+            "{config}"
+        );
+    }
+
     /// Dépôt minimal dans un dossier temporaire.
     fn repository(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("silex-xtask-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("docs/manual")).unwrap();
+        fs::create_dir_all(root.join("xtask")).unwrap();
         fs::write(root.join("Cargo.toml"), CARGO_TOML).unwrap();
+        fs::write(
+            root.join("xtask/Cargo.toml"),
+            "[package]\nname = \"xtask\"\n",
+        )
+        .unwrap();
         fs::write(root.join("README.md"), "**État : 0.0.56 — jalon.** x\n").unwrap();
         fs::write(root.join("CHANGELOG.md"), "## 0.0.56\n").unwrap();
-        fs::write(root.join("Cargo.lock"), "version = \"0.0.56\"\n").unwrap();
+        fs::write(root.join("Cargo.lock"), CARGO_LOCK).unwrap();
         for page in ["a.html", "b.html"] {
             fs::write(
                 root.join("docs/manual").join(page),
@@ -295,7 +503,7 @@ mod tests {
     fn bump_changes_every_handwritten_version_and_nothing_else() {
         let root = repository("bump");
         let written = bump(&root, "0.1.0").unwrap();
-        assert_eq!(written.len(), 4);
+        assert_eq!(written.len(), 5);
         let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
         assert_eq!(workspace_version(&read("Cargo.toml")), Ok(v("0.1.0")));
         assert!(read("README.md").starts_with("**État : 0.1.0 — "));
@@ -306,7 +514,14 @@ mod tests {
             );
         }
         assert_eq!(read("CHANGELOG.md"), "## 0.0.56\n");
-        assert_eq!(read("Cargo.lock"), "version = \"0.0.56\"\n");
+        // Verrou : seul le paquet de l'espace de travail (`xtask`) change.
+        assert_eq!(
+            read("Cargo.lock"),
+            CARGO_LOCK.replace(
+                "name = \"xtask\"\nversion = \"0.0.56\"",
+                "name = \"xtask\"\nversion = \"0.1.0\""
+            )
+        );
         assert_eq!(read("docs/manual/style.css"), "/* 0.0.56 */");
         fs::remove_dir_all(root).unwrap();
     }
@@ -321,6 +536,17 @@ mod tests {
         fs::write(root.join("docs/manual/c.html"), "<p></p>").unwrap();
         let err = bump(&root, "0.1.0").unwrap_err();
         assert!(err.contains("c.html"), "{err}");
+        let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert_eq!(workspace_version(&cargo), Ok(v("0.0.56")));
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.lock")).unwrap(),
+            CARGO_LOCK
+        );
+        // Un verrou sans le paquet d'un membre : erreur, rien d'écrit.
+        fs::remove_file(root.join("docs/manual/c.html")).unwrap();
+        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        let err = bump(&root, "0.1.0").unwrap_err();
+        assert!(err.contains("xtask"), "{err}");
         let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert_eq!(workspace_version(&cargo), Ok(v("0.0.56")));
         fs::remove_dir_all(root).unwrap();

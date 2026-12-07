@@ -1,5 +1,7 @@
 [alias]
-xtask = "run -p xtask --"
+# `--locked` : un `Cargo.lock` en retard est refusé, jamais récrit en
+# silence (`cargo xtask bump` le tient à jour).
+xtask = "run --locked -p xtask --"
 
 # Noyau : code non relogeable, lié à une adresse fixe (ELF `ET_EXEC`).
 # Cargo ignore ce réglage si `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS` est
