@@ -4,8 +4,8 @@
 use core::ptr;
 
 use silex_bootmenu::{
-    ImageServices, Launch, LoadOption, LoadOptionError, expand_short_form, is_short_form, launch,
-    matches_partition,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, expand_short_form,
+    is_short_form, launch, matches_partition,
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
@@ -20,9 +20,6 @@ use uefi::{Handle, Identify, Status};
 /// menu), et le chemin matériel d'une partition fait quelques dizaines
 /// d'octets en pratique.
 const EXPANDED_PATH_MAX: usize = 2048;
-/// Délai du chien de garde laissé à l'image lancée, comme le micrologiciel
-/// le fait pour chaque image qu'il démarre (5 minutes).
-const WATCHDOG_SECS: usize = 300;
 /// Code du chien de garde ; les codes inférieurs à 0x10000 sont réservés au
 /// micrologiciel.
 const WATCHDOG_CODE: u64 = 0x10000;
@@ -67,7 +64,8 @@ impl ImageServices for Services<'_, '_> {
     }
 
     fn start(&mut self, image: Handle) {
-        let _ = boot::set_watchdog_timer(WATCHDOG_SECS, WATCHDOG_CODE, None);
+        // Comme le micrologiciel le fait pour chaque image qu'il démarre.
+        let _ = boot::set_watchdog_timer(FIRMWARE_WATCHDOG_SECS, WATCHDOG_CODE, None);
         let _ = boot::start_image(image);
         disable_watchdog();
     }

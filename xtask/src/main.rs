@@ -3,6 +3,7 @@
 
 mod build;
 mod check;
+mod env;
 mod ovmf;
 mod qemu;
 mod runner;
@@ -110,7 +111,7 @@ struct Firmware {
 }
 
 fn firmware(scenario: &Scenario) -> io::Result<Firmware> {
-    let ovmf = ovmf::locate_ovmf(&|k| std::env::var(k).ok(), &|p| p.exists())
+    let ovmf = ovmf::locate_ovmf(&|k| std::env::var_os(k), &|p| p.exists())
         .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
     let vars = build::esp_root()
         .parent()
@@ -127,8 +128,8 @@ fn firmware(scenario: &Scenario) -> io::Result<Firmware> {
 /// et que `SILEX_NO_KVM` ne l'écarte pas.
 fn qemu_command(firmware: &Firmware, esp: &Path, headless: bool) -> io::Result<Command> {
     let kvm_usable = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
-    let kvm = qemu::use_kvm(std::env::var(qemu::ENV_NO_KVM).ok().as_deref(), kvm_usable)
-        .map_err(io::Error::other)?;
+    let no_kvm = env::var(qemu::ENV_NO_KVM).map_err(io::Error::other)?;
+    let kvm = qemu::use_kvm(no_kvm.as_deref(), kvm_usable).map_err(io::Error::other)?;
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
         .kvm(kvm);
@@ -164,12 +165,13 @@ fn run_window() -> io::Result<()> {
     Ok(())
 }
 
-fn timeout() -> Duration {
-    let secs = std::env::var("SILEX_TEST_TIMEOUT")
-        .ok()
+/// Délai de chaque exécution de QEMU : `SILEX_TEST_TIMEOUT` secondes, 60
+/// par défaut ; une valeur qui n'est pas de l'Unicode valide est une erreur.
+fn timeout() -> Result<Duration, String> {
+    let secs = env::var("SILEX_TEST_TIMEOUT")?
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_TIMEOUT_SECS);
-    Duration::from_secs(secs)
+    Ok(Duration::from_secs(secs))
 }
 
 /// Exécution d'inscription : `silex-testos` en `BOOTX64.EFI` écrit
@@ -238,7 +240,7 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
         end,
         output,
         sent_at,
-    } = run_with_timeout(cmd, timeout, scenario.input, &mut |out| {
+    } = run_with_timeout(cmd, timeout, &scenario.input, &mut |out| {
         stop_early && scenario::check_output(out, &scenario.expects).is_ok()
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
@@ -256,7 +258,13 @@ fn test_all(slow: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let timeout = timeout();
+    let timeout = match timeout() {
+        Ok(timeout) => timeout,
+        Err(err) => {
+            eprintln!("erreur : {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut failed = 0;
     for scenario in selected_scenarios(slow) {
         match run_scenario(&scenario, &boot, timeout) {

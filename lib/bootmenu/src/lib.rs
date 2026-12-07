@@ -1,7 +1,8 @@
 //! Logique pure du menu de démarrage : lecture des `EFI_LOAD_OPTION` du
 //! micrologiciel, choix des entrées qui sont d'autres systèmes amorçables,
 //! machine à états du menu (sélection, compte à rebours, touches UEFI) et
-//! texte affiché.
+//! texte affiché ; conventions de l'application de test `silex-testos`
+//! partagées avec le banc de test ([`testos`]).
 //!
 //! Aucun accès matériel : tout est testable sur l'hôte. Une entrée malformée
 //! produit une [`LoadOptionError`], jamais une panique.
@@ -14,6 +15,7 @@ mod launch;
 mod load_option;
 mod menu;
 mod render;
+pub mod testos;
 
 pub use boot_order::{
     BOOT_ORDER_MAX_BYTES, BootOrderIds, VARIABLE_READ_ATTEMPTS, VariableRead, boot_order_ids,
@@ -23,8 +25,8 @@ pub use device_path::{
     expand_short_form, hard_drive_node, is_short_form, matches_partition, same_partition,
 };
 pub use launch::{
-    ImageServices, Launch, LoadImage, SECURITY_VIOLATION, launch, load_image_outcome,
-    write_launch_outcome,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadImage, SECURITY_VIOLATION, launch,
+    load_image_outcome, write_launch_outcome,
 };
 pub use load_option::{
     LoadOption, LoadOptionError, OwnImage, description_to_ascii, file_path_of, is_bootable_entry,

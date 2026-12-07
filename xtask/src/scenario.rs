@@ -1,8 +1,11 @@
 //! Scénarios de test QEMU et vérification de la sortie série.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use silex_bootmenu::{MENU_TIMEOUT_TICKS, TICK_MS};
+use silex_bootmenu::{
+    FIRMWARE_WATCHDOG_SECS, Launch, MENU_TIMEOUT_TICKS, TICK_MS, testos, write_launch_outcome,
+};
 
 use crate::build::KernelImage;
 use crate::runner::{Input, RunEnd};
@@ -82,7 +85,7 @@ pub struct Scenario {
     /// Code de sortie QEMU attendu ; `None` : QEMU est tué dès la sortie validée.
     pub exit_code: Option<i32>,
     /// Textes interdits : le scénario échoue si l'un d'eux apparaît.
-    pub forbids: &'static [&'static str],
+    pub forbids: Vec<&'static str>,
     /// (texte, n) : `texte` est interdit dans la sortie reçue avant l'envoi
     /// de `input[n]` (dans toute la sortie si ce texte n'a jamais été
     /// envoyé) ; il peut apparaître ensuite.
@@ -94,7 +97,7 @@ pub struct Scenario {
     /// Textes envoyés dans l'ordre sur l'entrée de QEMU, chacun quand son
     /// déclencheur apparaît après l'envoi du précédent (et son attente
     /// écoulée).
-    pub input: &'static [Input],
+    pub input: Vec<Input>,
     /// (texte, n) : le scénario échoue si `texte` apparaît plus de `n` fois.
     pub max_count: &'static [(&'static str, usize)],
     /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
@@ -194,12 +197,13 @@ pub fn verdict(
 /// Verdict de l'exécution d'inscription de `silex-testos` : message
 /// `testos: registered` et sortie de QEMU avec le code de succès.
 pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
-    if output.contains("testos: registered") && *end == RunEnd::Exited(EXIT_SUCCESS) {
+    if output.contains(testos::REGISTERED) && *end == RunEnd::Exited(EXIT_SUCCESS) {
         Ok(())
     } else {
         Err(format!(
-            "phase d'inscription de silex-testos en échec (« testos: registered » \
-             et code {EXIT_SUCCESS} attendus, obtenu {end:?})"
+            "phase d'inscription de silex-testos en échec (« {} » et code \
+             {EXIT_SUCCESS} attendus, obtenu {end:?})",
+            testos::REGISTERED
         ))
     }
 }
@@ -228,9 +232,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: &[MENU_TITLE, "memory: map truncated"],
+            forbids: vec![MENU_TITLE, "memory: map truncated"],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -243,9 +247,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![contains("panic: selftest")],
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
-            forbids: &[],
+            forbids: vec![],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -258,9 +262,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![contains("boot: error: bad ELF magic")],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: &[],
+            forbids: vec![],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -272,7 +276,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
-                contains("2. Silex test OS"),
+                contains(&TESTOS_ENTRY),
                 // Chaque seconde du compte à rebours, dans l'ordre.
                 contains("Booting 1 in 3 s"),
                 contains("Booting 1 in 2 s"),
@@ -281,9 +285,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: &[],
+            forbids: vec![],
             testos: Some(TESTOS),
-            input: &[],
+            input: vec![],
             max_count: &[(MENU_TITLE, 1)],
             slow: false,
             timeout: None,
@@ -295,14 +299,14 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
-                contains("2. Silex test OS"),
-                contains("testos: started (options ok)"),
+                contains(&TESTOS_ENTRY),
+                contains(testos::STARTED_OK),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: &["boot: ok"],
+            forbids: vec!["boot: ok"],
             testos: Some(TESTOS),
-            input: PICK_TESTOS,
+            input: pick_testos(),
             max_count: &[],
             slow: false,
             timeout: None,
@@ -318,9 +322,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_TRIPLE_FAULT),
             forbids_before_input: &[],
-            forbids: &["lowhalf: STILL MAPPED", "boot: ok"],
+            forbids: vec!["lowhalf: STILL MAPPED", "boot: ok"],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -336,9 +340,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: &["boot: ok", "boot: LEAKED"],
+            forbids: vec!["boot: ok", "boot: LEAKED"],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -353,9 +357,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             )],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: &["boot: ok"],
+            forbids: vec!["boot: ok"],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -370,9 +374,9 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![contains("boot: error: unsupported paging mode")],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: &["boot: ok"],
+            forbids: vec!["boot: ok"],
             testos: None,
-            input: &[],
+            input: vec![],
             max_count: &[],
             slow: false,
             timeout: None,
@@ -384,22 +388,22 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
-                contains("2. Silex test OS"),
-                contains(CANNOT_START_TESTOS),
+                contains(&TESTOS_ENTRY),
+                contains(&CANNOT_START_TESTOS),
                 // Menu réaffiché, sélection sur l'entrée essayée.
-                contains("> 2. Silex test OS"),
+                contains(&format!("> {}", *TESTOS_ENTRY)),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
             // plus de 3 s après le retour au menu.
             forbids_before_input: &[("boot: ok", 1)],
-            forbids: &["testos: started"],
+            forbids: vec![testos::STARTED],
             testos: Some(Testos {
                 features: &[],
                 on_esp: false,
             }),
-            input: PICK_TESTOS_THEN_SILEX_AFTER_ERROR,
+            input: pick_testos_then_silex_after(&CANNOT_START_TESTOS),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             slow: false,
@@ -412,23 +416,23 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
-                contains("2. Silex test OS"),
-                contains("testos: started (options ok), returning"),
-                contains(TESTOS_RETURNED),
+                contains(&TESTOS_ENTRY),
+                contains(testos::STARTED_RETURNING),
+                contains(&TESTOS_RETURNED),
                 // Menu réaffiché, sélection sur l'entrée essayée.
-                contains("> 2. Silex test OS"),
+                contains(&format!("> {}", *TESTOS_ENTRY)),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
             // plus de 3 s après le retour au menu.
             forbids_before_input: &[("boot: ok", 1)],
-            forbids: &[CANNOT_START_TESTOS],
+            forbids: vec![CANNOT_START_TESTOS.as_str()],
             testos: Some(Testos {
                 features: &["register-return"],
                 on_esp: true,
             }),
-            input: PICK_TESTOS_THEN_SILEX_AFTER_RETURN,
+            input: pick_testos_then_silex_after(&TESTOS_RETURNED),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             slow: false,
@@ -441,24 +445,24 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
-                contains("2. Silex test OS"),
-                contains("testos: started (options ok)"),
+                contains(&TESTOS_ENTRY),
+                contains(testos::STARTED_OK),
                 // `BootOrder` dépassait bien le tampon de 128 identifiants
                 // du chargeur (et les 512 octets de l'ancienne lecture de
                 // testos) quand le menu l'a lu.
                 Expect::AtLeast {
-                    text: "testos: boot order holds ",
-                    min: BOOT_ORDER_PADDING + 1,
+                    text: testos::BOOT_ORDER_HOLDS,
+                    min: testos::PADDING_IDS.len() as u64 + 1,
                 },
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: &["boot: ok"],
+            forbids: vec!["boot: ok"],
             testos: Some(Testos {
                 features: &["register-large-bootorder"],
                 on_esp: true,
             }),
-            input: PICK_TESTOS,
+            input: pick_testos(),
             max_count: &[],
             slow: false,
             timeout: None,
@@ -470,14 +474,14 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
-                contains("2. Silex test OS"),
+                contains(&TESTOS_ENTRY),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: &["testos: started"],
+            forbids: vec![testos::STARTED],
             testos: Some(TESTOS),
-            input: STOP_THEN_SILEX_AFTER_WATCHDOG,
+            input: stop_then_silex_after_watchdog(),
             // Un seul démarrage du firmware ; le menu, et son seul
             // réaffichage complet à l'arrêt du compte à rebours.
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
@@ -492,46 +496,57 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
 /// Bannière écrite par le firmware à chaque démarrage d'une entrée.
 const FIRMWARE_BANNER: &str = "BdsDxe: starting";
 /// Délai du chien de garde armé par le firmware avant de lancer une entrée.
-const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(300);
+const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(FIRMWARE_WATCHDOG_SECS as u64);
 /// Attente du scénario `watchdog`, menu arrêté : au-delà du chien de garde.
 const WATCHDOG_WAIT: Duration = Duration::from_secs(330);
 
-/// Identifiants d'entrées inactives que `silex-testos` ajoute à `BootOrder`
-/// avec `register-large-bootorder`, avant le sien (OVMF retire au démarrage
-/// suivant tout identifiant sans variable `Boot####`).
-const BOOT_ORDER_PADDING: u64 = 300;
-
-/// Choisit `Silex test OS` dans le menu.
-const PICK_TESTOS: &[Input] = &[Input::on(MENU_TITLE, "2")];
 /// Début de la ligne du compte à rebours du menu, quelle que soit l'entrée
 /// sélectionnée.
 const COUNTDOWN: &str = "Booting ";
 /// Attente au-delà du compte à rebours du menu (3 s) : un menu qui l'aurait
 /// relancé aurait déjà démarré Silex.
 const PAST_COUNTDOWN: Duration = Duration::from_millis(MENU_TIMEOUT_TICKS as u64 * TICK_MS + 1000);
-/// Choisit `Silex test OS`, puis Silex une fois l'échec affiché et le
-/// compte à rebours (s'il avait repris) écoulé.
-const PICK_TESTOS_THEN_SILEX_AFTER_ERROR: &[Input] = &[
-    Input::on(MENU_TITLE, "2"),
-    Input::on(CANNOT_START_TESTOS, "1").after_waiting(PAST_COUNTDOWN),
-];
-/// Choisit `Silex test OS`, puis Silex une fois son retour affiché et le
-/// compte à rebours (s'il avait repris) écoulé.
-const PICK_TESTOS_THEN_SILEX_AFTER_RETURN: &[Input] = &[
-    Input::on(MENU_TITLE, "2"),
-    Input::on(TESTOS_RETURNED, "1").after_waiting(PAST_COUNTDOWN),
-];
+
+/// Ligne de `silex-testos` dans le menu (deuxième entrée), sans la marque
+/// de sélection.
+static TESTOS_ENTRY: LazyLock<String> = LazyLock::new(|| format!("2. {}", testos::DESCRIPTION));
+/// Ligne du chargeur quand `silex-testos` n'a pas pu être lancé.
+static CANNOT_START_TESTOS: LazyLock<String> =
+    LazyLock::new(|| launch_line(Launch::NotStarted, testos::DESCRIPTION));
+/// Ligne du chargeur quand `silex-testos` a rendu la main.
+static TESTOS_RETURNED: LazyLock<String> =
+    LazyLock::new(|| launch_line(Launch::Returned, testos::DESCRIPTION));
+
+/// Ligne écrite par le chargeur après le lancement de `label`, telle que
+/// la produit `silex_bootmenu::write_launch_outcome` (sans fin de ligne).
+fn launch_line(launch: Launch, label: &str) -> String {
+    let mut line = String::new();
+    write_launch_outcome(&mut line, launch, label).expect("écriture dans une String");
+    line.trim_end().to_string()
+}
+
+/// Choisit `Silex test OS` dans le menu.
+fn pick_testos() -> Vec<Input> {
+    vec![Input::on(MENU_TITLE, "2")]
+}
+
+/// Choisit `Silex test OS`, puis Silex une fois `after` affiché (échec ou
+/// retour) et le compte à rebours, s'il avait repris, écoulé.
+fn pick_testos_then_silex_after(after: &'static str) -> Vec<Input> {
+    vec![
+        Input::on(MENU_TITLE, "2"),
+        Input::on(after, "1").after_waiting(PAST_COUNTDOWN),
+    ]
+}
+
 /// Une touche ignorée arrête le compte à rebours ; `1` (Silex) part après
 /// l'échéance du chien de garde du firmware.
-const STOP_THEN_SILEX_AFTER_WATCHDOG: &[Input] = &[
-    Input::on(MENU_TITLE, "x"),
-    Input::on("", "1").after_waiting(WATCHDOG_WAIT),
-];
-
-/// Message du chargeur quand `silex-testos` n'a pas pu être lancé.
-const CANNOT_START_TESTOS: &str = "boot: error: cannot start Silex test OS";
-/// Message du chargeur quand `silex-testos` a rendu la main.
-const TESTOS_RETURNED: &str = "boot: Silex test OS returned";
+fn stop_then_silex_after_watchdog() -> Vec<Input> {
+    vec![
+        Input::on(MENU_TITLE, "x"),
+        Input::on("", "1").after_waiting(WATCHDOG_WAIT),
+    ]
+}
 
 #[cfg(test)]
 mod tests {
@@ -637,7 +652,7 @@ mod tests {
     fn watchdog_scenario_waits_past_the_firmware_watchdog_before_booting() {
         let s = named("watchdog");
         assert_eq!(s.testos, Some(TESTOS));
-        let [stop, boot] = s.input else {
+        let [stop, boot] = s.input.as_slice() else {
             panic!("deux envois attendus : {:?}", s.input)
         };
         assert_eq!(*stop, Input::on(MENU_TITLE, "x"));
@@ -723,7 +738,7 @@ mod tests {
     /// Vérifie un scénario « lancement puis retour au menu » : `after` est
     /// la ligne qui suit le lancement de testos (précédée de `ran`).
     fn check_back_to_the_menu_then_silex(s: &Scenario, ran: &str, after: &str) {
-        let [pick, silex] = s.input else {
+        let [pick, silex] = s.input.as_slice() else {
             panic!("deux envois attendus : {:?}", s.input)
         };
         assert_eq!(*pick, Input::on(MENU_TITLE, "2"));

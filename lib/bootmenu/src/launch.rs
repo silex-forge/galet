@@ -22,6 +22,11 @@ const ERROR_BIT: usize = 1 << (usize::BITS - 1);
 /// refuse l'image.
 pub const SECURITY_VIOLATION: usize = ERROR_BIT | 26;
 
+/// Délai, en secondes, du chien de garde que le micrologiciel arme avant de
+/// lancer une option de démarrage (spécification UEFI : 5 minutes), et que
+/// le chargeur réarme avant de lancer un autre système.
+pub const FIRMWARE_WATCHDOG_SECS: usize = 300;
+
 /// Issue d'un `LoadImage`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoadImage {

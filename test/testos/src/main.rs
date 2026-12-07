@@ -8,7 +8,8 @@
 //! `register-return`), l'ajoute à la fin de `BootOrder` (lu quelle que soit
 //! sa taille), écrit `testos: registered` et arrête QEMU par
 //! `isa-debug-exit` (code 33). Avec `register-large-bootorder`, 300 entrées
-//! inactives `Boot2000`… sont d'abord ajoutées à `BootOrder`, et testos
+//! inactives `Boot2000`… (`testos::PADDING_IDS` de `silex-bootmenu`) sont
+//! d'abord ajoutées à `BootOrder`, et testos
 //! écrit ensuite (inscrit comme lancé) `testos: boot order holds <n> ids`.
 //!
 //! Sinon, selon ses options de chargement : `silex-testos` → écrit
@@ -16,6 +17,9 @@
 //! `silex-testos-return` → écrit `testos: started (options ok), returning`
 //! et rend la main à l'image qui l'a lancé ; autre chose → écrit
 //! `testos: started (options MISSING)` et arrête QEMU (code 33).
+//!
+//! Description, identifiants de rembourrage et lignes écrites sont définis
+//! dans `silex_bootmenu::testos`, que le banc de test lit aussi.
 #![no_std]
 #![no_main]
 
@@ -23,9 +27,13 @@ use core::arch::asm;
 use core::ops::Range;
 use core::panic::PanicInfo;
 
+use silex_bootmenu::testos::{
+    BOOT_ORDER_HOLDS, DESCRIPTION, PADDING_IDS, REGISTERED, STARTED_MISSING, STARTED_OK,
+    STARTED_RETURNING,
+};
 use silex_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, VariableRead, boot_order_ids, boot_variable_name, hard_drive_node,
-    read_growing,
+    BOOT_ORDER_MAX_BYTES, VariableRead, ascii_to_utf16le, boot_order_ids, boot_variable_name,
+    hard_drive_node, read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::device_path::DevicePath;
@@ -43,7 +51,6 @@ const EXIT_FAILURE: u32 = 0x11;
 const BOOT_ID: u16 = 0x0100;
 const BOOT_VARIABLE: &CStr16 = cstr16!("Boot0100");
 const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
-const DESCRIPTION: &str = "Silex test OS";
 const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
 /// Options de chargement (UTF-16LE sans zéro final) qui font arrêter QEMU.
 const OPTIONS_EXIT: &str = "silex-testos";
@@ -58,13 +65,8 @@ const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {
 };
 /// Taille du tampon de l'`EFI_LOAD_OPTION` construite.
 const OPTION_MAX: usize = 1024;
-/// Identifiants ajoutés à `BootOrder`, avant `Boot0100`, avec
-/// `register-large-bootorder` : `BootOrder` dépasse alors les 128
-/// identifiants du tampon sur la pile du chargeur et les 512 octets de
-/// l'ancienne lecture de testos. Chacun a une variable `Boot####` inactive :
-/// OVMF retire de `BootOrder`, au démarrage suivant, tout identifiant sans
-/// variable, et le menu ignore une entrée inactive.
-const PADDING_IDS: Range<u16> = 0x2000..0x2000 + 300;
+/// Taille maximale, en UTF-16LE, des options de chargement reconnues.
+const OPTIONS_MAX: usize = 64;
 /// Description des entrées de rembourrage.
 const PADDING_DESCRIPTION: &str = "Silex padding";
 /// Nœud « Media / File Path » (type 4, sous-type 4).
@@ -76,20 +78,20 @@ const END_NODE: [u8; 4] = [0x7F, 0xFF, 0x04, 0x00];
 fn main() -> Status {
     let code = if variable_exists(BOOT_VARIABLE) {
         if received_options(OPTIONS_RETURN) {
-            println!("testos: started (options ok), returning");
+            println!("{STARTED_RETURNING}");
             return Status::SUCCESS;
         }
         if received_options(OPTIONS_EXIT) {
-            println!("testos: started (options ok)");
+            println!("{STARTED_OK}");
         } else {
-            println!("testos: started (options MISSING)");
+            println!("{STARTED_MISSING}");
         }
         report_boot_order_size();
         EXIT_SUCCESS
     } else {
         match register() {
             Ok(()) => {
-                println!("testos: registered");
+                println!("{REGISTERED}");
                 report_boot_order_size();
                 EXIT_SUCCESS
             }
@@ -107,7 +109,7 @@ fn main() -> Status {
 fn report_boot_order_size() {
     if cfg!(feature = "register-large-bootorder") {
         match boot_order_size() {
-            Ok(size) => println!("testos: boot order holds {} ids", size / 2),
+            Ok(size) => println!("{BOOT_ORDER_HOLDS}{} ids", size / 2),
             Err(err) => println!("testos: error: cannot read BootOrder ({:?})", err.status()),
         }
     }
@@ -131,11 +133,10 @@ fn variable_exists(name: &CStr16) -> bool {
 
 /// Vrai si `bytes` est exactement `text` (ASCII) en UTF-16LE.
 fn is_utf16_of(bytes: &[u8], text: &str) -> bool {
-    bytes.len() == text.len() * 2
-        && bytes
-            .chunks_exact(2)
-            .zip(text.bytes())
-            .all(|(unit, byte)| unit == [byte, 0])
+    let mut encoded = [0; OPTIONS_MAX];
+    ascii_to_utf16le(text, &mut encoded)
+        .and_then(|len| encoded.get(..len))
+        .is_some_and(|encoded| encoded == bytes)
 }
 
 /// Vrai si les options de chargement reçues sont exactement `text` en UTF-16LE.
@@ -308,9 +309,8 @@ impl Writer<'_> {
 
     /// `text` (ASCII) en UTF-16LE.
     fn utf16(&mut self, text: &str) -> uefi::Result {
-        for byte in text.bytes() {
-            self.bytes(&u16::from(byte).to_le_bytes())?;
-        }
+        let free = self.buf.get_mut(self.len..).unwrap_or_default();
+        self.len += ascii_to_utf16le(text, free).ok_or(Status::BUFFER_TOO_SMALL)?;
         Ok(())
     }
 

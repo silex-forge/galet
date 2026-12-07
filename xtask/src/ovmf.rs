@@ -1,5 +1,6 @@
 //! Localisation du micrologiciel OVMF (UEFI pour QEMU).
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -47,9 +48,11 @@ impl fmt::Display for OvmfNotFound {
 impl std::error::Error for OvmfNotFound {}
 
 /// Cherche OVMF : variables d'environnement d'abord, chemins connus ensuite.
-/// L'environnement et le système de fichiers sont injectés pour les tests.
+/// L'environnement (valeurs brutes, comme `std::env::var_os` : un chemin
+/// qui n'est pas de l'Unicode valide reste un chemin) et le système de
+/// fichiers sont injectés pour les tests.
 pub fn locate_ovmf(
-    env: &dyn Fn(&str) -> Option<String>,
+    env: &dyn Fn(&str) -> Option<OsString>,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Result<Ovmf, OvmfNotFound> {
     let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -82,12 +85,26 @@ pub fn locate_ovmf(
 mod tests {
     use super::*;
 
-    fn env_with(code: &'static str, vars: &'static str) -> impl Fn(&str) -> Option<String> {
+    fn env_with(code: &'static str, vars: &'static str) -> impl Fn(&str) -> Option<OsString> {
         move |k| match k {
-            "SILEX_OVMF_CODE" => Some(code.to_string()),
-            "SILEX_OVMF_VARS" => Some(vars.to_string()),
+            "SILEX_OVMF_CODE" => Some(code.into()),
+            "SILEX_OVMF_VARS" => Some(vars.into()),
             _ => None,
         }
+    }
+
+    #[test]
+    fn locate_ovmf_takes_a_path_that_is_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let code = OsString::from_vec(b"/x/c\xFFode.fd".to_vec());
+        let env = |k: &str| match k {
+            "SILEX_OVMF_CODE" => Some(code.clone()),
+            "SILEX_OVMF_VARS" => Some(OsString::from("/x/vars.fd")),
+            _ => None,
+        };
+        let ovmf = locate_ovmf(&env, &|_| true).unwrap();
+        assert_eq!(ovmf.code, PathBuf::from(code.clone()));
+        assert_eq!(ovmf.vars, Path::new("/x/vars.fd"));
     }
 
     #[test]
