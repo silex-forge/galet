@@ -23,7 +23,7 @@ pub use device_path::{
     expand_short_form, hard_drive_node, is_short_form, matches_partition, same_partition,
 };
 pub use launch::{
-    Launch, LoadImage, SECURITY_VIOLATION, load_image_outcome, start_image_outcome,
+    ImageServices, Launch, LoadImage, SECURITY_VIOLATION, launch, load_image_outcome,
     write_launch_outcome,
 };
 pub use load_option::{

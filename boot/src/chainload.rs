@@ -4,8 +4,8 @@
 use core::ptr;
 
 use silex_bootmenu::{
-    Launch, LoadImage, LoadOption, LoadOptionError, expand_short_form, is_short_form,
-    load_image_outcome, matches_partition, start_image_outcome,
+    ImageServices, Launch, LoadOption, LoadOptionError, expand_short_form, is_short_form, launch,
+    matches_partition,
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType};
 use uefi::proto::BootPolicy;
@@ -34,53 +34,70 @@ pub fn disable_watchdog() {
 
 /// Charge l'image désignée par `option` (chemin court développé avec la
 /// partition correspondante ; données optionnelles devenant les options de
-/// chargement) et la démarre avec un chien de garde de 5 minutes. Ne revient
-/// que si le chargement ou le démarrage échoue (`Launch::NotStarted`), ou si
-/// l'image rend la main (`Launch::Returned`) ; le chien de garde est alors
-/// désarmé.
+/// chargement) et la démarre avec un chien de garde de 5 minutes, désarmé
+/// à son retour. L'enchaînement (et ce qui est déchargé) est décidé par
+/// `silex_bootmenu::launch`.
 pub fn start(option: &LoadOption<'_>) -> Launch {
-    // Vit jusqu'au retour de `start_image`, comme le chemin qu'il contient.
-    let mut expanded = [0; EXPANDED_PATH_MAX];
-    let Ok(image) = load(option, &mut expanded) else {
-        return Launch::NotStarted;
-    };
-    if set_load_options(image, option.optional_data).is_err() {
-        let _ = boot::unload_image(image);
-        return Launch::NotStarted;
-    }
-    let _ = boot::set_watchdog_timer(WATCHDOG_SECS, WATCHDOG_CODE, None);
-    // Une application qui rend la main est déchargée par le micrologiciel.
-    let status = boot::start_image(image).map_or_else(|err| err.status(), |()| Status::SUCCESS);
-    disable_watchdog();
-    let launch = start_image_outcome(status.0);
-    if launch == Launch::NotStarted {
-        // Refusée avant toute exécution : l'image est encore chargée.
-        let _ = boot::unload_image(image);
-    }
-    launch
+    launch(&mut Services {
+        option,
+        expanded: [0; EXPANDED_PATH_MAX],
+    })
 }
 
-/// Charge (sans la démarrer) l'image désignée par `option`, en développant
-/// dans `expanded` un chemin en forme courte.
-fn load(option: &LoadOption<'_>, expanded: &mut [u8]) -> uefi::Result<Handle> {
+/// Services UEFI de lancement de l'image d'une entrée.
+struct Services<'a, 'o> {
+    option: &'a LoadOption<'o>,
+    /// Chemin développé ; vit jusqu'au retour de `StartImage`, comme le
+    /// chemin passé à `LoadImage`.
+    expanded: [u8; EXPANDED_PATH_MAX],
+}
+
+impl ImageServices for Services<'_, '_> {
+    type Image = Handle;
+
+    fn load(&mut self) -> (usize, Option<Handle>) {
+        match image_path(self.option, &mut self.expanded) {
+            Ok(path) => load_image(path),
+            Err(err) => (err.status().0, None),
+        }
+    }
+
+    fn set_load_options(&mut self, image: Handle) -> bool {
+        set_load_options(image, self.option.optional_data).is_ok()
+    }
+
+    fn start(&mut self, image: Handle) {
+        let _ = boot::set_watchdog_timer(WATCHDOG_SECS, WATCHDOG_CODE, None);
+        let _ = boot::start_image(image);
+        disable_watchdog();
+    }
+
+    fn unload(&mut self, image: Handle) {
+        let _ = boot::unload_image(image);
+    }
+}
+
+/// Chemin de l'image désignée par `option`, développé dans `expanded` s'il
+/// est en forme courte.
+fn image_path<'p>(option: &LoadOption<'p>, expanded: &'p mut [u8]) -> uefi::Result<&'p DevicePath> {
     let path = if is_short_form(option.device_path) {
         let len = expand_with_partition(option.device_path, expanded)?;
         expanded.get(..len).ok_or(Status::BUFFER_TOO_SMALL)?
     } else {
         option.device_path
     };
-    let device_path =
-        <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))?;
-    load_image(device_path)
+    <&DevicePath>::try_from(path).map_err(|_| uefi::Error::from(Status::INVALID_PARAMETER))
 }
 
 /// `LoadImage` depuis `device_path`, par l'appel brut : `boot::load_image`
 /// de la crate `uefi` jette la poignée rendue avec une erreur, or avec
 /// `EFI_SECURITY_VIOLATION` le firmware a bel et bien chargé l'image et
-/// créé sa poignée (spécification UEFI, `LoadImage`). Elle est alors
-/// déchargée ici, sans quoi l'image resterait en mémoire.
-fn load_image(device_path: &DevicePath) -> uefi::Result<Handle> {
-    let system_table = uefi::table::system_table_raw().ok_or(Status::UNSUPPORTED)?;
+/// créé sa poignée (spécification UEFI, `LoadImage`), qu'il faut décharger.
+/// Rend le code et la poignée tels quels.
+fn load_image(device_path: &DevicePath) -> (usize, Option<Handle>) {
+    let Some(system_table) = uefi::table::system_table_raw() else {
+        return (Status::UNSUPPORTED.0, None);
+    };
     // SAFETY: table système enregistrée par le point d'entrée de la crate
     // `uefi`, valide tant que les services de démarrage le sont (le menu
     // s'exécute avant leur sortie) ; seule une lecture de champ.
@@ -88,7 +105,9 @@ fn load_image(device_path: &DevicePath) -> uefi::Result<Handle> {
     // SAFETY: pointeur non nul (vérifié par `as_ref`) vers la table des
     // services de démarrage du firmware, valide jusqu'à leur sortie ; lue
     // seulement.
-    let boot_services = unsafe { boot_services.as_ref() }.ok_or(Status::UNSUPPORTED)?;
+    let Some(boot_services) = (unsafe { boot_services.as_ref() }) else {
+        return (Status::UNSUPPORTED.0, None);
+    };
     let mut raw_handle = ptr::null_mut();
     // SAFETY: `device_path` est un chemin valide (vérifié par
     // `DevicePath::try_from`) qui vit pendant l'appel ; pas de tampon source
@@ -106,17 +125,7 @@ fn load_image(device_path: &DevicePath) -> uefi::Result<Handle> {
     };
     // SAFETY: `raw_handle` est nul ou une poignée d'image que le firmware
     // vient de créer.
-    let handle = unsafe { Handle::from_ptr(raw_handle) };
-    match load_image_outcome(status.0) {
-        LoadImage::Loaded => handle.ok_or_else(|| Status::LOAD_ERROR.into()),
-        LoadImage::Refused => {
-            if let Some(handle) = handle {
-                let _ = boot::unload_image(handle);
-            }
-            Err(status.into())
-        }
-        LoadImage::Failed => Err(status.into()),
-    }
+    (status.0, unsafe { Handle::from_ptr(raw_handle) })
 }
 
 /// Développe le chemin court `short_form` dans `out` avec la première
