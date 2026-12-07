@@ -435,8 +435,15 @@ fn test_scenarios(selected: &[Scenario]) -> ExitCode {
 /// cette ESP, les licences, `README.md`, `CHANGELOG.md`,
 /// `docs/dependencies.md`, le manuel, la conception et les plans
 /// (`build::create_archive`) ; elle est reproductible, chaque entrée datée
-/// du commit `HEAD` (`build::head_commit_time`).
+/// du commit `HEAD` (`build::head_commit_time`). Un arbre de travail qui
+/// diffère de `HEAD` (fichier suivi modifié, ou nouveau fichier non
+/// ignoré) est refusé avant toute construction (`dirty_tree_refusal`) :
+/// même commit, même archive.
 fn dist() -> io::Result<()> {
+    let root = check::workspace_root();
+    changed::changed_files(&root, "HEAD")
+        .and_then(|changed| dirty_tree_refusal(&changed))
+        .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let boot = build::build_boot(&[])?;
     let kernel = build::build_kernel(&[])?;
     let dist_dir = build::target_dir().join("dist");
@@ -452,19 +459,65 @@ fn dist() -> io::Result<()> {
         .and_then(|()| build::verify_anonymous("silex/kernel.elf", &kernel))
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
-    build::create_archive(
-        &archive,
-        &esp,
-        &check::workspace_root(),
-        build::head_commit_time(),
-    )?;
+    build::create_archive(&archive, &esp, &root, build::head_commit_time())?;
     println!("archive : {}", archive.display());
     Ok(())
+}
+
+/// Refus de `dist` quand l'arbre de travail diffère de `HEAD` : `changed`
+/// liste les fichiers modifiés (suivis) ou nouveaux (non ignorés). Une
+/// archive doit être celle d'un commit : même commit, même archive.
+fn dirty_tree_refusal(changed: &[String]) -> Result<(), String> {
+    const NAMED: usize = 5;
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut names = changed
+        .iter()
+        .take(NAMED)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if changed.len() > NAMED {
+        names.push_str(&format!(" et {} autres", changed.len() - NAMED));
+    }
+    Err(format!(
+        "arbre de travail modifié ({} fichier{} : {names}) ; une archive doit être celle \
+         d'un commit : validez ou mettez de côté ces changements, puis relancez",
+        changed.len(),
+        if changed.len() > 1 { "s" } else { "" }
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dist_accepts_a_clean_working_tree() {
+        assert_eq!(dirty_tree_refusal(&[]), Ok(()));
+    }
+
+    #[test]
+    fn dist_refuses_a_modified_working_tree_and_names_the_files() {
+        let changed = args(&["README.md", "boot/src/main.rs"]);
+        let err = dirty_tree_refusal(&changed).unwrap_err();
+        assert!(err.contains("arbre de travail modifié"), "{err}");
+        assert!(
+            err.contains("README.md") && err.contains("boot/src/main.rs"),
+            "{err}"
+        );
+        assert!(err.contains("commit"), "{err}");
+    }
+
+    #[test]
+    fn dist_names_at_most_five_files_then_counts_the_rest() {
+        let changed: Vec<String> = (0..8).map(|i| format!("f{i}")).collect();
+        let err = dirty_tree_refusal(&changed).unwrap_err();
+        assert!(err.contains("f4") && !err.contains("f5"), "{err}");
+        assert!(err.contains("8 fichiers"), "{err}");
+        assert!(err.contains("et 3 autres"), "{err}");
+    }
 
     #[test]
     fn build_and_run_never_share_a_file_with_a_scenario() {
