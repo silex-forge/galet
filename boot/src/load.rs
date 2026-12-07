@@ -2,6 +2,8 @@
 
 use core::ptr::NonNull;
 
+use silex_arch::PAGE_SIZE;
+
 use silex_boot_info::{KERNEL_BASE, KERNEL_PATH, KERNEL_STACK_GUARD, KERNEL_STACK_TOP};
 use silex_elf::Segment;
 use silex_paging::{
@@ -68,9 +70,15 @@ pub fn read_kernel_file() -> Result<KernelFile, BootError> {
     }
     let start = allocate_pages(MemoryType::LOADER_DATA, pages)?;
     let kernel = KernelFile { start, len, pages };
-    // SAFETY: `pages` pages fraîchement allouées, couvrant au moins `len`
-    // octets, accessibles par la projection identité du firmware.
-    let buffer = unsafe { core::slice::from_raw_parts_mut(start.as_ptr(), len) };
+    // SAFETY: `pages` pages fraîchement allouées (au moins `len` octets),
+    // accessibles en écriture par la projection identité du firmware, que
+    // rien d'autre n'emprunte. Le firmware ne les initialise pas : elles
+    // sont mises à zéro par un pointeur brut AVANT qu'une tranche ne les
+    // désigne, la tranche ne couvre donc que des octets initialisés.
+    let buffer = unsafe {
+        start.as_ptr().write_bytes(0, pages * PAGE_SIZE as usize);
+        core::slice::from_raw_parts_mut(start.as_ptr(), len)
+    };
     let mut done = 0;
     while done < len {
         match file.read(&mut buffer[done..]) {
@@ -93,8 +101,8 @@ fn file_len(file: &mut RegularFile) -> Result<usize, BootError> {
     usize::try_from(len).map_err(|_| BootError::OutOfMemory)
 }
 
-/// Copie un segment dans des pages du noyau (reste mis à zéro jusqu'à la fin
-/// de la dernière page) et le projette avec ses permissions. Les pages sont
+/// Copie un segment dans des pages du noyau, mises à zéro d'abord (le reste
+/// est donc nul jusqu'à la fin de la dernière page) et le projette avec ses permissions. Les pages sont
 /// inscrites dans `guard` avec leurs droits.
 pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
@@ -118,12 +126,17 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     let (virt, len) = (pages.virt, pages.len);
     let size = usize::try_from(len).map_err(|_| BootError::OutOfMemory)?;
     let start = guard.allocate_kernel(len, segment.flags.write)?;
-    // SAFETY: pages fraîchement allouées (`size` octets), accessibles
-    // par la projection identité du firmware, non partagées.
-    let memory = unsafe { core::slice::from_raw_parts_mut(start.as_ptr(), size) };
-    let (data, rest) = memory.split_at_mut(segment.data.len());
-    data.copy_from_slice(segment.data);
-    rest.fill(0);
+    // SAFETY: pages fraîchement allouées (`size` octets), accessibles en
+    // écriture par la projection identité du firmware, non partagées. Le
+    // firmware ne les initialise pas : elles sont mises à zéro par un
+    // pointeur brut AVANT qu'une tranche ne les désigne, la tranche ne
+    // couvre donc que des octets initialisés.
+    let memory = unsafe {
+        start.as_ptr().write_bytes(0, size);
+        core::slice::from_raw_parts_mut(start.as_ptr(), size)
+    };
+    // Reste du segment (`.bss` et fin de page) : déjà à zéro.
+    memory[..segment.data.len()].copy_from_slice(segment.data);
 
     let flags = PageFlags {
         writable: segment.flags.write,

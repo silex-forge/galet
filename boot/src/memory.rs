@@ -12,8 +12,8 @@ use silex_boot_info::{
 };
 use silex_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange, Table, TableAccess,
-    VirtAddr, check_stack_guard, uses_five_level_paging, visit_tables,
+    PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange, TableAccess, VirtAddr,
+    check_stack_guard, uses_five_level_paging, visit_tables,
 };
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
@@ -46,9 +46,12 @@ impl FrameAllocator for UefiFrames {
     }
 }
 
-/// Accès aux tables par la projection identité du firmware. Ne se
-/// construit que par `IdentityTables::new`, dont le contrat rend sûre la
-/// méthode `table`.
+/// Accès aux tables par la projection identité du firmware, entrée par
+/// entrée, par des accès volatils à travers un pointeur brut : jamais de
+/// référence à une table, car la racine du firmware est active (`CR3`) et
+/// le processeur y écrit les bits « accédé » et « modifié ». Ne se
+/// construit que par `IdentityTables::new`, dont le contrat rend sûres les
+/// méthodes `read` et `write`.
 pub struct IdentityTables {
     _contract: (),
 }
@@ -60,23 +63,42 @@ impl IdentityTables {
     /// - les services de démarrage sont actifs et le firmware projette la
     ///   mémoire physique à l'identique, en lecture et écriture ;
     /// - seules des trames qui contiennent des tables de pages sont passées
-    ///   à `table` (racine du firmware, trames de `UefiFrames`, ou trames que
-    ///   ces tables désignent comme tables), trames qu'aucun objet Rust ne
-    ///   possède ni n'emprunte par ailleurs.
+    ///   à `read` et `write` (racine du firmware, trames de `UefiFrames`, ou
+    ///   trames que ces tables désignent comme tables), trames qu'aucun objet
+    ///   Rust ne possède ni n'emprunte ;
+    /// - `write` ne touche jamais une table active du firmware (seulement
+    ///   les tables du noyau, que `CR3` ne désigne pas encore).
     pub unsafe fn new() -> Self {
         Self { _contract: () }
     }
 }
 
+impl IdentityTables {
+    /// Adresse de l'entrée `index` de la table de la trame `frame` ;
+    /// panique (arrêt du chargeur) si `index` sort de la table.
+    fn entry(frame: PhysAddr, index: usize) -> *mut u64 {
+        assert!(index < TABLE_ENTRIES, "page-table index out of range");
+        (frame.as_u64() as *mut u64).wrapping_add(index)
+    }
+}
+
 impl TableAccess for IdentityTables {
-    fn table(&mut self, frame: PhysAddr) -> &mut Table {
+    fn read(&mut self, frame: PhysAddr, index: usize) -> u64 {
         // SAFETY: contrat de `IdentityTables::new` : `frame` est une table de
-        // pages, trame de 4 Kio alignée, donc un `[u64; 512]` valide et
-        // aligné, projeté à l'identique et inscriptible. Aucun autre objet
-        // Rust ne l'emprunte ; l'emprunt rendu est lié à `&mut self`, donc
-        // unique, et le firmware n'y touche pas pendant l'appel (services de
-        // démarrage mono-fil, aucun rappel).
-        unsafe { &mut *(frame.as_u64() as *mut Table) }
+        // pages, trame de 4 Kio alignée et projetée à l'identique ;
+        // `index < TABLE_ENTRIES` (vérifié par `entry`), l'entrée est donc un
+        // `u64` aligné dans la trame. Lecture volatile par pointeur brut,
+        // sans référence : le processeur peut écrire les bits « accédé » et
+        // « modifié » d'une table active, aucun objet Rust ne l'emprunte.
+        unsafe { Self::entry(frame, index).read_volatile() }
+    }
+
+    fn write(&mut self, frame: PhysAddr, index: usize, value: u64) {
+        // SAFETY: comme `read`, et la trame est inscriptible (projection
+        // identité du firmware en lecture et écriture) ; contrat de
+        // `IdentityTables::new` : seules les tables du noyau, inactives, sont
+        // écrites, et aucun objet Rust ne les emprunte.
+        unsafe { Self::entry(frame, index).write_volatile(value) }
     }
 }
 
@@ -93,11 +115,17 @@ pub fn new_root(
         return Err(BootError::UnsupportedPagingMode);
     }
     let root = frames.allocate_frame().ok_or(BootError::OutOfMemory)?;
-    let mut lower_half = [0u64; LOWER_HALF_ENTRIES];
-    lower_half.copy_from_slice(&tables.table(handoff::current_root())[..LOWER_HALF_ENTRIES]);
-    let table = tables.table(root);
-    table.fill(0);
-    table[..LOWER_HALF_ENTRIES].copy_from_slice(&lower_half);
+    // La racine du firmware est active : lue entrée par entrée, jamais
+    // écrite. La nouvelle racine, pas encore initialisée, n'est qu'écrite.
+    let firmware_root = handoff::current_root();
+    for idx in 0..TABLE_ENTRIES {
+        let entry = if idx < LOWER_HALF_ENTRIES {
+            tables.read(firmware_root, idx)
+        } else {
+            0
+        };
+        tables.write(root, idx, entry);
+    }
     Ok(root)
 }
 
