@@ -287,6 +287,15 @@ pub const USABLE_MAPPED: &str = "paging: usable regions mapped";
 /// vive que la projection physique ne couvrait pas.
 pub const UNMAPPED_RESERVED: &str = "memory: unmapped regions reserved";
 
+/// Début de la ligne du noyau qui compte les pages dont l'alias dans la
+/// projection physique a été contrôlé : `paging: physmap aliases checked
+/// (<n> pages)`.
+pub const ALIASES_CHECKED: &str = "paging: physmap aliases checked (";
+
+/// Pages contrôlées au moins : une par segment du noyau (texte, données
+/// constantes, données) et chacune de la pile.
+pub const MIN_ALIAS_PAGES: u64 = 3 + silex_boot_info::KERNEL_STACK_PAGES;
+
 fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
 }
@@ -308,7 +317,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     max: u64::from(MEMORY_MIB),
                 },
                 contains("paging: lower half unmapped"),
-                contains("paging: physmap aliases checked"),
+                Expect::AtLeast {
+                    text: ALIASES_CHECKED,
+                    min: MIN_ALIAS_PAGES,
+                },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
                 contains("boot: ok"),
@@ -638,7 +650,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 Expect::UsableMib { min: 1, max: 32 },
                 contains("memory: map truncated"),
                 contains("paging: lower half unmapped"),
-                contains("paging: physmap aliases checked"),
+                Expect::AtLeast {
+                    text: ALIASES_CHECKED,
+                    min: MIN_ALIAS_PAGES,
+                },
                 contains(NON_RAM_SKIPPED_TRUNCATED),
                 contains(USABLE_MAPPED),
                 contains("boot: ok"),
@@ -671,7 +686,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(UNMAPPED_RESERVED),
                 contains("paging: lower half unmapped"),
-                contains("paging: physmap aliases checked"),
+                Expect::AtLeast {
+                    text: ALIASES_CHECKED,
+                    min: MIN_ALIAS_PAGES,
+                },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
                 contains("boot: ok"),
@@ -860,7 +878,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -936,7 +954,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -1147,14 +1165,14 @@ mod tests {
     fn boot_scenario_forbids_a_truncated_memory_map() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
-                   paging: lower half unmapped\npaging: physmap aliases checked\nboot: ok\n";
+                   paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\nboot: ok\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("memory: map truncated"), "{err}");
     }
 
     /// Sortie complète d'un démarrage normal.
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
-                            paging: lower half unmapped\npaging: physmap aliases checked\n\
+                            paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
                             paging: usable regions mapped\nboot: ok\n";
 
@@ -1263,7 +1281,7 @@ mod tests {
         assert!(s.kernel_features.is_empty());
         assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
-                   paging: lower half unmapped\npaging: physmap aliases checked\n\
+                   paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
                    paging: usable regions mapped\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
@@ -1378,7 +1396,7 @@ mod tests {
         // Code de sortie attendu : on attend la fin de QEMU.
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
-                   paging: physmap aliases checked\n\
+                   paging: physmap aliases checked (21 pages)\n\
                    paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
         assert!(watched(&boot, out).iter().all(|w| *w == Watch::Continue));
     }
@@ -1495,10 +1513,56 @@ mod tests {
     }
 
     #[test]
+    fn every_booting_scenario_requires_a_plausible_count_of_checked_alias_pages() {
+        // Au moins une page par segment du noyau (texte, constantes,
+        // données) et toutes celles de la pile.
+        assert_eq!(MIN_ALIAS_PAGES, 3 + silex_boot_info::KERNEL_STACK_PAGES);
+        for name in ["boot", "truncate", "unmapped"] {
+            let s = named(name);
+            let out = match name {
+                "truncate" => TRUNCATE_OUT,
+                "unmapped" => UNMAPPED_OUT,
+                _ => BOOT_OUT,
+            };
+            assert!(
+                verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok(),
+                "{name}"
+            );
+            // Ligne sans compte (format d'avant) ou compte trop petit : refusé.
+            for line in [
+                "paging: physmap aliases checked\n".to_string(),
+                format!(
+                    "paging: physmap aliases checked ({} pages)\n",
+                    MIN_ALIAS_PAGES - 1
+                ),
+            ] {
+                let bad = out.replace("paging: physmap aliases checked (21 pages)\n", &line);
+                let err = verdict(&s, &bad, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+                assert!(
+                    err.contains("paging: physmap aliases checked ("),
+                    "{name}: {err}"
+                );
+            }
+        }
+    }
+
+    /// Sortie complète du scénario `truncate`.
+    const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
+                                paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
+                                paging: physmap non-RAM check skipped (map truncated)\n\
+                                paging: usable regions mapped\nboot: ok\n";
+
+    /// Sortie complète du scénario `unmapped`.
+    const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
+                                paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
+                                paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
+                                paging: usable regions mapped\nboot: ok\n";
+
+    #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
-                   paging: physmap aliases checked\nboot: ok\n";
+                   paging: physmap aliases checked (21 pages)\nboot: ok\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains(NON_RAM_UNMAPPED), "{err}");
         // Contrôle sauté (adresse rangée dans la mémoire vive) : refusé
