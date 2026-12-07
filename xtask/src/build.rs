@@ -38,10 +38,14 @@ fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
 const ENCODED_SEPARATOR: char = '\x1f';
 
 /// Drapeaux du compilateur pour le noyau, au format de
-/// `CARGO_ENCODED_RUSTFLAGS` : ceux hérités de l'environnement (`encoded`,
-/// valeur de `CARGO_ENCODED_RUSTFLAGS`, prime sur `plain`, valeur de
-/// `RUSTFLAGS`, comme pour cargo ; vides ou absents : aucun), suivis de
-/// `-C relocation-model=static`.
+/// `CARGO_ENCODED_RUSTFLAGS` : ceux hérités de l'environnement, pris
+/// exactement comme cargo les prend, suivis de `-C relocation-model=static`.
+/// `encoded` est la valeur de `CARGO_ENCODED_RUSTFLAGS`, `plain` celle de
+/// `RUSTFLAGS` (`None` : variable absente). Ordre de cargo : si
+/// `CARGO_ENCODED_RUSTFLAGS` est définie, elle seule compte, même vide
+/// (vide : aucun drapeau ; sinon coupée sur `0x1F`) ; sinon, si `RUSTFLAGS`
+/// est définie, elle est coupée sur l'espace, chaque morceau débarrassé
+/// des blancs à ses extrémités, les morceaux vides écartés ; sinon, aucun.
 ///
 /// Pourquoi : le réglage de `.cargo/config.toml`
 /// (`[target.x86_64-unknown-none] rustflags`) est ignoré dès que
@@ -49,11 +53,24 @@ const ENCODED_SEPARATOR: char = '\x1f';
 /// alors lié en exécutable relogeable (`ET_DYN`, sections dynamiques), que
 /// le chargeur refuse et que le script d'édition de liens rejette. Placé en
 /// dernier, notre modèle l'emporte sur un modèle hérité contraire.
+///
+/// Limite : comme `xtask` définit toujours `CARGO_ENCODED_RUSTFLAGS` pour
+/// le noyau, cargo ignore pour lui tout drapeau venu d'un fichier de
+/// configuration (`[target.x86_64-unknown-none] rustflags`,
+/// `[target.<cfg>] rustflags`, `[build] rustflags`), celui du dépôt comme
+/// ceux de l'utilisateur (`~/.cargo/config.toml`, dossiers parents). Pour
+/// passer des drapeaux au noyau construit par `xtask`, il faut passer par
+/// `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS`.
 fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
     let mut flags: Vec<&str> = match (encoded, plain) {
-        (Some(encoded), _) if !encoded.is_empty() => encoded.split(ENCODED_SEPARATOR).collect(),
-        (_, Some(plain)) => plain.split_whitespace().collect(),
-        _ => Vec::new(),
+        (Some(""), _) => Vec::new(),
+        (Some(encoded), _) => encoded.split(ENCODED_SEPARATOR).collect(),
+        (None, Some(plain)) => plain
+            .split(' ')
+            .map(str::trim)
+            .filter(|flag| !flag.is_empty())
+            .collect(),
+        (None, None) => Vec::new(),
     };
     flags.extend(["-C", "relocation-model=static"]);
     flags.join(&ENCODED_SEPARATOR.to_string())
@@ -450,9 +467,9 @@ mod tests {
 
     #[test]
     fn kernel_rustflags_keep_inherited_flags_first() {
-        // `RUSTFLAGS` : séparés par des blancs.
+        // `RUSTFLAGS` : séparés par des espaces.
         assert_eq!(
-            kernel_rustflags(None, Some("  -D warnings\t-C opt-level=3 ")),
+            kernel_rustflags(None, Some("  -D warnings  -C opt-level=3 ")),
             format!("-D\x1fwarnings\x1f-C\x1fopt-level=3\x1f{STATIC}")
         );
         // `CARGO_ENCODED_RUSTFLAGS` (séparés par 0x1F) prime sur
@@ -463,6 +480,25 @@ mod tests {
         );
         // Un modèle hérité contraire est suivi du nôtre : le dernier gagne.
         assert!(kernel_rustflags(None, Some("-C relocation-model=pic")).ends_with(STATIC));
+    }
+
+    #[test]
+    fn kernel_rustflags_follow_cargo_precedence_exactly() {
+        // `CARGO_ENCODED_RUSTFLAGS` défini, même vide : cargo ignore alors
+        // `RUSTFLAGS` (vide : aucun drapeau hérité).
+        assert_eq!(kernel_rustflags(Some(""), Some("-D warnings")), STATIC);
+        assert_eq!(kernel_rustflags(Some(""), None), STATIC);
+        // `RUSTFLAGS` défini mais vide, ou fait de blancs : aucun drapeau.
+        assert_eq!(kernel_rustflags(None, Some("")), STATIC);
+        assert_eq!(kernel_rustflags(None, Some("   ")), STATIC);
+        assert_eq!(kernel_rustflags(None, None), STATIC);
+        // Cargo coupe `RUSTFLAGS` sur l'espace seul, puis retire les blancs
+        // aux extrémités de chaque morceau : une tabulation au milieu d'un
+        // morceau y reste.
+        assert_eq!(
+            kernel_rustflags(None, Some("-D\twarnings -C\topt-level=3\t ")),
+            format!("-D\twarnings\x1f-C\topt-level=3\x1f{STATIC}")
+        );
     }
 
     #[test]
