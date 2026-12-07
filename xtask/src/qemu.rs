@@ -21,13 +21,18 @@ pub fn use_kvm(no_kvm: Option<&str>, kvm_usable: bool) -> Result<bool, String> {
     }
 }
 
+/// Mémoire de la machine virtuelle, en Mio : celle de tous les scénarios
+/// (leurs bornes `memory: <n> MiB usable` en dépendent). L'interface du plan
+/// prévoyait un réglage `memory_mib(mib)` ; aucun scénario n'en a besoin, il
+/// a été retiré plutôt que gardé sans appelant.
+pub const MEMORY_MIB: u32 = 256;
+
 /// Commande QEMU ; ne lance rien, produit seulement les arguments.
 #[derive(Debug, Clone)]
 pub struct QemuCommand {
     ovmf_code: String,
     ovmf_vars_copy: String,
     esp_dir: String,
-    memory_mib: u32,
     headless: bool,
     kvm: bool,
 }
@@ -38,17 +43,9 @@ impl QemuCommand {
             ovmf_code: ovmf_code.display().to_string(),
             ovmf_vars_copy: ovmf_vars_copy.display().to_string(),
             esp_dir: esp_dir.display().to_string(),
-            memory_mib: 256,
             headless: true,
             kvm: false,
         }
-    }
-
-    // Prévu par l'interface ; pas encore appelé hors tests (défaut 256 Mio).
-    #[allow(dead_code)]
-    pub fn memory_mib(mut self, mib: u32) -> Self {
-        self.memory_mib = mib;
-        self
     }
 
     pub fn headless(mut self, yes: bool) -> Self {
@@ -74,7 +71,7 @@ impl QemuCommand {
         }
         args.extend([
             "-m".to_string(),
-            format!("{}M", self.memory_mib),
+            format!("{MEMORY_MIB}M"),
             "-drive".to_string(),
             format!("if=pflash,format=raw,readonly=on,file={}", self.ovmf_code),
             "-drive".to_string(),
@@ -164,10 +161,5 @@ mod tests {
             let err = use_kvm(Some(value), true).unwrap_err();
             assert!(err.contains("SILEX_NO_KVM") && err.contains(value), "{err}");
         }
-    }
-
-    #[test]
-    fn qemu_memory_is_configurable() {
-        assert!(cmd().memory_mib(512).args().join(" ").contains("-m 512M"));
     }
 }

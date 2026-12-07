@@ -165,13 +165,34 @@ fn run_window() -> io::Result<()> {
     Ok(())
 }
 
-/// Délai de chaque exécution de QEMU : `SILEX_TEST_TIMEOUT` secondes, 60
-/// par défaut ; une valeur qui n'est pas de l'Unicode valide est une erreur.
-fn timeout() -> Result<Duration, String> {
-    let secs = env::var("SILEX_TEST_TIMEOUT")?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+/// Variable d'environnement du délai de chaque exécution de QEMU.
+const ENV_TEST_TIMEOUT: &str = "SILEX_TEST_TIMEOUT";
+
+/// Délai de chaque exécution de QEMU d'après `raw`, valeur de
+/// `SILEX_TEST_TIMEOUT` : absente ou vide, 60 s ; sinon un nombre entier de
+/// secondes supérieur à zéro. Toute autre valeur (`0`, texte, nombre négatif
+/// ou décimal, blancs) est une erreur qui la cite, jamais remplacée en
+/// silence par le défaut.
+fn parse_timeout(raw: Option<&str>) -> Result<Duration, String> {
+    let secs = match raw {
+        None | Some("") => DEFAULT_TIMEOUT_SECS,
+        Some(value) => match value.parse::<u64>() {
+            Ok(secs) if secs > 0 && value.bytes().all(|b| b.is_ascii_digit()) => secs,
+            _ => {
+                return Err(format!(
+                    "{ENV_TEST_TIMEOUT} vaut « {value} » : un nombre entier de \
+                     secondes supérieur à zéro est attendu (défaut : \
+                     {DEFAULT_TIMEOUT_SECS})"
+                ));
+            }
+        },
+    };
     Ok(Duration::from_secs(secs))
+}
+
+/// [`parse_timeout`] appliqué à l'environnement du processus.
+fn timeout() -> Result<Duration, String> {
+    parse_timeout(env::var(ENV_TEST_TIMEOUT)?.as_deref())
 }
 
 /// Exécution d'inscription : `silex-testos` en `BOOTX64.EFI` écrit
@@ -251,15 +272,16 @@ fn run_scenario(scenario: &Scenario, boot: &[u8], timeout: Duration) -> Result<(
 /// `test` : tous les scénarios (les lents seuls si `slow`), sans s'arrêter
 /// au premier échec.
 fn test_all(slow: bool) -> ExitCode {
-    let boot = match build::build_boot(&[]) {
-        Ok(boot) => boot,
+    // Le délai d'abord : une valeur refusée arrête tout avant de compiler.
+    let timeout = match timeout() {
+        Ok(timeout) => timeout,
         Err(err) => {
             eprintln!("erreur : {err}");
             return ExitCode::FAILURE;
         }
     };
-    let timeout = match timeout() {
-        Ok(timeout) => timeout,
+    let boot = match build::build_boot(&[]) {
+        Ok(boot) => boot,
         Err(err) => {
             eprintln!("erreur : {err}");
             return ExitCode::FAILURE;
@@ -336,6 +358,37 @@ mod tests {
         ] {
             let err = slow_flag(&bad).unwrap_err();
             assert!(err.contains("--slow"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_timeout_defaults_to_sixty_seconds() {
+        assert_eq!(parse_timeout(None), Ok(Duration::from_secs(60)));
+        assert_eq!(parse_timeout(Some("")), Ok(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn test_timeout_takes_a_positive_number_of_seconds() {
+        assert_eq!(parse_timeout(Some("1")), Ok(Duration::from_secs(1)));
+        assert_eq!(parse_timeout(Some("120")), Ok(Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn test_timeout_rejects_zero_and_non_numbers() {
+        for bad in [
+            "0",
+            "abc",
+            "-5",
+            "1.5",
+            " 60",
+            "60s",
+            "99999999999999999999",
+        ] {
+            let err = parse_timeout(Some(bad)).unwrap_err();
+            assert!(
+                err.contains("SILEX_TEST_TIMEOUT") && err.contains(bad),
+                "{bad} : {err}"
+            );
         }
     }
 

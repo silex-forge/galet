@@ -138,9 +138,22 @@ pub fn esp_root() -> PathBuf {
     workspace_root().join("target").join("esp")
 }
 
+/// Supprime le dossier `dir` et son contenu s'il existe ; son absence n'est
+/// pas une erreur, tout autre échec l'est (avec le chemin) : une ESP dont
+/// l'ancien contenu n'a pu être effacé ne doit pas servir à un scénario.
+fn remove_dir_if_present(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
+            err.kind(),
+            format!("suppression de {} impossible : {err}", dir.display()),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Vide `esp_dir` puis y écrit `files` (chemin relatif, contenu).
 fn write_esp(esp_dir: &Path, files: &[(&str, &[u8])]) -> io::Result<PathBuf> {
-    let _ = fs::remove_dir_all(esp_dir);
+    remove_dir_if_present(esp_dir)?;
     for (path, content) in files {
         let path = esp_dir.join(path);
         if let Some(parent) = path.parent() {
@@ -312,6 +325,32 @@ mod tests {
         assert!(
             err.to_string().contains("kernel") && err.to_string().contains("n'existe pas encore")
         );
+    }
+
+    #[test]
+    fn removing_an_absent_directory_is_not_an_error() {
+        let dir = temp_dir("absent");
+        assert!(remove_dir_if_present(&dir).is_ok());
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_removed_is_an_error() {
+        // Un fichier ordinaire à la place du dossier : `remove_dir_all`
+        // échoue autrement que par « introuvable », l'erreur remonte.
+        let dir = temp_dir("not-a-dir");
+        fs::write(&dir, b"file").unwrap();
+        let err = remove_dir_if_present(&dir).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+        let err = write_esp(&dir, &[("a", b"x")]).unwrap_err();
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+        fs::remove_file(&dir).unwrap();
     }
 
     #[test]

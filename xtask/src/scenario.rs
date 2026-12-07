@@ -10,6 +10,7 @@ use silex_bootmenu::{
 };
 
 use crate::build::KernelImage;
+use crate::qemu::MEMORY_MIB;
 use crate::runner::{Input, RunEnd};
 
 /// Code de sortie QEMU après l'écriture de `QEMU_EXIT_SUCCESS` sur
@@ -230,7 +231,11 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(&format!("silex {version}")),
-                Expect::UsableMib { min: 128, max: 256 },
+                // Au plus la mémoire de la machine virtuelle.
+                Expect::UsableMib {
+                    min: 128,
+                    max: u64::from(MEMORY_MIB),
+                },
                 contains("paging: lower half unmapped"),
                 contains("paging: physmap aliases checked"),
                 contains(NON_RAM_UNMAPPED),
