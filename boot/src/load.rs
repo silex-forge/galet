@@ -2,7 +2,7 @@
 
 use core::ptr::NonNull;
 
-use silex_boot_info::PAGE_SIZE;
+use silex_boot_info::{KERNEL_BASE, PAGE_SIZE};
 use silex_elf::Segment;
 use silex_paging::{
     FrameAllocator, KernelRange, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, VirtAddr,
@@ -11,8 +11,8 @@ use uefi::boot::{self, MemoryType};
 use uefi::cstr16;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 
-use crate::BootError;
 use crate::memory::{KERNEL_MEMORY, allocate_pages, page_count};
+use crate::{BootError, MapFailure};
 
 /// Contenu du fichier noyau, dans des pages `LOADER_DATA` à libérer.
 pub struct KernelFile {
@@ -102,13 +102,19 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     if segment.mem_size == 0 {
         return Ok(None);
     }
+    if segment.virt_addr < KERNEL_BASE {
+        return Err(MapFailure::BelowKernelBase.into());
+    }
+    if segment.flags.write && segment.flags.execute {
+        return Err(MapFailure::WritableExecutable.into());
+    }
     // `silex-elf` ne vérifie pas la fin du segment : arithmétique contrôlée.
     let len = segment
         .mem_size
         .checked_next_multiple_of(PAGE_SIZE)
         .filter(|len| segment.virt_addr.checked_add(*len).is_some())
-        .ok_or(BootError::CannotMap)?;
-    let virt = VirtAddr::new(segment.virt_addr).map_err(|_| BootError::CannotMap)?;
+        .ok_or(MapFailure::BadAddress)?;
+    let virt = VirtAddr::new(segment.virt_addr).map_err(|_| MapFailure::BadAddress)?;
     let pages = usize::try_from(len / PAGE_SIZE).map_err(|_| BootError::OutOfMemory)?;
     let start = allocate_pages(KERNEL_MEMORY, pages)?;
     let size = usize::try_from(len).map_err(|_| BootError::OutOfMemory)?;
@@ -126,9 +132,7 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
         global: true,
     };
     let phys = PhysAddr::new(start.as_ptr() as u64);
-    mapper
-        .map_range(virt, phys, len, PageSize::Size4K, flags)
-        .map_err(|_| BootError::CannotMap)?;
+    mapper.map_range(virt, phys, len, PageSize::Size4K, flags)?;
     Ok(Some(KernelRange {
         start: phys,
         len,

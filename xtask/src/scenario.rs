@@ -1,5 +1,6 @@
 //! Scénarios de test QEMU et vérification de la sortie série.
 
+use crate::build::KernelImage;
 use crate::runner::RunEnd;
 
 /// Code de sortie QEMU après une écriture de `0x10` sur `isa-debug-exit`.
@@ -56,7 +57,7 @@ fn usable_mib(line: &str) -> Option<u64> {
 pub struct Scenario {
     pub name: &'static str,
     pub kernel_features: &'static [&'static str],
-    pub corrupt_kernel: bool,
+    pub kernel_image: KernelImage,
     pub expects: Vec<Expect>,
     /// Code de sortie QEMU attendu ; `None` : QEMU est tué dès la sortie validée.
     pub exit_code: Option<i32>,
@@ -142,7 +143,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "boot",
             kernel_features: &[],
-            corrupt_kernel: false,
+            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(&format!("silex {version}")),
                 Expect::UsableMib { min: 128, max: 256 },
@@ -157,7 +158,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "panic",
             kernel_features: &["selftest-panic"],
-            corrupt_kernel: false,
+            kernel_image: KernelImage::Built,
             expects: vec![contains("panic: selftest")],
             exit_code: Some(EXIT_FAILURE),
             forbids: &[],
@@ -167,7 +168,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "corrupt-kernel",
             kernel_features: &[],
-            corrupt_kernel: true,
+            kernel_image: KernelImage::Garbage,
             expects: vec![contains("boot: error: bad ELF magic")],
             exit_code: None,
             forbids: &[],
@@ -177,7 +178,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "menu-default",
             kernel_features: &[],
-            corrupt_kernel: false,
+            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains("2. Silex test OS"),
@@ -191,7 +192,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "chainload",
             kernel_features: &[],
-            corrupt_kernel: false,
+            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains("2. Silex test OS"),
@@ -205,13 +206,25 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         Scenario {
             name: "lowhalf",
             kernel_features: &["selftest-lowhalf"],
-            corrupt_kernel: false,
+            kernel_image: KernelImage::Built,
             expects: vec![
                 contains("paging: lower half unmapped"),
                 contains("lowhalf: probing"),
             ],
             exit_code: Some(EXIT_TRIPLE_FAULT),
             forbids: &["lowhalf: STILL MAPPED", "boot: ok"],
+            register_testos: false,
+            input: None,
+        },
+        Scenario {
+            name: "lowhalf-segment",
+            kernel_features: &[],
+            kernel_image: KernelImage::LowerHalfSegment,
+            expects: vec![contains(
+                "boot: error: cannot map kernel: segment below kernel base",
+            )],
+            exit_code: None,
+            forbids: &["boot: ok"],
             register_testos: false,
             input: None,
         },
@@ -298,7 +311,8 @@ mod tests {
                 "corrupt-kernel",
                 "menu-default",
                 "chainload",
-                "lowhalf"
+                "lowhalf",
+                "lowhalf-segment"
             ]
         );
     }
@@ -375,6 +389,16 @@ mod tests {
             let err = registration_verdict(out, &end).unwrap_err();
             assert!(err.contains("inscription"), "{err}");
         }
+    }
+
+    #[test]
+    fn lowhalf_segment_scenario_requires_the_reason() {
+        let s = named("lowhalf-segment");
+        assert_eq!(s.kernel_image, KernelImage::LowerHalfSegment);
+        let out = "boot: error: cannot map kernel: segment below kernel base\n";
+        assert!(verdict(&s, out, &RunEnd::Matched).is_ok());
+        let bare = "boot: error: cannot map kernel\n";
+        assert!(verdict(&s, bare, &RunEnd::Matched).is_err());
     }
 
     #[test]

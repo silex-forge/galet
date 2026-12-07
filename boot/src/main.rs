@@ -19,7 +19,7 @@ use silex_boot_info::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, FramebufferInfo, PHYS_OFFSET, PixelFormat,
 };
 use silex_elf::{ElfError, ElfFile};
-use silex_paging::Mapper;
+use silex_paging::{MapError, Mapper};
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::console::gop::{self, GraphicsOutput};
 use uefi::system;
@@ -39,8 +39,8 @@ pub enum BootError {
     Elf(ElfError),
     /// Allocation de pages refusée par le firmware.
     OutOfMemory,
-    /// Projection impossible (débordement, conflit, adresse non canonique).
-    CannotMap,
+    /// Projection impossible ; affiché `cannot map kernel: <raison>`.
+    CannotMap(MapFailure),
     /// Firmware en pagination à 5 niveaux (`CR4.LA57`) : non gérée.
     UnsupportedPagingMode,
 }
@@ -52,8 +52,48 @@ impl fmt::Display for BootError {
             Self::KernelUnreadable => f.write_str("cannot read kernel"),
             Self::Elf(err) => err.fmt(f),
             Self::OutOfMemory => f.write_str("out of memory"),
-            Self::CannotMap => f.write_str("cannot map kernel"),
+            Self::CannotMap(reason) => write!(f, "cannot map kernel: {reason}"),
             Self::UnsupportedPagingMode => f.write_str("unsupported paging mode"),
+        }
+    }
+}
+
+/// Raison d'un `BootError::CannotMap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapFailure {
+    /// Refus du `Mapper` de `silex-paging`.
+    Map(MapError),
+    /// Segment sous `KERNEL_BASE` : il tomberait dans la moitié basse,
+    /// recopiée du firmware, où le `Mapper` parcourrait ses tables.
+    BelowKernelBase,
+    /// Segment à la fois inscriptible et exécutable.
+    WritableExecutable,
+    /// Adresse ou fin de plage qui déborde ou n'est pas canonique.
+    BadAddress,
+    /// Plus de `MAX_KERNEL_RANGES` plages (segments et pile).
+    TooManySegments,
+}
+
+impl From<MapFailure> for BootError {
+    fn from(reason: MapFailure) -> Self {
+        Self::CannotMap(reason)
+    }
+}
+
+impl From<MapError> for BootError {
+    fn from(err: MapError) -> Self {
+        Self::CannotMap(MapFailure::Map(err))
+    }
+}
+
+impl fmt::Display for MapFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Map(err) => err.fmt(f),
+            Self::BelowKernelBase => f.write_str("segment below kernel base"),
+            Self::WritableExecutable => f.write_str("writable and executable segment"),
+            Self::BadAddress => f.write_str("address overflow or non-canonical address"),
+            Self::TooManySegments => f.write_str("too many kernel segments"),
         }
     }
 }

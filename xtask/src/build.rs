@@ -100,18 +100,73 @@ fn write_esp(esp_dir: &Path, files: &[(&str, &[u8])]) -> io::Result<PathBuf> {
     Ok(esp_dir.to_path_buf())
 }
 
+/// `silex/kernel.elf` placé sur l'ESP d'un scénario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelImage {
+    /// Le noyau compilé, tel quel.
+    Built,
+    /// 64 octets `0xAA` : pas un ELF.
+    Garbage,
+    /// Le noyau compilé, dernier segment `PT_LOAD` déplacé à
+    /// `LOWER_HALF_SEGMENT_ADDR` (moitié basse), pour éprouver le refus du
+    /// chargeur.
+    LowerHalfSegment,
+}
+
+/// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
+pub const LOWER_HALF_SEGMENT_ADDR: u64 = 0x40_0000;
+
+const PT_LOAD: u32 = 1;
+
+fn read_le<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..at.checked_add(N)?)?.try_into().ok()
+}
+
+/// Copie de l'ELF `elf` dont le dernier segment `PT_LOAD` reçoit l'adresse
+/// virtuelle (et physique) `addr` ; `None` si l'ELF n'a pas de tel segment
+/// ou si sa table des segments est illisible.
+pub fn move_last_load_segment(elf: &[u8], addr: u64) -> Option<Vec<u8>> {
+    let phoff = usize::try_from(u64::from_le_bytes(read_le(elf, 32)?)).ok()?;
+    let phentsize = usize::from(u16::from_le_bytes(read_le(elf, 54)?));
+    let phnum = usize::from(u16::from_le_bytes(read_le(elf, 56)?));
+    let header = (0..phnum).rev().find_map(|i| {
+        let at = phoff.checked_add(i.checked_mul(phentsize)?)?;
+        (u32::from_le_bytes(read_le(elf, at)?) == PT_LOAD).then_some(at)
+    })?;
+    // `p_vaddr` (+16) et `p_paddr` (+24) : l'en-tête entier (56 octets)
+    // doit tenir dans le fichier.
+    if elf.len() < header.checked_add(56)? {
+        return None;
+    }
+    let mut patched = elf.to_vec();
+    patched[header + 16..header + 24].copy_from_slice(&addr.to_le_bytes());
+    patched[header + 24..header + 32].copy_from_slice(&addr.to_le_bytes());
+    Some(patched)
+}
+
+/// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau compilé.
+fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
+    match image {
+        KernelImage::Built => Ok(kernel.to_vec()),
+        KernelImage::Garbage => Ok(vec![0xAA; 64]),
+        KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
+            .ok_or_else(|| {
+                io::Error::other("noyau sans segment PT_LOAD : impossible de le déplacer")
+            }),
+    }
+}
+
 /// Assemble l'ESP `<esp_dir>` : `EFI/BOOT/BOOTX64.EFI`, `silex/kernel.elf`
-/// (64 octets `0xAA` si `corrupt_kernel`) et, si fourni,
-/// `EFI/testos/testos.efi`. Renvoie `esp_dir`.
+/// (selon `image`) et, si fourni, `EFI/testos/testos.efi`. Renvoie `esp_dir`.
 pub fn assemble_esp(
     esp_dir: &Path,
     boot: &[u8],
     kernel: &[u8],
-    corrupt_kernel: bool,
+    image: KernelImage,
     testos: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
-    let kernel: &[u8] = if corrupt_kernel { &[0xAA; 64] } else { kernel };
-    let mut files = vec![(BOOT_PATH, boot), ("silex/kernel.elf", kernel)];
+    let kernel = kernel_bytes(image, kernel)?;
+    let mut files = vec![(BOOT_PATH, boot), ("silex/kernel.elf", kernel.as_slice())];
     if let Some(testos) = testos {
         files.push((TESTOS_PATH, testos));
     }
@@ -145,7 +200,7 @@ mod tests {
     #[test]
     fn esp_contains_bootloader_and_kernel() {
         let root = temp_dir("esp");
-        let esp = assemble_esp(&root, b"boot", b"kernel", false, None).unwrap();
+        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, None).unwrap();
         assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
         assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
         assert!(!esp.join("EFI/testos").exists());
@@ -155,7 +210,7 @@ mod tests {
     #[test]
     fn corrupt_esp_replaces_the_kernel_with_64_bytes() {
         let root = temp_dir("corrupt");
-        let esp = assemble_esp(&root, b"boot", b"kernel", true, None).unwrap();
+        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Garbage, None).unwrap();
         assert_eq!(
             fs::read(esp.join("silex/kernel.elf")).unwrap(),
             vec![0xAA; 64]
@@ -166,7 +221,14 @@ mod tests {
     #[test]
     fn esp_places_testos_in_its_own_folder() {
         let root = temp_dir("testos");
-        let esp = assemble_esp(&root, b"boot", b"kernel", false, Some(b"testos")).unwrap();
+        let esp = assemble_esp(
+            &root,
+            b"boot",
+            b"kernel",
+            KernelImage::Built,
+            Some(b"testos"),
+        )
+        .unwrap();
         assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
         assert_eq!(
             fs::read(esp.join("EFI/testos/testos.efi")).unwrap(),
@@ -178,7 +240,7 @@ mod tests {
     #[test]
     fn registration_esp_boots_testos_and_replaces_old_content() {
         let root = temp_dir("register");
-        assemble_esp(&root, b"boot", b"kernel", false, None).unwrap();
+        assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, None).unwrap();
         let esp = assemble_testos_esp(&root, b"testos").unwrap();
         assert_eq!(
             fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(),
@@ -202,5 +264,30 @@ mod tests {
                 .all(|s| s.virt_addr >= silex_boot_info::KERNEL_BASE)
         );
         assert!(segs.iter().all(|s| !(s.flags.write && s.flags.execute)));
+    }
+
+    /// Compile le noyau : lent la première fois.
+    #[test]
+    fn lower_half_image_moves_only_the_last_load_segment() {
+        let built = build_kernel(&[]).unwrap();
+        let moved = kernel_bytes(KernelImage::LowerHalfSegment, &built).unwrap();
+        let before: Vec<_> = silex_elf::ElfFile::parse(&built)
+            .unwrap()
+            .segments()
+            .collect();
+        let elf = silex_elf::ElfFile::parse(&moved).unwrap();
+        let after: Vec<_> = elf.segments().collect();
+        let (last, others) = after.split_last().unwrap();
+        assert_eq!(last.virt_addr, LOWER_HALF_SEGMENT_ADDR);
+        assert!(last.virt_addr < silex_boot_info::KERNEL_BASE);
+        assert_eq!(last.data, before.last().unwrap().data);
+        assert_eq!(others, &before[..before.len() - 1]);
+    }
+
+    #[test]
+    fn moving_a_segment_needs_a_readable_load_segment() {
+        assert_eq!(move_last_load_segment(&[0x7F; 16], 0x1000), None);
+        assert_eq!(move_last_load_segment(&[0; 64], 0x1000), None);
+        assert!(kernel_bytes(KernelImage::LowerHalfSegment, &[0; 64]).is_err());
     }
 }

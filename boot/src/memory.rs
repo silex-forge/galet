@@ -15,8 +15,8 @@ use silex_paging::{
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
 
-use crate::BootError;
 use crate::handoff;
+use crate::{BootError, MapFailure};
 
 /// Type de mémoire UEFI propre au noyau (segments et pile), signalé `Kernel`.
 pub const KERNEL_MEMORY: MemoryType = MemoryType::custom(0x8000_0000);
@@ -87,18 +87,21 @@ pub fn new_root(
     Ok(root)
 }
 
-/// Pile du noyau : `KERNEL_STACK_PAGES` pages RW non exécutables finissant à
-/// `KERNEL_STACK_TOP` ; la page juste en dessous reste non projetée. Renvoie
+/// Pile du noyau : `KERNEL_STACK_PAGES` pages RW non exécutables et
+/// globales (comme les segments) finissant à `KERNEL_STACK_TOP` ; la page
+/// juste en dessous reste non projetée. Renvoie
 /// la plage physique de la pile.
 pub fn map_stack<A: FrameAllocator, T: TableAccess>(
     mapper: &mut Mapper<'_, A, T>,
 ) -> Result<KernelRange, BootError> {
     let len = KERNEL_STACK_PAGES * PAGE_SIZE;
     let phys = PhysAddr::new(allocate_pages(KERNEL_MEMORY, page_count(len))?.as_ptr() as u64);
-    let virt = VirtAddr::new(KERNEL_STACK_TOP - len).map_err(|_| BootError::CannotMap)?;
-    mapper
-        .map_range(virt, phys, len, PageSize::Size4K, DATA)
-        .map_err(|_| BootError::CannotMap)?;
+    let virt = VirtAddr::new(KERNEL_STACK_TOP - len).map_err(|_| MapFailure::BadAddress)?;
+    let flags = PageFlags {
+        global: true,
+        ..DATA
+    };
+    mapper.map_range(virt, phys, len, PageSize::Size4K, flags)?;
     Ok(KernelRange {
         start: phys,
         len,
@@ -129,7 +132,10 @@ impl KernelRanges {
 
     /// Ajoute une plage ; refuse au-delà de `MAX_KERNEL_RANGES`.
     pub fn push(&mut self, range: KernelRange) -> Result<(), BootError> {
-        let slot = self.ranges.get_mut(self.len).ok_or(BootError::CannotMap)?;
+        let slot = self
+            .ranges
+            .get_mut(self.len)
+            .ok_or(MapFailure::TooManySegments)?;
         *slot = range;
         self.len += 1;
         Ok(())
@@ -151,21 +157,19 @@ pub fn map_physical_memory<A: FrameAllocator, T: TableAccess>(
 ) -> Result<(), BootError> {
     let end = highest
         .checked_next_multiple_of(SIZE_2M)
-        .ok_or(BootError::CannotMap)?;
+        .ok_or(MapFailure::BadAddress)?;
     let mut phys = 0;
     while phys < end {
         let page = physmap_page(kernel.as_slice(), PhysAddr::new(phys));
         let virt = PHYS_OFFSET
             .checked_add(phys)
             .and_then(|v| VirtAddr::new(v).ok())
-            .ok_or(BootError::CannotMap)?;
+            .ok_or(MapFailure::BadAddress)?;
         let flags = PageFlags {
             writable: page.writable,
             ..DATA
         };
-        mapper
-            .map(virt, PhysAddr::new(phys), page.size, flags)
-            .map_err(|_| BootError::CannotMap)?;
+        mapper.map(virt, PhysAddr::new(phys), page.size, flags)?;
         phys += page.size.bytes();
     }
     Ok(())

@@ -76,7 +76,7 @@ fn build_scenario_esp(
         &scenario_esp_dir(scenario),
         boot,
         &kernel,
-        scenario.corrupt_kernel,
+        scenario.kernel_image,
         testos,
     )
 }
