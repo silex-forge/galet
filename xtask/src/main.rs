@@ -600,6 +600,7 @@ fn dist() -> io::Result<()> {
     build::verify_plain_esp(&esp, &boot, &kernel)
         .and_then(|()| build::verify_anonymous("EFI/BOOT/BOOTX64.EFI", &boot))
         .and_then(|()| build::verify_anonymous("silex/kernel.elf", &kernel))
+        .and_then(|()| build::verify_not_test_build("silex/kernel.elf", &kernel))
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
     build::create_archive(&archive, &esp, &root, build::head_commit_time())?;
@@ -643,6 +644,15 @@ fn dirty_tree_refusal(changed: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dist_refuses_a_kernel_built_with_a_protection_test_feature() {
+        let mut binary = b"\x7fELF....".to_vec();
+        assert!(build::verify_not_test_build("k", &binary).is_ok());
+        binary.extend_from_slice(build::TEST_BUILD_MARKER);
+        let err = build::verify_not_test_build("k", &binary).unwrap_err();
+        assert!(err.to_string().contains("test-kpti-on"), "{err}");
+    }
 
     #[test]
     fn dist_accepts_a_clean_working_tree() {

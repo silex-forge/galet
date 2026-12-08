@@ -159,6 +159,25 @@ pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Marque qu'un noyau compilé avec une fonctionnalité de test qui change
+/// une protection (`test-kpti-on`, `test-kpti-off`) porte dans ses
+/// données (`kernel/src/features.rs`, `TEST_BUILD`).
+pub const TEST_BUILD_MARKER: &[u8] = b"SILEX-TEST-BUILD: protections forced";
+
+/// Refus d'un binaire qui porte [`TEST_BUILD_MARKER`] : jamais dans
+/// l'archive de `dist`.
+pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
+    if binary
+        .windows(TEST_BUILD_MARKER.len())
+        .any(|w| w == TEST_BUILD_MARKER)
+    {
+        return Err(io::Error::other(format!(
+            "{name} est compilé avec une fonctionnalité de test (test-kpti-on, test-kpti-off)"
+        )));
+    }
+    Ok(())
+}
+
 /// Dossier cible de cargo pour toutes les compilations lancées par `xtask`,
 /// et d'où il lit les artefacts : `<racine>/target`. Passé explicitement à
 /// cargo (`--target-dir`), il ne dépend ni de `CARGO_TARGET_DIR` ni d'une
