@@ -634,6 +634,35 @@ pub const QUOTA_LINE: Expect = Expect::AtLeastEnding {
 /// déclenche après l'autotest des trappes ; `fault` décrit la ligne
 /// d'annonce et la panique attendues. Arrêt en échec, sans survie ni
 /// `boot: ok`.
+/// Scénario d'un accès du noyau qu'une protection du processeur ou des
+/// tables refuse : la ligne `announce` puis une faute de page décrite par
+/// `fault` ; `escaped` (l'accès a réussi) est interdit.
+fn supervisor_fault_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    features: &'static [&'static str],
+    announce: &'static str,
+    fault: &'static str,
+    escaped: &'static str,
+) -> Scenario {
+    let mut s = fault_scenario(
+        name,
+        purpose,
+        features,
+        // La description n'apparaît que sur la ligne `panic: page fault at
+        // rip …` (attentes lues ligne à ligne, dans l'ordre).
+        vec![
+            contains(announce),
+            Expect::AllOf(vec![
+                "panic: page fault at rip ".to_string(),
+                fault.to_string(),
+            ]),
+        ],
+    );
+    s.forbids.push(escaped);
+    s
+}
+
 fn fault_scenario(
     name: &'static str,
     purpose: &'static str,
@@ -1720,6 +1749,30 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             "cpu: kpti off (forced)",
             version,
         ),
+        supervisor_fault_scenario(
+            "smep",
+            "le noyau appelle une page exécutable du processus d'init : SMEP la refuse, faute décrite",
+            &["selftest-smep"],
+            "smep: calling 0x",
+            "(protection violation, instruction fetch, supervisor)",
+            "smep: NOT ENFORCED",
+        ),
+        supervisor_fault_scenario(
+            "smap",
+            "le noyau lit une page du processus d'init hors d'usercopy : SMAP la refuse, faute décrite",
+            &["selftest-smap"],
+            "smap: reading 0x",
+            "(protection violation, read, supervisor)",
+            "smap: NOT ENFORCED",
+        ),
+        supervisor_fault_scenario(
+            "exec-alias",
+            "le noyau écrit par la projection physique dans une trame du texte d'init : alias en lecture seule, faute décrite",
+            &["selftest-exec-alias"],
+            "exec-alias: writing 0x",
+            "(protection violation, write, supervisor)",
+            "exec-alias: STILL WRITABLE",
+        ),
         Scenario {
             name: "acpi-reserved",
             purpose: "tables ACPI hors de la projection physique (régions ACPI données pour réservées) : lues par la fenêtre temporaire du noyau",
@@ -2632,7 +2685,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 15);
+        assert_eq!(count(Package::Kernel), 18);
         assert_eq!(count(Package::Boot), 11);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2688,6 +2741,9 @@ mod tests {
                 "kpti-on",
                 "kpti-nopcid",
                 "kpti-off",
+                "smep",
+                "smap",
+                "exec-alias",
                 "acpi-reserved",
                 "tick-wall",
                 "big-memory",
@@ -3312,6 +3368,60 @@ mod tests {
             if !["no-x2apic", "no-smap", "no-xsave", "kpti-nopcid"].contains(&other.name) {
                 assert!(other.cpu_flags.is_empty(), "{}", other.name);
             }
+        }
+    }
+
+    #[test]
+    fn supervisor_access_scenarios_require_the_described_fault_and_refuse_an_escape() {
+        let cases = [
+            (
+                "smep",
+                "selftest-smep",
+                "smep: calling 0x40003c\n\
+                 panic: page fault at rip 0x40003c, error 0x11 \
+                 (protection violation, instruction fetch, supervisor), cr2 0x40003c\n",
+                "smep: NOT ENFORCED\n",
+            ),
+            (
+                "smap",
+                "selftest-smap",
+                "smap: reading 0x400000\n\
+                 panic: page fault at rip 0xffffffff80004321, error 0x1 \
+                 (protection violation, read, supervisor), cr2 0x400000\n",
+                "smap: NOT ENFORCED\n",
+            ),
+            (
+                "exec-alias",
+                "selftest-exec-alias",
+                "exec-alias: writing 0xffff80000e035000\n\
+                 panic: page fault at rip 0xffffffff80004321, error 0x3 \
+                 (protection violation, write, supervisor), cr2 0xffff80000e035000\n",
+                "exec-alias: STILL WRITABLE\n",
+            ),
+        ];
+        let head = "silex 1.2.3\nheap: ok\ntraps: ok\n";
+        for (name, feature, fault, escaped) in cases {
+            let s = named(name);
+            assert_eq!(s.kernel_features, [feature], "{name}");
+            let out = format!("{head}{fault}");
+            assert_eq!(
+                verdict(&s, &out, &RunEnd::Exited(EXIT_FAILURE), &[]),
+                Ok(()),
+                "{name}"
+            );
+            // L'accès a réussi : la ligne d'échappée est interdite, même
+            // suivie d'une faute.
+            let escape = format!("{head}{escaped}{fault}");
+            assert!(
+                verdict(&s, &escape, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err(),
+                "{name}"
+            );
+            // Une autre faute (page absente) ne prouve rien.
+            let absent = out.replace("protection violation", "not present");
+            assert!(
+                verdict(&s, &absent, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err(),
+                "{name}"
+            );
         }
     }
 
