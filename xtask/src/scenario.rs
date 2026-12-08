@@ -477,7 +477,7 @@ pub const COST_LINE: &str = "cost: object ";
 /// destruction par poignée), dix fois les minimums de cinq tours relevés
 /// en 0.4.7 (6, 1 à 2, 3) : une régression d'un ordre de grandeur se
 /// voit, la charge d'une suite parallèle non (le noyau garde le minimum
-/// de cinq tours). Sans KVM (relevé : 71 à 83, 12, 20 à 21), les valeurs
+/// de 25 paires de tours étalées sur 250 ms, depuis 0.4.14). Sans KVM (relevé : 71 à 83, 12, 20 à 21), les valeurs
 /// sont seulement rapportées : la traduction de TCG les rend sans rapport
 /// avec le matériel.
 pub const COST_BOUNDS_KVM: [u64; 3] = [60, 20, 30];
