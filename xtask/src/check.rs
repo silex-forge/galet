@@ -146,33 +146,82 @@ fn docs_step(target_dir: &Path) -> Step {
     }
 }
 
+/// Test assez long sous Miri pour avoir sa propre étape : `dir` est le
+/// dossier de sa bibliothèque dans `lib/`, `test` son chemin complet pour
+/// libtest (`<module>::tests::<nom>`, dans `src/<module>.rs`), `label` le
+/// suffixe de son étape.
+pub struct MiriAlone {
+    pub dir: &'static str,
+    pub test: &'static str,
+    pub label: &'static str,
+}
+
+/// Tests exécutés seuls sous Miri. Mesuré : sous Miri, ce test de
+/// `silex-paging` prend à lui seul 19,2 s et les 97 autres 17,5 s ;
+/// ensemble, 36,6 s, l'étape Miri la plus longue de `check`.
+pub const MIRI_ALONE: &[MiriAlone] = &[MiriAlone {
+    dir: "paging",
+    test: "physmap::tests::the_walk_decides_like_a_walk_over_every_block",
+    label: "walk",
+}];
+
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
 /// dans son propre groupe (`lanes`) ; sans paquet, une seule étape `miri`,
 /// sautée faute de crate dans `lib/`. Miri exécute les tests d'un paquet
-/// l'un après l'autre : un paquet par processus, les paquets en même
-/// temps, et la durée de Miri est celle du paquet le plus long.
+/// sur un seul cœur : un paquet par processus, les paquets en même temps,
+/// et la durée de Miri est celle du paquet le plus long. Un test de
+/// [`MIRI_ALONE`] a en plus sa propre étape, `miri-<dossier>-<label>`
+/// (`-- --exact <test>`), et l'étape du paquet l'écarte
+/// (`-- --exact --skip <test>`) : chaque test tourne une fois.
 fn miri_steps(packages: &[String], target_dir: &Path) -> Vec<Step> {
     if packages.is_empty() {
-        return vec![miri_step("miri", &[], target_dir)];
+        return vec![miri_step("miri", &[], &[], target_dir)];
     }
-    packages
-        .iter()
-        .map(|package| {
-            let dir = package.strip_prefix("silex-").unwrap_or(package);
-            // Quelques noms d'étapes, pour la durée de la commande.
-            let name: &'static str = format!("miri-{dir}").leak();
-            miri_step(name, std::slice::from_ref(package), target_dir)
-        })
-        .collect()
+    // Quelques noms d'étapes, pour la durée de la commande.
+    let leak = |name: String| -> &'static str { name.leak() };
+    let mut steps = Vec::new();
+    for package in packages {
+        let dir = package.strip_prefix("silex-").unwrap_or(package);
+        let package = std::slice::from_ref(package);
+        let alone: Vec<&MiriAlone> = MIRI_ALONE.iter().filter(|a| a.dir == dir).collect();
+        let mut filter = Vec::new();
+        if !alone.is_empty() {
+            filter.push("--exact");
+            for a in &alone {
+                filter.extend(["--skip", a.test]);
+            }
+        }
+        steps.push(miri_step(
+            leak(format!("miri-{dir}")),
+            package,
+            &filter,
+            target_dir,
+        ));
+        for a in alone {
+            steps.push(miri_step(
+                leak(format!("miri-{dir}-{}", a.label)),
+                package,
+                &["--exact", a.test],
+                target_dir,
+            ));
+        }
+    }
+    steps
 }
 
-fn miri_step(name: &'static str, packages: &[String], target_dir: &Path) -> Step {
+/// Étape Miri `name` sur `packages`, avec `filter` passé à libtest
+/// (après `--`) s'il n'est pas vide.
+fn miri_step(name: &'static str, packages: &[String], filter: &[&str], target_dir: &Path) -> Step {
     let mut args = cargo_args(
         &[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"],
         target_dir,
         &[],
     );
     args.extend(package_args(packages));
+    if !filter.is_empty() {
+        args.push("--".to_string());
+        args.extend(strings(filter));
+    }
     Step {
         needs_libs: true,
         ..plain_step(name, args)
@@ -785,7 +834,7 @@ mod tests {
 
     #[test]
     fn each_miri_crate_runs_beside_the_other_steps_which_keep_their_order() {
-        let dirs = ["elf".to_string(), "paging".to_string()];
+        let dirs = ["elf".to_string(), "heap".to_string()];
         let all = steps(&dirs, ALL, Path::new("/w/target"));
         assert_eq!(
             lane_names(&all),
@@ -801,7 +850,7 @@ mod tests {
                     "qemu-test"
                 ],
                 vec!["miri-elf"],
-                vec!["miri-paging"],
+                vec!["miri-heap"],
             ]
         );
     }
@@ -1279,7 +1328,7 @@ mod tests {
 
     #[test]
     fn miri_runs_one_step_per_silex_prefixed_package_of_each_lib_dir() {
-        let dirs = vec!["elf".to_string(), "paging".to_string()];
+        let dirs = vec!["elf".to_string(), "heap".to_string()];
         let miri: Vec<(&str, Vec<String>)> = steps(&dirs, NONE, Path::new("/w/target"))
             .into_iter()
             .filter(|s| s.name.starts_with("miri"))
@@ -1292,9 +1341,58 @@ mod tests {
             miri,
             [
                 ("miri-elf", strings_of(&["-p", "silex-elf"])),
-                ("miri-paging", strings_of(&["-p", "silex-paging"])),
+                ("miri-heap", strings_of(&["-p", "silex-heap"])),
             ]
         );
+    }
+
+    #[test]
+    fn a_test_too_long_under_miri_runs_in_its_own_step() {
+        let miri = miri_steps(&["silex-paging".to_string()], Path::new("/w/target"));
+        let tails: Vec<(&str, String)> = miri
+            .iter()
+            .map(|s| {
+                let first = s.args.iter().position(|a| a == "-p").unwrap();
+                (s.name, s.args[first..].join(" "))
+            })
+            .collect();
+        let walk = "physmap::tests::the_walk_decides_like_a_walk_over_every_block";
+        assert_eq!(
+            tails,
+            [
+                (
+                    "miri-paging",
+                    format!("-p silex-paging -- --exact --skip {walk}")
+                ),
+                (
+                    "miri-paging-walk",
+                    format!("-p silex-paging -- --exact {walk}")
+                ),
+            ]
+        );
+        // Les autres paquets : une étape, tous leurs tests.
+        let elf = miri_steps(&["silex-elf".to_string()], Path::new("/w/target"));
+        assert_eq!(elf.len(), 1);
+        assert!(elf[0].args.ends_with(&strings_of(&["-p", "silex-elf"])));
+    }
+
+    #[test]
+    fn each_test_run_alone_under_miri_exists_where_it_is_said_to_be() {
+        // Un test renommé ou déplacé ferait tourner une étape vide (et
+        // l'autre, avec `--skip`, le reprendrait) : il est cherché dans son
+        // fichier.
+        for alone in MIRI_ALONE {
+            let [module, "tests", name] = alone.test.split("::").collect::<Vec<_>>()[..] else {
+                panic!("{} : <module>::tests::<nom> attendu", alone.test)
+            };
+            let file = workspace_root()
+                .join("lib")
+                .join(alone.dir)
+                .join("src")
+                .join(format!("{module}.rs"));
+            let source = fs::read_to_string(&file).unwrap();
+            assert!(source.contains(&format!("fn {name}()")), "{}", alone.test);
+        }
     }
 
     #[test]
