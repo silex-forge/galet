@@ -20,7 +20,7 @@ use silex_boot_info::{
     PHYS_OFFSET, PixelFormat, boot_flags, efi_time_to_unix, freed_verdict,
 };
 use silex_elf::{ElfError, ElfFile};
-use silex_paging::{MapError, MapFailure, Mapper};
+use silex_paging::{KernelRanges, MapError, MapFailure, Mapper};
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::console::gop::{self, GraphicsOutput};
 use uefi::system;
@@ -134,7 +134,16 @@ fn boot() -> Result<Infallible, BootError> {
     let boot_image = load::read_boot_image()?;
     memory::map_stack(&mut mapper, &mut guard)?;
     let physical_memory = memory::physical_memory()?;
-    memory::map_physical_memory(&mut mapper, &physical_memory, guard.kernel_ranges())?;
+    // Pages du noyau, et l'image de démarrage en lecture seule : son alias
+    // dans la projection physique n'est jamais inscriptible.
+    let mut aliases = KernelRanges::new();
+    for range in guard.kernel_ranges() {
+        aliases.push(*range)?;
+    }
+    if let Some(file) = &boot_image {
+        aliases.push(file.read_only_range())?;
+    }
+    memory::map_physical_memory(&mut mapper, &physical_memory, aliases.as_slice())?;
     memory::check_stack_guard_unmapped(&mut mapper)?;
 
     let framebuffer = framebuffer();
@@ -144,7 +153,7 @@ fn boot() -> Result<Infallible, BootError> {
     let handoff = memory::allocate_handoff_area(&mut guard)?;
     handoff.check_mapped(&mut mapper)?;
     // Le `Mapper` ne sert plus : ses tables sont relues une dernière fois.
-    memory::check_reachable_by_kernel(&mut tables, root, &physical_memory, guard.kernel_ranges())?;
+    memory::check_reachable_by_kernel(&mut tables, root, &physical_memory, aliases.as_slice())?;
 
     // Plus aucun échec possible : tout ce qui a été alloué revient au noyau.
     guard.keep();

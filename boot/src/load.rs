@@ -10,7 +10,7 @@ use silex_boot_info::{
 };
 use silex_elf::Segment;
 use silex_paging::{
-    FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, plan_segment,
+    FrameAllocator, KernelRange, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, plan_segment,
 };
 use uefi::CStr16;
 use uefi::boot::{self, MemoryType};
@@ -33,6 +33,17 @@ impl KernelFile {
         // dont les `len` premiers octets ont été remplis par la lecture ; elles
         // restent allouées tant que `self` existe.
         unsafe { core::slice::from_raw_parts(self.start.as_ptr(), self.len) }
+    }
+
+    /// Plage physique des pages du fichier, en lecture seule : l'image de
+    /// démarrage n'a qu'un alias non inscriptible dans la projection
+    /// physique (le texte d'`init` est projeté depuis ses pages).
+    pub fn read_only_range(&self) -> KernelRange {
+        KernelRange {
+            start: PhysAddr::new(self.start.as_ptr() as u64),
+            len: (self.pages * PAGE_SIZE as usize) as u64,
+            writable: false,
+        }
     }
 
     /// Garde les pages pour le noyau (elles restent `LOADER_DATA`, donc
