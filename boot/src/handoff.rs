@@ -2,12 +2,48 @@
 
 use core::arch::asm;
 
-use core::arch::x86_64::__cpuid;
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+use core::time::Duration;
 
 use silex_boot_info::KERNEL_STACK_TOP;
 use silex_paging::{
     CPUID_EXTENDED_FEATURES, CPUID_NX, PhysAddr, root_from_cr3, supports_no_execute,
 };
+use silex_tsc::{STALL_SAMPLES, STALL_US, tsc_hz_from_stall, tsc_hz_with_cpuid};
+
+/// Compteur d'horodatage, lu après que les instructions précédentes sont
+/// terminées (`lfence`, SDM vol. 2B, `RDTSC`).
+fn read_tsc() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: `lfence` et `rdtsc` ne lisent ni n'écrivent la mémoire ni la
+    // pile et ne changent pas les drapeaux ; `rdtsc` est permis au niveau 0
+    // quel que soit `CR4.TSD`. Seuls `eax` et `edx` sont écrits.
+    unsafe {
+        asm!("lfence", "rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// Fréquence du TSC à transmettre au noyau (`BootInfo::tsc_hz`) : 0 si
+/// `CPUID` la donne (le noyau la lit lui-même) ; sinon, mesurée autour de
+/// [`STALL_SAMPLES`] appels au service `Stall` de [`STALL_US`] µs, dont le
+/// plus court est retenu ; 0 si la mesure échoue.
+pub fn tsc_hz() -> u64 {
+    let cpuid = |leaf| {
+        let r = __cpuid_count(leaf, 0);
+        [r.eax, r.ebx, r.ecx, r.edx]
+    };
+    if tsc_hz_with_cpuid(cpuid).is_some() {
+        return 0;
+    }
+    let mut deltas = [0; STALL_SAMPLES];
+    for delta in &mut deltas {
+        let start = read_tsc();
+        uefi::boot::stall(Duration::from_micros(STALL_US));
+        *delta = read_tsc().saturating_sub(start);
+    }
+    tsc_hz_from_stall(&deltas, STALL_US).unwrap_or(0)
+}
 
 /// Table racine active (celle du firmware tant que le noyau n'est pas lancé).
 pub fn current_root() -> PhysAddr {

@@ -133,6 +133,7 @@ fn boot() -> Result<Infallible, BootError> {
 
     let framebuffer = framebuffer();
     let rsdp = rsdp();
+    let tsc_hz = handoff::tsc_hz();
     let handoff = memory::allocate_handoff_area(&mut guard)?;
     handoff.check_mapped(&mut mapper)?;
     // Le `Mapper` ne sert plus : ses tables sont relues une dernière fois.
@@ -160,6 +161,7 @@ fn boot() -> Result<Infallible, BootError> {
         regions_len: regions_len as u64,
         framebuffer,
         rsdp,
+        tsc_hz,
     };
     let info_virt = handoff.write_boot_info(info);
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
