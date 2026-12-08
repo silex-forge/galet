@@ -159,7 +159,9 @@ pub struct MiriAlone {
 /// ensemble, 36,6 s, l'étape Miri la plus longue de `check`. Les quatre de
 /// `silex-cap` (0.4.46) : mesurés seuls et en série, 108, 89, 73 et 56 s
 /// sur environ 830 s pour le paquet ; l'étape `miri-cap` était la plus
-/// longue de `check` (555 à 575 s).
+/// longue de `check` (555 à 575 s). Le test aléatoire de l'attente par
+/// adresse (0.4.50) : 33 s seul ; avec lui, `miri-cap` passait de 287 à
+/// 350 s.
 pub const MIRI_ALONE: &[MiriAlone] = &[
     MiriAlone {
         dir: "paging",
@@ -185,6 +187,11 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         dir: "cap",
         test: "tests::a_long_sparse_range_walks_at_most_512_tables_per_call",
         label: "sparse",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order",
+        label: "futex",
     },
 ];
 
