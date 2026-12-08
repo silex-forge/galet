@@ -146,7 +146,27 @@ fn docs_step(target_dir: &Path) -> Step {
     }
 }
 
-fn miri_step(packages: &[String], target_dir: &Path) -> Step {
+/// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
+/// dans son propre groupe (`lanes`) ; sans paquet, une seule étape `miri`,
+/// sautée faute de crate dans `lib/`. Miri exécute les tests d'un paquet
+/// l'un après l'autre : un paquet par processus, les paquets en même
+/// temps, et la durée de Miri est celle du paquet le plus long.
+fn miri_steps(packages: &[String], target_dir: &Path) -> Vec<Step> {
+    if packages.is_empty() {
+        return vec![miri_step("miri", &[], target_dir)];
+    }
+    packages
+        .iter()
+        .map(|package| {
+            let dir = package.strip_prefix("silex-").unwrap_or(package);
+            // Quelques noms d'étapes, pour la durée de la commande.
+            let name: &'static str = format!("miri-{dir}").leak();
+            miri_step(name, std::slice::from_ref(package), target_dir)
+        })
+        .collect()
+}
+
+fn miri_step(name: &'static str, packages: &[String], target_dir: &Path) -> Step {
     let mut args = cargo_args(
         &[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"],
         target_dir,
@@ -155,7 +175,7 @@ fn miri_step(packages: &[String], target_dir: &Path) -> Step {
     args.extend(package_args(packages));
     Step {
         needs_libs: true,
-        ..plain_step("miri", args)
+        ..plain_step(name, args)
     }
 }
 
@@ -209,8 +229,8 @@ pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<
         clippy_host_step(&[], target_dir),
         test_host_step(&[], target_dir),
         docs_step(target_dir),
-        miri_step(&libs, target_dir),
     ];
+    steps.extend(miri_steps(&libs, target_dir));
     if binaries.kernel_and_boot {
         steps.push(clippy_kernel_step(target_dir));
         steps.push(clippy_boot_step(target_dir));
@@ -247,7 +267,7 @@ pub fn changed_steps(
         steps.push(docs_step(target_dir));
     }
     if !plan.miri.is_empty() {
-        steps.push(miri_step(&plan.miri, target_dir));
+        steps.extend(miri_steps(&plan.miri, target_dir));
     }
     let kernel_and_boot = binaries.kernel_and_boot;
     if plan.clippy_kernel && kernel_and_boot {
@@ -400,7 +420,7 @@ pub fn launches_qemu(steps: &[Step]) -> bool {
 /// compilent dans `target` et s'attendraient de toute façon : elles
 /// restent ensemble, dans leur ordre.
 pub fn lanes(steps: &[Step]) -> Vec<Vec<usize>> {
-    let is_miri = |i: &usize| steps[*i].name == "miri";
+    let is_miri = |i: &usize| steps[*i].name.starts_with("miri");
     let others: Vec<usize> = (0..steps.len()).filter(|i| !is_miri(i)).collect();
     let mut lanes: Vec<Vec<usize>> = Vec::new();
     if !others.is_empty() {
@@ -764,8 +784,9 @@ mod tests {
     }
 
     #[test]
-    fn miri_runs_beside_the_other_steps_which_keep_their_order() {
-        let all = steps(&["elf".to_string()], ALL, Path::new("/w/target"));
+    fn each_miri_crate_runs_beside_the_other_steps_which_keep_their_order() {
+        let dirs = ["elf".to_string(), "paging".to_string()];
+        let all = steps(&dirs, ALL, Path::new("/w/target"));
         assert_eq!(
             lane_names(&all),
             [
@@ -779,7 +800,8 @@ mod tests {
                     "clippy-testos",
                     "qemu-test"
                 ],
-                vec!["miri"],
+                vec!["miri-elf"],
+                vec!["miri-paging"],
             ]
         );
     }
@@ -788,8 +810,8 @@ mod tests {
     fn without_miri_there_is_a_single_lane() {
         assert_eq!(lane_names(&[fmt_step()]), [["fmt"]]);
         assert!(lanes(&[]).is_empty());
-        let only_miri = [miri_step(&["silex-elf".to_string()], Path::new("/t"))];
-        assert_eq!(lane_names(&only_miri), [["miri"]]);
+        let only_miri = miri_steps(&["silex-elf".to_string()], Path::new("/t"));
+        assert_eq!(lane_names(&only_miri), [["miri-elf"]]);
     }
 
     /// Étape factice : `sh -c <script>`.
@@ -1131,9 +1153,9 @@ mod tests {
 
     #[test]
     fn miri_is_the_only_step_using_nightly() {
-        for s in steps(&[], ALL, Path::new("/w/target")) {
+        for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
-            assert_eq!(nightly, s.name == "miri");
+            assert_eq!(nightly, s.name.starts_with("miri"), "{}", s.name);
         }
     }
 
@@ -1204,7 +1226,7 @@ mod tests {
                 "fmt",
                 "clippy-host",
                 "test-host",
-                "miri",
+                "miri-uart16550",
                 "clippy-kernel",
                 "qemu-test"
             ]
@@ -1220,7 +1242,10 @@ mod tests {
             args("test-host"),
             "test --locked --target-dir /w/target -p silex-uart16550 -p xtask"
         );
-        assert!(args("miri").ends_with("test --locked --target-dir /w/target -p silex-uart16550"));
+        assert!(
+            args("miri-uart16550")
+                .ends_with("test --locked --target-dir /w/target -p silex-uart16550")
+        );
         assert_eq!(
             args("qemu-test"),
             "run --locked --target-dir /w/target -p xtask -- test"
@@ -1253,14 +1278,30 @@ mod tests {
     }
 
     #[test]
-    fn miri_targets_silex_prefixed_packages_of_each_lib_dir() {
+    fn miri_runs_one_step_per_silex_prefixed_package_of_each_lib_dir() {
         let dirs = vec!["elf".to_string(), "paging".to_string()];
-        let miri = steps(&dirs, NONE, Path::new("/w/target"))
+        let miri: Vec<(&str, Vec<String>)> = steps(&dirs, NONE, Path::new("/w/target"))
             .into_iter()
-            .find(|s| s.name == "miri")
-            .unwrap();
-        let first = miri.args.iter().position(|a| a == "-p").unwrap();
-        let tail = &miri.args[first..];
-        assert_eq!(tail, ["-p", "silex-elf", "-p", "silex-paging"]);
+            .filter(|s| s.name.starts_with("miri"))
+            .map(|s| {
+                let first = s.args.iter().position(|a| a == "-p").unwrap();
+                (s.name, s.args[first..].to_vec())
+            })
+            .collect();
+        assert_eq!(
+            miri,
+            [
+                ("miri-elf", strings_of(&["-p", "silex-elf"])),
+                ("miri-paging", strings_of(&["-p", "silex-paging"])),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_lib_crates_a_single_miri_step_says_it_is_skipped() {
+        let miri = miri_steps(&[], Path::new("/w/target"));
+        assert_eq!(miri.len(), 1);
+        assert_eq!(miri[0].name, "miri");
+        assert!(miri[0].needs_libs);
     }
 }
