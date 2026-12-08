@@ -133,7 +133,8 @@ fn boot() -> Result<Infallible, BootError> {
 
     let framebuffer = framebuffer();
     let rsdp = rsdp();
-    let tsc_hz = handoff::tsc_hz();
+    let tsc_hz = handoff::measured_tsc_hz();
+    let cpuid_tsc_hz = handoff::cpuid_tsc_hz();
     let handoff = memory::allocate_handoff_area(&mut guard)?;
     handoff.check_mapped(&mut mapper)?;
     // Le `Mapper` ne sert plus : ses tables sont relues une dernière fois.
@@ -162,6 +163,7 @@ fn boot() -> Result<Infallible, BootError> {
         framebuffer,
         rsdp,
         tsc_hz,
+        cpuid_tsc_hz,
     };
     let info_virt = handoff.write_boot_info(info);
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile

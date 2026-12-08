@@ -44,6 +44,10 @@ pub struct Run {
     /// Pour chaque texte envoyé, dans l'ordre : longueur de la sortie déjà
     /// reçue au moment de l'envoi. Un texte jamais envoyé n'y figure pas.
     pub sent_at: Vec<usize>,
+    /// Pour chaque ligne reçue, dans l'ordre : sa place dans la sortie et
+    /// l'instant où le fil de lecture l'a lue (au plus près de son
+    /// écriture, sans attendre la boucle principale).
+    pub stamps: Vec<(usize, Instant)>,
 }
 
 /// Intervalle de scrutation de la fin du processus.
@@ -66,8 +70,9 @@ const DRAIN: Duration = Duration::from_millis(500);
 /// sans cesse n'allonge pas l'attente.
 fn kill_and_drain(
     child: &mut Child,
-    rx: &Receiver<Vec<u8>>,
+    rx: &Receiver<(Instant, Vec<u8>)>,
     output: &mut String,
+    stamps: &mut Vec<(usize, Instant)>,
 ) -> io::Result<()> {
     kill_and_wait(child)?;
     let deadline = Instant::now() + DRAIN;
@@ -77,7 +82,10 @@ fn kill_and_drain(
             return Ok(());
         }
         match rx.recv_timeout(remaining) {
-            Ok(line) => output.push_str(&String::from_utf8_lossy(&line)),
+            Ok((read_at, line)) => {
+                stamps.push((output.len(), read_at));
+                output.push_str(&String::from_utf8_lossy(&line));
+            }
             Err(_) => return Ok(()),
         }
     }
@@ -143,7 +151,7 @@ pub fn run_with_timeout(
     let mut pending_input = input.iter().peekable();
     // Instant où le déclencheur du texte suivant est apparu.
     let mut triggered_at: Option<Instant> = None;
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
     // Fil détaché : il s'arrête à la fermeture du tube (mort du processus)
     // ou dès que plus personne ne lit.
     thread::spawn(move || {
@@ -153,7 +161,7 @@ pub fn run_with_timeout(
             match reader.read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
-                    if tx.send(line).is_err() {
+                    if tx.send((Instant::now(), line)).is_err() {
                         break;
                     }
                 }
@@ -166,27 +174,30 @@ pub fn run_with_timeout(
     let mut stop_at: Option<Instant> = None;
     let mut output = String::new();
     let mut sent_at = Vec::new();
-    let finish = |end, output, sent_at| {
+    let mut stamps = Vec::new();
+    let finish = |end, output, sent_at, stamps| {
         Ok(Run {
             end,
             output,
             sent_at,
+            stamps,
         })
     };
     loop {
         let now = Instant::now();
         if now >= deadline {
-            kill_and_drain(&mut child, &rx, &mut output)?;
-            return finish(RunEnd::TimedOut, output, sent_at);
+            kill_and_drain(&mut child, &rx, &mut output, &mut stamps)?;
+            return finish(RunEnd::TimedOut, output, sent_at, stamps);
         }
         if stop_at.is_some_and(|at| now >= at) {
-            kill_and_drain(&mut child, &rx, &mut output)?;
-            return finish(RunEnd::Matched, output, sent_at);
+            kill_and_drain(&mut child, &rx, &mut output, &mut stamps)?;
+            return finish(RunEnd::Matched, output, sent_at, stamps);
         }
         let until = stop_at.map_or(deadline, |at| at.min(deadline));
         match rx.recv_timeout(until.saturating_duration_since(now).min(POLL)) {
-            Ok(bytes) => {
+            Ok((read_at, bytes)) => {
                 let line = String::from_utf8_lossy(&bytes);
+                stamps.push((output.len(), read_at));
                 output.push_str(&line);
                 if triggered_at.is_none()
                     && pending_input
@@ -198,8 +209,8 @@ pub fn run_with_timeout(
                 match watch(&line) {
                     Watch::Continue => {}
                     Watch::Stop => {
-                        kill_and_drain(&mut child, &rx, &mut output)?;
-                        return finish(RunEnd::Stopped, output, sent_at);
+                        kill_and_drain(&mut child, &rx, &mut output, &mut stamps)?;
+                        return finish(RunEnd::Stopped, output, sent_at, stamps);
                     }
                     Watch::StopAfter(grace) => {
                         stop_at.get_or_insert(Instant::now() + grace);
@@ -210,7 +221,12 @@ pub fn run_with_timeout(
             Err(RecvTimeoutError::Disconnected) => {
                 // Sortie fermée : toutes les lignes sont reçues, on attend la fin.
                 if let Some(status) = child.try_wait()? {
-                    return finish(RunEnd::Exited(status.code().unwrap_or(-1)), output, sent_at);
+                    return finish(
+                        RunEnd::Exited(status.code().unwrap_or(-1)),
+                        output,
+                        sent_at,
+                        stamps,
+                    );
                 }
                 thread::sleep(POLL);
             }
@@ -233,7 +249,7 @@ pub fn run_with_timeout(
                 pipe.flush()
             });
             if let Err(err) = written {
-                kill_and_drain(&mut child, &rx, &mut output)?;
+                kill_and_drain(&mut child, &rx, &mut output, &mut stamps)?;
                 return Err(io::Error::new(
                     err.kind(),
                     format!(
@@ -588,5 +604,22 @@ mod tests {
         .unwrap();
         assert!(matches!(end, RunEnd::Exited(0)));
         assert_eq!(out, "a\nb\n");
+    }
+
+    #[test]
+    fn each_line_is_stamped_when_it_is_read() {
+        let start = Instant::now();
+        let run = run_with_timeout(
+            sh("echo a; sleep 0.3; echo bc; exit 0"),
+            Duration::from_secs(30),
+            &[],
+            &mut |_| Watch::Continue,
+        )
+        .unwrap();
+        let offsets: Vec<usize> = run.stamps.iter().map(|(at, _)| *at).collect();
+        assert_eq!(offsets, [0, 2]);
+        let (a, b) = (run.stamps[0].1, run.stamps[1].1);
+        assert!(a >= start && b.duration_since(a) >= Duration::from_millis(300));
+        assert!(b.duration_since(a) < Duration::from_secs(5));
     }
 }

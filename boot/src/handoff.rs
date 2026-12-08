@@ -24,18 +24,21 @@ fn read_tsc() -> u64 {
     u64::from(high) << 32 | u64::from(low)
 }
 
-/// Fréquence du TSC à transmettre au noyau (`BootInfo::tsc_hz`) : 0 si
-/// `CPUID` la donne (le noyau la lit lui-même) ; sinon, mesurée autour de
-/// [`STALL_SAMPLES`] appels au service `Stall` de [`STALL_US`] µs, dont le
-/// plus court est retenu ; 0 si la mesure échoue.
-pub fn tsc_hz() -> u64 {
+/// Fréquence du TSC donnée par `CPUID` (feuille 0x15), à transmettre au
+/// noyau (`BootInfo::cpuid_tsc_hz`) ; 0 si `CPUID` ne la donne pas.
+pub fn cpuid_tsc_hz() -> u64 {
     let cpuid = |leaf| {
         let r = __cpuid_count(leaf, 0);
         [r.eax, r.ebx, r.ecx, r.edx]
     };
-    if tsc_hz_with_cpuid(cpuid).is_some() {
-        return 0;
-    }
+    tsc_hz_with_cpuid(cpuid).unwrap_or(0)
+}
+
+/// Fréquence du TSC mesurée, à transmettre au noyau (`BootInfo::tsc_hz`),
+/// toujours, même quand `CPUID` la donne (le noyau compare les deux) :
+/// [`STALL_SAMPLES`] appels au service `Stall` de [`STALL_US`] µs, dont le
+/// plus court est retenu ; 0 si la mesure échoue.
+pub fn measured_tsc_hz() -> u64 {
     let mut deltas = [0; STALL_SAMPLES];
     for delta in &mut deltas {
         let start = read_tsc();

@@ -25,7 +25,7 @@ use build::{KernelImage, Package, Variant};
 use env::QemuSettings;
 use qemu::QemuCommand;
 use runner::{Run, RunEnd, Watch, run_with_timeout};
-use scenario::{Monitor, Scenario, scenarios, verdict};
+use scenario::{Monitor, Scenario, check_wall, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -454,11 +454,13 @@ fn run_scenario(
         end,
         output,
         sent_at,
+        stamps,
     } = run_with_timeout(cmd, timeout, &scenario.input, &mut |line| {
         monitor.line(line)
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     verdict(scenario, &output, &end, &sent_at)
+        .and_then(|()| check_wall(scenario, &output, &stamps))
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
@@ -976,7 +978,8 @@ mod tests {
             monitor.line(line)
         })
         .unwrap();
-        let verdict = verdict(&s, &run.output, &run.end, &run.sent_at);
+        let verdict = verdict(&s, &run.output, &run.end, &run.sent_at)
+            .and_then(|()| check_wall(&s, &run.output, &run.stamps));
         (run.end, verdict, start.elapsed())
     }
 

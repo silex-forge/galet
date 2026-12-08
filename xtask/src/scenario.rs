@@ -1,8 +1,9 @@
 //! Scénarios de test QEMU et vérification de la sortie série.
 
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use silex_apic::{TICK_HZ, WALL_CHECK_TICKS};
 use silex_arch::qemu;
 use silex_bootmenu::{
     COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MAX_ENTRIES,
@@ -152,6 +153,20 @@ pub struct Scenario {
     pub serial: bool,
     /// Délai propre au scénario ; `None` : le délai commun.
     pub timeout: Option<Duration>,
+    /// Intervalle chronométré à l'horloge de l'hôte entre deux lignes
+    /// (`tick-wall` seulement).
+    pub wall: Option<WallCheck>,
+}
+
+/// Intervalle entre la réception de la première ligne contenant `from` et
+/// celle de la première ligne suivante contenant `to`, mesuré à l'horloge
+/// de l'hôte, qui doit tenir entre `min` et `max`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallCheck {
+    pub from: &'static str,
+    pub to: String,
+    pub min: Duration,
+    pub max: Duration,
 }
 
 /// Mise en place de `silex-testos` pour un scénario.
@@ -355,6 +370,73 @@ pub const APIC_XAPIC: &str = "apic: xapic, timer 100 Hz";
 /// Ligne du contrôle des battements : dix battements comptés, en 80 à
 /// 150 ms du TSC (le noyau panique sinon).
 pub const TIMER_OK: &str = "timer: 10 ticks";
+/// Ligne de la fréquence du TSC retenue, `tsc: <n> MHz, <origine>`, avec
+/// `n` au moins la plus petite fréquence vraisemblable (le noyau panique
+/// sinon).
+pub const TSC_LINE: Expect = Expect::AtLeast {
+    text: "tsc: ",
+    min: silex_tsc::MIN_TSC_HZ / 1_000_000,
+};
+/// Première ligne chronométrée du scénario `tick-wall`, écrite juste après
+/// un battement.
+pub const TICK_WALL_START: &str = "tick-wall: start";
+
+/// Seconde ligne chronométrée du scénario `tick-wall`, écrite
+/// `WALL_CHECK_TICKS` battements après la première.
+pub fn tick_wall_end() -> String {
+    format!("tick-wall: {WALL_CHECK_TICKS} ticks")
+}
+
+/// Durée de `WALL_CHECK_TICKS` battements à `TICK_HZ` : 2 s.
+const TICK_WALL_EXPECTED: Duration = Duration::from_millis(WALL_CHECK_TICKS * 1000 / TICK_HZ);
+
+/// Intervalle, à l'horloge de l'hôte, entre la réception de la première
+/// ligne contenant `from` et celle de la première ligne suivante contenant
+/// `to`. `stamps` donne, pour chaque ligne reçue, sa place dans `output` et
+/// l'instant de sa lecture. `None` si l'une des deux manque.
+pub fn wall_interval(
+    output: &str,
+    stamps: &[(usize, Instant)],
+    from: &str,
+    to: &str,
+) -> Option<Duration> {
+    let line_at = |&(at, _): &(usize, Instant)| {
+        let rest = output.get(at..)?;
+        Some(rest.split_inclusive('\n').next().unwrap_or(rest))
+    };
+    let start = stamps
+        .iter()
+        .position(|stamp| line_at(stamp).is_some_and(|l| l.contains(from)))?;
+    let end = stamps[start + 1..]
+        .iter()
+        .find(|stamp| line_at(stamp).is_some_and(|l| l.contains(to)))?;
+    Some(end.1.duration_since(stamps[start].1))
+}
+
+/// Contrôle de l'intervalle chronométré du scénario (`Scenario::wall`),
+/// s'il en a un.
+pub fn check_wall(
+    scenario: &Scenario,
+    output: &str,
+    stamps: &[(usize, Instant)],
+) -> Result<(), String> {
+    let Some(wall) = &scenario.wall else {
+        return Ok(());
+    };
+    let interval = wall_interval(output, stamps, wall.from, &wall.to)
+        .ok_or_else(|| format!("intervalle « {} » → « {} » introuvable", wall.from, wall.to))?;
+    if interval < wall.min || interval > wall.max {
+        return Err(format!(
+            "« {} » → « {} » : {} ms à l'horloge de l'hôte (attendu {} à {} ms)",
+            wall.from,
+            wall.to,
+            interval.as_millis(),
+            wall.min.as_millis(),
+            wall.max.as_millis()
+        ));
+    }
+    Ok(())
+}
 
 /// Trames libres au moins dans le scénario `boot` : les 128 Mio de son
 /// minimum de mémoire utilisable, moins 1 % pour les métadonnées de
@@ -420,6 +502,7 @@ fn fault_scenario(
         slow: false,
         serial: false,
         timeout: None,
+        wall: None,
     }
 }
 
@@ -458,6 +541,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
+                TSC_LINE,
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
                 contains("boot: ok"),
@@ -473,6 +557,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "panic",
@@ -492,6 +577,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "corrupt-kernel",
@@ -514,6 +600,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "menu-default",
@@ -541,6 +628,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         testos_started(
             "chainload",
@@ -597,6 +685,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "lowhalf-segment",
@@ -620,6 +709,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "wx-segment",
@@ -639,6 +729,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "la57",
@@ -663,6 +754,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "no-nx",
@@ -687,6 +779,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "chainload-fail",
@@ -719,6 +812,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "returns",
@@ -760,6 +854,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         reconnect(
             "reconnect",
@@ -808,6 +903,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "self-entries",
@@ -845,6 +941,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "many-entries",
@@ -888,6 +985,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "early-keys",
@@ -920,6 +1018,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "truncate",
@@ -959,6 +1058,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "unmapped",
@@ -1003,6 +1103,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "outside-physmap",
@@ -1029,6 +1130,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "oom",
@@ -1063,6 +1165,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "heap-guard",
@@ -1091,6 +1194,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         fault_scenario(
             "page-fault",
@@ -1136,6 +1240,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
+                TSC_LINE,
                 contains(APIC_XAPIC),
                 contains(TIMER_OK),
                 contains("boot: ok"),
@@ -1151,6 +1256,43 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
+        },
+        Scenario {
+            name: "tick-wall",
+            purpose: "200 battements de la minuterie durent 2 s à l'horloge de l'hôte (base de temps juste, pas seulement cohérente avec le TSC)",
+            kernel_features: &["selftest-tick-wall"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                TSC_LINE,
+                contains(APIC_X2APIC),
+                contains(TIMER_OK),
+                contains(TICK_WALL_START),
+                contains(&tick_wall_end()),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            // Bornes asymétriques comme les écarts : un battement perdu ou
+            // une ligne lue en retard par l'hôte n'allongent l'intervalle
+            // que d'une fraction ; une base de temps fausse d'un facteur
+            // 1,5 (ou d'un quart en trop vite) en sort.
+            wall: Some(WallCheck {
+                from: TICK_WALL_START,
+                to: tick_wall_end(),
+                min: TICK_WALL_EXPECTED * 4 / 5,
+                max: TICK_WALL_EXPECTED * 3 / 2,
+            }),
         },
         Scenario {
             name: "big-memory",
@@ -1177,6 +1319,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
+                TSC_LINE,
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
                 contains("boot: ok"),
@@ -1192,6 +1335,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             slow: false,
             serial: false,
             timeout: None,
+            wall: None,
         },
         Scenario {
             name: "watchdog",
@@ -1219,6 +1363,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: Some(Duration::from_secs(
                 WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
             )),
+            wall: None,
         },
     ]
 }
@@ -1374,6 +1519,7 @@ fn testos_started(
         slow: false,
         serial: false,
         timeout: None,
+        wall: None,
     }
 }
 
@@ -1420,6 +1566,7 @@ fn reconnect(
         slow: false,
         serial: false,
         timeout: None,
+        wall: None,
     }
 }
 
@@ -1513,7 +1660,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n"
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -1663,7 +1810,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -1814,7 +1961,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 8);
+        assert_eq!(count(Package::Kernel), 9);
         assert_eq!(count(Package::Boot), 8);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -1857,6 +2004,7 @@ mod tests {
                 "divide-error",
                 "stack-overflow",
                 "no-x2apic",
+                "tick-wall",
                 "big-memory",
                 "watchdog"
             ]
@@ -1899,7 +2047,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2205,7 +2353,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -2334,7 +2482,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -2441,13 +2589,13 @@ mod tests {
         let s = named("no-x2apic");
         assert_eq!(s.cpu_flags, ["x2apic=off"]);
         assert!(s.kernel_features.is_empty());
-        let ok = "silex 1.2.3\nheap: ok\ntraps: ok\napic: xapic, timer 100 Hz\n\
+        let ok = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\n\
                   timer: 10 ticks\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        let x2 = "silex 1.2.3\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\n\
+        let x2 = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\n\
                   timer: 10 ticks\nboot: ok\n";
         assert!(verdict(&s, x2, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let silent = "silex 1.2.3\nheap: ok\ntraps: ok\napic: xapic, timer 100 Hz\nboot: ok\n";
+        let silent = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\nboot: ok\n";
         assert!(verdict(&s, silent, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let early = "silex 1.2.3\nheap: ok\napic: xapic, timer 100 Hz\ntraps: ok\n\
                      timer: 10 ticks\nboot: ok\n";
@@ -2796,13 +2944,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -2820,7 +2968,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
@@ -2870,5 +3018,71 @@ mod tests {
         let out = format!("boot: error: bad ELF magic\n{FAILED}");
         assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         assert!(verdict(&s, "", &RunEnd::Matched, &[]).is_err());
+    }
+
+    #[test]
+    fn the_wall_interval_runs_from_the_start_line_to_the_next_end_line() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let out = "a\ntick-wall: start\nx\ntick-wall: 200 ticks\n";
+        let stamps = [(0, ms(0)), (2, ms(1000)), (19, ms(2000)), (21, ms(3100))];
+        let interval = |out, stamps: &[(usize, Instant)]| {
+            wall_interval(out, stamps, TICK_WALL_START, &tick_wall_end())
+        };
+        assert_eq!(interval(out, &stamps), Some(Duration::from_millis(2100)));
+        // Fin absente, ou seulement avant le début : pas d'intervalle.
+        assert_eq!(interval("tick-wall: start\n", &stamps[..1]), None);
+        let reversed = "tick-wall: 200 ticks\ntick-wall: start\n";
+        assert_eq!(interval(reversed, &[(0, ms(0)), (21, ms(5))]), None);
+    }
+
+    #[test]
+    fn the_tick_wall_scenario_times_200_ticks_against_the_host_clock() {
+        use std::time::Instant;
+        let s = named("tick-wall");
+        assert_eq!(s.kernel_features, ["selftest-tick-wall"]);
+        assert!(!s.serial, "bornes larges : pas besoin d'être seul");
+        let wall = s.wall.clone().expect("tick-wall chronométré");
+        // 200 battements à 100 Hz : 2 s. Une base de temps fausse d'un
+        // facteur 1,5 (ou d'un quart en trop vite) sort des bornes.
+        let expected = Duration::from_millis(WALL_CHECK_TICKS * 1000 / TICK_HZ);
+        assert!(wall.min < expected && expected < wall.max);
+        assert!(wall.max < expected * 3 / 2 + Duration::from_millis(1));
+        assert!(wall.min > expected * 3 / 4);
+        let t0 = Instant::now();
+        let end = tick_wall_end();
+        let out = format!("{TICK_WALL_START}\n{end}\n");
+        let after = |ms| {
+            [
+                (0, t0),
+                (TICK_WALL_START.len() + 1, t0 + Duration::from_millis(ms)),
+            ]
+        };
+        assert!(check_wall(&s, &out, &after(2000)).is_ok());
+        assert!(check_wall(&s, &out, &after(1500)).is_err());
+        assert!(check_wall(&s, &out, &after(3100)).is_err());
+        assert!(check_wall(&s, "", &[]).is_err());
+        // Les deux lignes sont aussi des attentes ordinaires.
+        assert!(s.expects.contains(&contains(TICK_WALL_START)));
+        assert!(s.expects.contains(&contains(&end)));
+        assert!(s.expects.contains(&contains("boot: ok")));
+        // Aucun autre scénario n'est chronométré.
+        for other in scenarios("1.2.3") {
+            if other.name != "tick-wall" {
+                assert!(other.wall.is_none(), "{}", other.name);
+                assert!(check_wall(&other, "", &[]).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn booting_scenarios_require_the_tsc_line() {
+        for name in ["boot", "no-x2apic", "big-memory", "tick-wall"] {
+            assert!(named(name).expects.contains(&TSC_LINE.clone()), "{name}");
+        }
+        assert!(TSC_LINE.matches("tsc: 3687 MHz, measured"));
+        assert!(TSC_LINE.matches("tsc: 2400 MHz, cpuid (measured 2400 MHz)"));
+        assert!(!TSC_LINE.matches("tsc: implausible"));
     }
 }
