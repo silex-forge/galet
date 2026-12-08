@@ -393,6 +393,12 @@ pub const DMA_LINE: &str = "dma: 16 MiB at 0x";
 /// démarre sans elle (cartes réduites des scénarios `truncate` et
 /// `unmapped`).
 pub const DMA_NONE: &str = "dma: none, no 16 MiB contiguous region";
+/// Préfixe de la ligne écrite quand le noyau ne pose pas de racine des
+/// périphériques (carte incomplète, trop de plages exclues).
+pub const DEVICES_NONE: &str = "devices: none, ";
+/// Sa raison quand la carte mémoire est incomplète (`truncate`,
+/// `unmapped`).
+pub const DEVICES_MAP_INCOMPLETE: &str = "devices: none, memory map incomplete";
 /// Ligne de la fréquence du TSC retenue, `tsc: <n> MHz, <origine>`, avec
 /// `n` au moins la plus petite fréquence vraisemblable (le noyau panique
 /// sinon).
@@ -574,6 +580,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
             forbids: vec![
+                DEVICES_NONE,
                 MENU_TITLE,
                 DMA_NONE,
                 "memory: map truncated",
@@ -1076,6 +1083,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(DMA_NONE),
                 contains(HEAP_OK),
+                contains(DEVICES_MAP_INCOMPLETE),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1122,6 +1130,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(DMA_NONE),
                 contains(HEAP_OK),
+                contains(DEVICES_MAP_INCOMPLETE),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1401,7 +1410,12 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE, "memory: map truncated", UNMAPPED_RESERVED],
+            forbids: vec![
+                MENU_TITLE,
+                DEVICES_NONE,
+                "memory: map truncated",
+                UNMAPPED_RESERVED,
+            ],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1807,6 +1821,14 @@ mod tests {
             let s = named(name);
             assert!(s.expects.contains(&contains(DMA_NONE)), "{name}");
             assert!(s.forbids.contains(&DMA_LINE), "{name}");
+            assert!(
+                s.expects.contains(&contains(DEVICES_MAP_INCOMPLETE)),
+                "{name}"
+            );
+        }
+        // Une machine complète a sa racine des périphériques.
+        for name in ["boot", "big-memory"] {
+            assert!(named(name).forbids.contains(&DEVICES_NONE), "{name}");
         }
     }
 
@@ -2495,7 +2517,8 @@ mod tests {
                 "200 MiB usable\n",
                 "36 MiB usable\nmemory: unmapped regions reserved\n",
             )
-            .replace("dma: 16 MiB at 0x1000000", DMA_NONE);
+            .replace("dma: 16 MiB at 0x1000000", DMA_NONE)
+            .replace("caps: ok", "devices: none, memory map incomplete\ncaps: ok");
         assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Sans le déclassement, le scénario échoue : la ligne est ce qu'il
         // prouve.
@@ -2594,7 +2617,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -3088,13 +3111,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
