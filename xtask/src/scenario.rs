@@ -382,6 +382,10 @@ pub const APIC_XAPIC: &str = "apic: xapic, timer 100 Hz";
 /// Ligne du contrôle des battements : dix battements comptés, en 80 à
 /// 150 ms du TSC (le noyau panique sinon).
 pub const TIMER_OK: &str = "timer: 10 ticks";
+/// Ligne de l'autotest des objets du noyau et des capacités (jalon 1.4),
+/// écrite après des appels système faits au nom d'un processus de test,
+/// tout détruit et le compte racine revenu à sa valeur de départ.
+pub const CAPS_OK: &str = "caps: ok";
 /// Ligne de la fréquence du TSC retenue, `tsc: <n> MHz, <origine>`, avec
 /// `n` au moins la plus petite fréquence vraisemblable (le noyau panique
 /// sinon).
@@ -556,6 +560,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 TSC_LINE,
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
+                contains(CAPS_OK),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1715,7 +1720,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n"
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -1757,6 +1762,16 @@ mod tests {
         // Moins de trames que la moitié de la machine : refusé.
         let few = BOOT_OUT.replace("61000 free of 61000", "100 free of 100");
         assert!(verdict(&boot, &few, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
+    fn boot_scenario_requires_the_caps_self_test_after_the_timer() {
+        let boot = named("boot");
+        let missing = BOOT_OUT.replace("caps: ok\n", "");
+        let err = verdict(&boot, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains(CAPS_OK), "{err}");
+        let early = missing.replace("timer: 10 ticks", "caps: ok\ntimer: 10 ticks");
+        assert!(verdict(&boot, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -1865,7 +1880,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -2105,7 +2120,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2411,7 +2426,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -2541,7 +2556,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -2652,15 +2667,15 @@ mod tests {
         assert_eq!(s.cpu_flags, ["x2apic=off"]);
         assert!(s.kernel_features.is_empty());
         let ok = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\n\
-                  timer: 10 ticks\nboot: ok\n";
+                  timer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let x2 = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\n\
-                  timer: 10 ticks\nboot: ok\n";
+                  timer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, x2, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let silent = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\nboot: ok\n";
         assert!(verdict(&s, silent, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let early = "silex 1.2.3\nheap: ok\napic: xapic, timer 100 Hz\ntraps: ok\n\
-                     timer: 10 ticks\nboot: ok\n";
+                     timer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         for other in scenarios("1.2.3") {
@@ -3035,13 +3050,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -3059,7 +3074,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
@@ -3183,7 +3198,7 @@ mod tests {
         assert_eq!(s.boot_features, ["selftest-acpi-reserved"]);
         assert!(s.kernel_features.is_empty());
         let ok = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\n\
-                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let refused = "silex 1.2.3\nheap: ok\ntraps: ok\n\
                        panic: acpi: table at 0x7fb7e014 not readable\n";
