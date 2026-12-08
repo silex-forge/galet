@@ -609,7 +609,7 @@ fn dist() -> io::Result<()> {
     let root = check::workspace_root();
     refuse_dirty_tree(&root).map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let boot = build::build_boot(&[])?;
-    let kernel = build::build_kernel(&[])?;
+    let kernel = build::build_release_kernel()?;
     let image = build::build_boot_image(true)?;
     let dist_dir = build::target_dir().join("dist");
     let esp = build::assemble_esp(
@@ -676,6 +676,9 @@ mod tests {
         binary.extend_from_slice(build::TEST_BUILD_MARKER);
         let err = build::verify_not_test_build("k", &binary).unwrap_err();
         assert!(err.to_string().contains("test-kpti-on"), "{err}");
+        let debug = b"\x7fELF....SILEX-TEST-BUILD: debug syscalls".to_vec();
+        let err = build::verify_not_test_build("k", &debug).unwrap_err();
+        assert!(err.to_string().contains("debug-syscalls"), "{err}");
     }
 
     #[test]

@@ -159,10 +159,16 @@ pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Marque qu'un noyau compilé avec une fonctionnalité de test qui change
-/// une protection (`test-kpti-on`, `test-kpti-off`) porte dans ses
-/// données (`kernel/src/features.rs`, `TEST_BUILD`).
-pub const TEST_BUILD_MARKER: &[u8] = b"SILEX-TEST-BUILD: protections forced";
+/// Début de la marque qu'un noyau compilé avec une fonctionnalité de test
+/// porte dans ses données : une protection changée (`test-kpti-on`,
+/// `test-kpti-off` : `kernel/src/features.rs`, `TEST_BUILD`) ou les appels
+/// de développement (`debug-syscalls` : `kernel/src/dispatch.rs`,
+/// `DEBUG_BUILD`).
+pub const TEST_BUILD_MARKER: &[u8] = b"SILEX-TEST-BUILD: ";
+
+/// Fonctionnalité des appels de développement (`debug_write`), ajoutée à
+/// chaque noyau sauf celui de `dist`.
+pub const DEBUG_SYSCALLS: &str = "debug-syscalls";
 
 /// Refus d'un binaire qui porte [`TEST_BUILD_MARKER`] : jamais dans
 /// l'archive de `dist`.
@@ -172,7 +178,7 @@ pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
         .any(|w| w == TEST_BUILD_MARKER)
     {
         return Err(io::Error::other(format!(
-            "{name} est compilé avec une fonctionnalité de test (test-kpti-on, test-kpti-off)"
+            "{name} est compilé avec une fonctionnalité de test (test-kpti-on, test-kpti-off, debug-syscalls)"
         )));
     }
     Ok(())
@@ -383,7 +389,20 @@ pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
     kernel(features, CargoOutput::Shown)
 }
 
+/// Noyau de `dist` : sans aucune fonctionnalité, pas même
+/// [`DEBUG_SYSCALLS`].
+pub fn build_release_kernel() -> io::Result<Vec<u8>> {
+    kernel_with(&[], CargoOutput::Shown)
+}
+
+/// Noyau de `run` et `test` : `features` plus [`DEBUG_SYSCALLS`].
 fn kernel(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
+    let mut all = features.to_vec();
+    all.push(DEBUG_SYSCALLS);
+    kernel_with(&all, output)
+}
+
+fn kernel_with(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = kernel_rustflags(encoded.as_deref(), plain.as_deref());
@@ -1580,6 +1599,9 @@ mod tests {
     #[test]
     fn kernel_elf_is_well_formed() {
         let bytes = build_kernel(&[]).unwrap();
+        // Noyau de `run` et `test` : appels de développement compris, donc
+        // refusé par `dist`.
+        assert!(verify_not_test_build("k", &bytes).is_err());
         // `parse` n'accepte qu'un ELF64 `ET_EXEC` pour x86_64.
         let elf = silex_elf::ElfFile::parse(&bytes).unwrap();
         assert!(elf.entry() >= silex_boot_info::KERNEL_BASE);
