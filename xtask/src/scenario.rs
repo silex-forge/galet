@@ -636,21 +636,57 @@ pub fn check_costs(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), S
     if !kvm || !scenario.expects.contains(&contains(COST_LINE)) {
         return Ok(());
     }
+    check_bounds(
+        output,
+        COST_LINE,
+        &[
+            (COST_LINE, "création", COST_BOUNDS_KVM[0]),
+            (" ns, lookup ", "recherche", COST_BOUNDS_KVM[1]),
+            (
+                " ns, destroy ",
+                "destruction par poignée",
+                COST_BOUNDS_KVM[2],
+            ),
+        ],
+    )
+}
+
+/// Bornes de `bench` sous KVM (ns, exclues) : la cible de la conception,
+/// appel nul sous 1 µs, changement de fil sous 2 µs, de processus sous
+/// 3 µs. Relevé en 0.4.54 (minimum de dix tranches de 1 000 tours étalées
+/// sur 250 ms, cinq lancements par mode) : 93 à 94, 351 à 366, 604 à 633
+/// sans isolement ; 218 à 222, 489 à 500, 757 à 784 isolé. Sans KVM, seules les bornes larges de
+/// `BENCH_LINE` s'appliquent.
+pub const BENCH_BOUNDS_KVM: [u64; 3] = [1_000, 2_000, 3_000];
+
+/// Contrôle des mesures d'un scénario qui attend la ligne `bench:`, sous
+/// KVM seulement.
+pub fn check_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), String> {
+    if !kvm || !scenario.expects.contains(&BENCH_LINE) {
+        return Ok(());
+    }
+    let [call, thread, process] = BENCH_BOUNDS_KVM.map(|b| b - 1);
+    check_bounds(
+        output,
+        "bench: null call ",
+        &[
+            ("bench: null call ", "appel nul", call),
+            (" ns, thread switch ", "changement de fil", thread),
+            (" ns, process switch ", "changement de processus", process),
+        ],
+    )
+}
+
+/// Contrôle de la première ligne de `output` contenant `marker` : chaque
+/// champ `(texte, nom, borne)` est le nombre qui suit `texte`, au plus
+/// `borne` ns.
+fn check_bounds(output: &str, marker: &str, fields: &[(&str, &str, u64)]) -> Result<(), String> {
     let line = output
         .lines()
-        .find(|l| l.contains(COST_LINE))
-        .ok_or("ligne des coûts absente")?;
-    let values = [
-        number_after(line, COST_LINE),
-        number_after(line, " ns, lookup "),
-        number_after(line, " ns, destroy "),
-    ];
-    for ((value, bound), what) in values.into_iter().zip(COST_BOUNDS_KVM).zip([
-        "création",
-        "recherche",
-        "destruction par poignée",
-    ]) {
-        match value {
+        .find(|l| l.contains(marker))
+        .ok_or_else(|| format!("ligne « {marker} » absente"))?;
+    for &(text, what, bound) in fields {
+        match number_after(line, text) {
             Some(v) if v <= bound => {}
             Some(v) => {
                 return Err(format!(
@@ -3051,6 +3087,21 @@ mod tests {
             assert!(!BENCH_LINE.matches(&line(c, t, p)), "{c} {t} {p}");
         }
         assert!(!BENCH_LINE.matches(&line(1, 1, BENCH_MAX_SWITCH_NS + 1)));
+        // Sous KVM : la cible de la conception (appel nul sous 1 µs,
+        // changements sous 2 et 3 µs), bornes comprises exclues.
+        for name in ["bench", "bench-kpti", "bench-flat"] {
+            let s = named(name);
+            let out = |c, t, p| format!("init: started\n{}\n", line(c, t, p));
+            assert!(check_bench(&s, &out(999, 1_999, 2_999), true).is_ok());
+            for (c, t, p) in [(1_000, 1, 1), (1, 2_000, 1), (1, 1, 3_000)] {
+                assert!(check_bench(&s, &out(c, t, p), true).is_err(), "{c} {t} {p}");
+            }
+            assert!(check_bench(&s, "init: started\n", true).is_err());
+            // Sans KVM : bornes larges seulement.
+            assert!(check_bench(&s, &out(50_000, 500_000, 900_000), false).is_ok());
+        }
+        // Un scénario sans ligne de mesures n'est pas concerné.
+        assert!(check_bench(&named("boot"), "caps: ok\n", true).is_ok());
         let cost = "spec: cost ibpb absent, verw absent, cr3 61 ns, ibrs absent";
         assert!(SPEC_COST_LINE.matches(cost));
         assert!(

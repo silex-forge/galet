@@ -25,7 +25,7 @@ use build::{KernelImage, Package, Variant};
 use env::QemuSettings;
 use qemu::QemuCommand;
 use runner::{Run, RunEnd, Watch, run_with_timeout};
-use scenario::{Monitor, Scenario, check_costs, check_wall, scenarios, verdict};
+use scenario::{Monitor, Scenario, check_bench, check_costs, check_wall, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -483,6 +483,7 @@ fn run_scenario(
     verdict(scenario, &output, &end, &sent_at)
         .and_then(|()| check_wall(scenario, &output, &stamps))
         .and_then(|()| check_costs(scenario, &output, kvm_enabled(settings)))
+        .and_then(|()| check_bench(scenario, &output, kvm_enabled(settings)))
         .map_err(|reason| failure_report(&reason, end, &output, timeout))
 }
 
