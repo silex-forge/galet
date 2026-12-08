@@ -44,23 +44,34 @@ pub struct Schedule {
     /// Scénarios marqués `serial`, dans l'ordre de la sélection : chacun
     /// tourne seul, avant tous les autres.
     pub serial: Vec<usize>,
-    /// Les autres, répartis entre les tâches : les lents d'abord (le plus
-    /// long commence le plus tôt), puis dans l'ordre de la sélection.
+    /// Les lents, dans l'ordre de la sélection, après les `serial` : chacun
+    /// lancé aussitôt, à côté des tâches, sans en occuper une. Mesuré : le
+    /// scénario lent `watchdog` passe l'essentiel de son temps à attendre
+    /// (330 s) ; pendant cette attente, QEMU consomme 0 % d'un cœur avec
+    /// KVM et 1,6 % sans KVM.
+    pub beside: Vec<usize>,
+    /// Les autres, répartis entre les tâches dans l'ordre de la sélection.
     pub parallel: Vec<usize>,
 }
 
 /// Ordre de lancement de scénarios décrits, dans l'ordre de la sélection,
-/// par `(lent, serial)`.
+/// par `(lent, serial)`. Un scénario `serial` reste seul, même lent.
 pub fn schedule(flags: &[(bool, bool)]) -> Schedule {
-    let serial = (0..flags.len()).filter(|&i| flags[i].1).collect();
-    let mut parallel: Vec<usize> = (0..flags.len()).filter(|&i| !flags[i].1).collect();
-    // Tri stable : l'ordre de la sélection départage.
-    parallel.sort_by_key(|&i| !flags[i].0);
-    Schedule { serial, parallel }
+    let pick = |keep: &dyn Fn(bool, bool) -> bool| {
+        (0..flags.len())
+            .filter(|&i| keep(flags[i].0, flags[i].1))
+            .collect()
+    };
+    Schedule {
+        serial: pick(&|_, serial| serial),
+        beside: pick(&|slow, serial| slow && !serial),
+        parallel: pick(&|slow, serial| !slow && !serial),
+    }
 }
 
 /// Exécute `run` sur chaque élément de `items` selon `schedule` : ceux de
-/// `schedule.serial` un par un, chacun seul, puis ceux de
+/// `schedule.serial` un par un, chacun seul, puis, en même temps, chacun de
+/// ceux de `schedule.beside` dans sa propre tâche et ceux de
 /// `schedule.parallel` répartis entre `jobs` tâches au plus. `report`
 /// reçoit chaque résultat dans l'ordre des indices de `items` (pas dans
 /// l'ordre de fin), dès que tous ceux qui le précèdent sont connus :
@@ -81,6 +92,12 @@ pub fn run_in_order<T: Sync, R: Send>(
             let next = AtomicUsize::new(0);
             let workers = jobs.clamp(1, schedule.parallel.len().max(1));
             thread::scope(|pool| {
+                for &index in &schedule.beside {
+                    let tx = tx.clone();
+                    pool.spawn(move || {
+                        let _ = tx.send((index, run(&items[index])));
+                    });
+                }
                 for _ in 0..workers {
                     let tx = tx.clone();
                     let next = &next;
@@ -152,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn serial_scenarios_run_alone_first_and_slow_ones_start_the_pool() {
+    fn serial_scenarios_run_alone_first_and_slow_ones_run_beside() {
         // (lent, serial) dans l'ordre de la sélection.
         let flags = [
             (false, false),
@@ -165,13 +182,15 @@ mod tests {
             schedule(&flags),
             Schedule {
                 serial: vec![1, 4],
-                parallel: vec![2, 0, 3],
+                beside: vec![2],
+                parallel: vec![0, 3],
             }
         );
         assert_eq!(
             schedule(&[]),
             Schedule {
                 serial: vec![],
+                beside: vec![],
                 parallel: vec![],
             }
         );
@@ -293,6 +312,47 @@ mod tests {
         assert_eq!(sim.reported, (0..6).collect::<Vec<_>>());
         assert_eq!(sim.peak, 4);
         assert_eq!(sim.during_serial, [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn slow_scenarios_run_beside_the_jobs_and_start_at_once() {
+        // Un seul job : les rapides l'un après l'autre, le lent à côté,
+        // lancé dès le début (rendez-vous à deux, avec le premier rapide).
+        let items: Vec<usize> = (0..4).collect();
+        let flags = [
+            (false, false),
+            (true, false),
+            (false, false),
+            (false, false),
+        ];
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let fast_peak = AtomicUsize::new(0);
+        let fast_running = AtomicUsize::new(0);
+        let run = |&i: &usize| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            let gathered = if flags[i].0 {
+                wait_until(|| peak.load(Ordering::SeqCst) >= 2)
+            } else {
+                let fast = fast_running.fetch_add(1, Ordering::SeqCst) + 1;
+                fast_peak.fetch_max(fast, Ordering::SeqCst);
+                let ok = wait_until(|| peak.load(Ordering::SeqCst) >= 2);
+                thread::sleep(Duration::from_millis(10));
+                fast_running.fetch_sub(1, Ordering::SeqCst);
+                ok
+            };
+            running.fetch_sub(1, Ordering::SeqCst);
+            gathered
+        };
+        let mut reported = Vec::new();
+        run_in_order(&items, &schedule(&flags), 1, &run, &mut |i, gathered| {
+            assert!(gathered, "{i} : le lent n'a pas tourné à côté");
+            reported.push(i);
+        });
+        assert_eq!(reported, [0, 1, 2, 3]);
+        assert_eq!(peak.into_inner(), 2);
+        assert_eq!(fast_peak.into_inner(), 1);
     }
 
     #[test]

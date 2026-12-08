@@ -281,7 +281,7 @@ enum TestRequest {
 }
 
 /// Requête de `test <args>` parmi les scénarios `all` : rien, tous les
-/// scénarios sauf les lents ; `--slow`, les seuls lents ; `--list`, la
+/// scénarios sauf les lents ; `--slow`, tous, lents compris ; `--list`, la
 /// liste ; sinon des noms de scénarios (lents compris), comptés rendus dans
 /// l'ordre donné, chacun une fois. `--jobs <n>`, en tête, fixe le nombre de
 /// scénarios exécutés en même temps (sauf avec `--list`). Un nom inconnu
@@ -300,7 +300,7 @@ fn test_request(args: &[String], all: Vec<Scenario>) -> Result<TestRequest, Stri
     let run = |selected| Ok(TestRequest::Run { selected, jobs });
     match args {
         [] => return run(all.into_iter().filter(|s| !s.slow).collect()),
-        [flag] if flag == "--slow" => return run(all.into_iter().filter(|s| s.slow).collect()),
+        [flag] if flag == "--slow" => return run(all),
         [flag] if flag == "--list" && jobs.is_none() => return Ok(TestRequest::List),
         _ => {}
     }
@@ -490,7 +490,8 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         parallel::default_jobs(cores)
     });
-    println!("{}", jobs_line(selected.len(), jobs));
+    let beside = selected.iter().filter(|s| s.slow && !s.serial).count();
+    println!("{}", jobs_line(selected.len(), jobs, beside));
     // Toutes les variantes d'abord, en même temps : aucun scénario ne
     // compile, et une compilation en échec arrête tout avant QEMU.
     let artifacts = match build_variants(&scenario::variants(selected)) {
@@ -534,10 +535,15 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
 }
 
 /// Première ligne de `test` : nombre de scénarios et de tâches.
-fn jobs_line(scenarios: usize, jobs: usize) -> String {
+fn jobs_line(scenarios: usize, jobs: usize, slow: usize) -> String {
     let plural = |n: usize| if n > 1 { "s" } else { "" };
+    let beside = if slow > 0 {
+        format!(", et {slow} lent{} à côté", plural(slow))
+    } else {
+        String::new()
+    };
     format!(
-        "{scenarios} scénario{}, {jobs} à la fois au plus",
+        "{scenarios} scénario{}, {jobs} à la fois au plus{beside}",
         plural(scenarios)
     )
 }
@@ -773,8 +779,9 @@ mod tests {
     }
 
     #[test]
-    fn test_slow_runs_only_the_slow_scenarios() {
-        assert_eq!(names(&["--slow"]), ["watchdog"]);
+    fn test_slow_runs_every_scenario_the_slow_ones_included() {
+        let all: Vec<&str> = scenarios(VERSION).iter().map(|s| s.name).collect();
+        assert_eq!(names(&["--slow"]), all);
     }
 
     #[test]
@@ -825,7 +832,10 @@ mod tests {
         assert_eq!(jobs(&["--jobs", "3"]), Some(3));
         assert_eq!(names(&["--jobs", "3"]), names(&[]));
         assert_eq!(jobs(&["--jobs", "1", "--slow"]), Some(1));
-        assert_eq!(names(&["--jobs", "1", "--slow"]), ["watchdog"]);
+        assert_eq!(
+            names(&["--jobs", "1", "--slow"]).len(),
+            scenarios(VERSION).len()
+        );
         assert_eq!(jobs(&["--jobs", "2", "boot", "panic"]), Some(2));
         assert_eq!(names(&["--jobs", "2", "boot", "panic"]), ["boot", "panic"]);
     }
@@ -847,8 +857,17 @@ mod tests {
 
     #[test]
     fn the_first_line_gives_the_number_of_scenarios_and_of_jobs() {
-        assert_eq!(jobs_line(28, 8), "28 scénarios, 8 à la fois au plus");
-        assert_eq!(jobs_line(1, 1), "1 scénario, 1 à la fois au plus");
+        assert_eq!(jobs_line(28, 8, 0), "28 scénarios, 8 à la fois au plus");
+        assert_eq!(jobs_line(1, 1, 0), "1 scénario, 1 à la fois au plus");
+        // Les lents attendent plus qu'ils ne calculent : à côté.
+        assert_eq!(
+            jobs_line(29, 8, 1),
+            "29 scénarios, 8 à la fois au plus, et 1 lent à côté"
+        );
+        assert_eq!(
+            jobs_line(3, 1, 2),
+            "3 scénarios, 1 à la fois au plus, et 2 lents à côté"
+        );
     }
 
     #[test]
