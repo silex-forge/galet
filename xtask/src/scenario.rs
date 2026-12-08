@@ -21,7 +21,10 @@ pub const EXIT_SUCCESS: i32 = qemu::exit_status(qemu::EXIT_SUCCESS);
 /// `isa-debug-exit` (35).
 pub const EXIT_FAILURE: i32 = qemu::exit_status(qemu::EXIT_FAILURE);
 /// Code de sortie QEMU après une triple faute, avec `-no-reboot` : la
-/// demande de redémarrage devient un arrêt ordinaire.
+/// demande de redémarrage devient un arrêt ordinaire. Plus aucun scénario
+/// ne l'attend depuis que les exceptions sont décrites (0.2.19) ; les tests
+/// vérifient qu'il est refusé là où une panique décrite est attendue.
+#[cfg(test)]
 pub const EXIT_TRIPLE_FAULT: i32 = 0;
 
 /// Une attente sur la sortie série.
@@ -187,9 +190,11 @@ pub fn check_output(output: &str, expects: &[Expect]) -> Result<(), String> {
 pub fn has_unexpected_panic(output: &str, expects: &[Expect]) -> bool {
     const PANIC: &str = "panic:";
     output.contains(PANIC)
-        && !expects
-            .iter()
-            .any(|e| matches!(e, Expect::Contains(t) if t.contains(PANIC)))
+        && !expects.iter().any(|e| match e {
+            Expect::Contains(t) => t.contains(PANIC),
+            Expect::AllOf(texts) => texts.iter().any(|t| t.contains(PANIC)),
+            _ => false,
+        })
 }
 
 /// Verdict d'un scénario : attentes, panique inattendue, textes interdits
@@ -337,6 +342,9 @@ pub const MIN_ALIAS_PAGES: u64 = 3 + silex_boot_info::KERNEL_STACK_PAGES;
 /// Ligne du noyau : l'autotest du tas a réussi.
 pub const HEAP_OK: &str = "heap: ok";
 
+/// Ligne de l'autotest des trappes (`int3` attrapé et repris).
+pub const TRAPS_OK: &str = "traps: ok";
+
 /// Trames libres au moins dans le scénario `boot` : les 128 Mio de son
 /// minimum de mémoire utilisable, moins 1 % pour les métadonnées de
 /// l'allocateur (12 octets par trame de 4 Kio, 0,3 %).
@@ -370,6 +378,38 @@ pub const BIG_MEMORY_MIN_FRAMES: u64 = frames_of(BIG_MEMORY_MIN_USABLE_MIB) * 99
 /// Trames libres au moins dans un scénario à mémoire réduite (`truncate`,
 /// `unmapped`, au moins 1 Mio utilisable) : de quoi amorcer le tas.
 pub const MIN_FRAMES: u64 = 64;
+
+/// Scénario d'une exception volontaire : la fonctionnalité `features` la
+/// déclenche après l'autotest des trappes ; `fault` décrit la ligne
+/// d'annonce et la panique attendues. Arrêt en échec, sans survie ni
+/// `boot: ok`.
+fn fault_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    features: &'static [&'static str],
+    fault: Vec<Expect>,
+) -> Scenario {
+    let mut expects = vec![contains(HEAP_OK), contains(TRAPS_OK)];
+    expects.extend(fault);
+    Scenario {
+        name,
+        purpose,
+        kernel_features: features,
+        boot_features: &[],
+        kernel_image: KernelImage::Built,
+        expects,
+        exit_code: Some(EXIT_FAILURE),
+        forbids_before_input: &[],
+        forbids: vec!["NOT FAULTED", "boot: ok"],
+        testos: None,
+        input: vec![],
+        max_count: &[],
+        memory_mib: MEMORY_MIB,
+        slow: false,
+        serial: false,
+        timeout: None,
+    }
+}
 
 fn contains(text: &str) -> Expect {
     Expect::Contains(text.to_string())
@@ -405,6 +445,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     max: frames_of(MEMORY_MIB),
                 },
                 contains(HEAP_OK),
+                contains(TRAPS_OK),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -515,15 +556,19 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         ),
         Scenario {
             name: "lowhalf",
-            purpose: "la moitié basse n'est plus projetée : lire 0x1000 fait une triple faute",
+            purpose: "la moitié basse n'est plus projetée : lire 0x1000 est une faute de page décrite",
             kernel_features: &["selftest-lowhalf"],
             boot_features: &[],
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains("paging: lower half unmapped"),
                 contains("lowhalf: probing"),
+                Expect::AllOf(vec![
+                    "panic: page fault at rip ".to_string(),
+                    ", error 0x0 (not present, read, supervisor), cr2 0x1000".to_string(),
+                ]),
             ],
-            exit_code: Some(EXIT_TRIPLE_FAULT),
+            exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
             forbids: vec!["lowhalf: STILL MAPPED", "boot: ok"],
             testos: None,
@@ -1013,6 +1058,41 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             serial: false,
             timeout: None,
         },
+        fault_scenario(
+            "page-fault",
+            "lire une adresse non projetée est une faute de page décrite, cr2 compris",
+            &["selftest-page-fault"],
+            vec![
+                contains("page-fault: reading 0xffffffffd1000000"),
+                Expect::AllOf(vec![
+                    "panic: page fault at rip ".to_string(),
+                    ", error 0x0 (not present, read, supervisor), cr2 0xffffffffd1000000"
+                        .to_string(),
+                ]),
+            ],
+        ),
+        fault_scenario(
+            "divide-error",
+            "une division par zéro est une exception décrite",
+            &["selftest-divide-error"],
+            vec![
+                contains("divide-error: dividing by zero"),
+                contains("panic: divide error at rip 0x"),
+            ],
+        ),
+        fault_scenario(
+            "stack-overflow",
+            "un débordement de la pile du noyau est une double faute décrite depuis sa pile de secours",
+            &["selftest-stack-overflow"],
+            vec![
+                contains("stack-overflow: recursing"),
+                Expect::AllOf(vec![
+                    "panic: kernel stack overflow (cr2 0xffffffffbffef".to_string(),
+                    "): double fault at rip 0x".to_string(),
+                    ", error 0x0".to_string(),
+                ]),
+            ],
+        ),
         Scenario {
             name: "big-memory",
             purpose: "8 Gio de mémoire : métadonnées de l'allocateur de trames et projection physique à cette taille",
@@ -1037,6 +1117,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     max: frames_of(BIG_MEMORY_MIB),
                 },
                 contains(HEAP_OK),
+                contains(TRAPS_OK),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1367,7 +1448,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\nboot: ok\n"
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -1517,7 +1598,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -1668,7 +1749,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 5);
+        assert_eq!(count(Package::Kernel), 8);
         assert_eq!(count(Package::Boot), 8);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -1707,6 +1788,9 @@ mod tests {
                 "outside-physmap",
                 "oom",
                 "heap-guard",
+                "page-fault",
+                "divide-error",
+                "stack-overflow",
                 "big-memory",
                 "watchdog"
             ]
@@ -1749,7 +1833,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2055,7 +2139,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -2184,7 +2268,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -2239,22 +2323,103 @@ mod tests {
     }
 
     #[test]
-    fn lowhalf_scenario_expects_a_triple_fault_after_the_probe() {
+    fn lowhalf_scenario_expects_a_described_page_fault_at_the_probe() {
         let s = named("lowhalf");
         assert_eq!(s.kernel_features, ["selftest-lowhalf"]);
-        let out = "silex 1.2.3\npaging: lower half unmapped\nlowhalf: probing\n";
-        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_ok());
+        let out = "silex 1.2.3\npaging: lower half unmapped\nlowhalf: probing\n\
+                   panic: page fault at rip 0xffffffff80001234, error 0x0 \
+                   (not present, read, supervisor), cr2 0x1000\n";
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_ok());
         // La lecture a abouti : la moitié basse est encore projetée.
-        let mapped = format!("{out}lowhalf: STILL MAPPED\n");
-        let err = verdict(&s, &mapped, &RunEnd::Exited(EXIT_FAILURE), &[]).unwrap_err();
+        let mapped = "silex 1.2.3\npaging: lower half unmapped\nlowhalf: probing\n\
+                      lowhalf: STILL MAPPED\n";
+        let err = verdict(&s, mapped, &RunEnd::Exited(EXIT_FAILURE), &[]).unwrap_err();
         assert!(err.contains("STILL MAPPED"), "{err}");
-        let booted = format!("{out}boot: ok\n");
-        assert!(verdict(&s, &booted, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
-        // Ni délai dépassé ni autre code de sortie.
+        // Triple faute (exceptions non décrites), autre adresse, autre
+        // code de sortie, délai dépassé : refusés.
+        assert!(verdict(&s, out, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
+        let elsewhere = out.replace("cr2 0x1000", "cr2 0x2000");
+        assert!(verdict(&s, &elsewhere, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(&s, out, &RunEnd::TimedOut, &[]).is_err());
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let unprobed = "silex 1.2.3\npaging: lower half unmapped\n";
-        assert!(verdict(&s, unprobed, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
+        assert!(verdict(&s, unprobed, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+    }
+
+    #[test]
+    fn the_boot_scenario_expects_the_trap_self_test() {
+        let s = named("boot");
+        assert!(
+            s.expects.contains(&contains("traps: ok")),
+            "{:?}",
+            s.expects
+        );
+    }
+
+    #[test]
+    fn fault_scenarios_expect_a_described_exception_after_the_trap_self_test() {
+        let cases = [
+            (
+                "page-fault",
+                "selftest-page-fault",
+                "page-fault: reading 0xffffffffd1000000\n\
+                 panic: page fault at rip 0xffffffff80004321, error 0x0 \
+                 (not present, read, supervisor), cr2 0xffffffffd1000000\n",
+            ),
+            (
+                "divide-error",
+                "selftest-divide-error",
+                "divide-error: dividing by zero\n\
+                 panic: divide error at rip 0xffffffff80004321\n",
+            ),
+            (
+                "stack-overflow",
+                "selftest-stack-overflow",
+                "stack-overflow: recursing\n\
+                 panic: kernel stack overflow (cr2 0xffffffffbffefff8): double fault \
+                 at rip 0xffffffff80004321, error 0x0\n",
+            ),
+        ];
+        for (name, feature, fault) in cases {
+            let s = named(name);
+            assert_eq!(s.kernel_features, [feature], "{name}");
+            let head = "silex 1.2.3\nheap: ok\ntraps: ok\n";
+            let out = format!("{head}{fault}");
+            assert!(
+                verdict(&s, &out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_ok(),
+                "{name}"
+            );
+            // Une triple faute, un délai dépassé, un démarrage qui
+            // continue : refusés.
+            assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
+            assert!(verdict(&s, &out, &RunEnd::TimedOut, &[]).is_err());
+            let survived = format!("{out}{name}: NOT FAULTED\nboot: ok\n");
+            assert!(
+                verdict(&s, &survived, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err(),
+                "{name}"
+            );
+            // Sans l'autotest des trappes avant la faute : refusé.
+            let untested = format!("silex 1.2.3\nheap: ok\n{fault}");
+            assert!(
+                verdict(&s, &untested, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err(),
+                "{name}"
+            );
+        }
+        // Une faute de page ailleurs que dans la garde de la pile n'est pas
+        // un débordement.
+        let s = named("stack-overflow");
+        let pf = "silex 1.2.3\nheap: ok\ntraps: ok\nstack-overflow: recursing\n\
+                  panic: page fault at rip 0x1, error 0x0 (not present, read, supervisor), \
+                  cr2 0x1000\n";
+        assert!(verdict(&s, pf, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+    }
+
+    #[test]
+    fn a_panic_announced_by_an_all_of_expectation_is_not_unexpected() {
+        let e = [Expect::AllOf(vec!["panic: x".to_string(), "y".to_string()])];
+        assert!(!has_unexpected_panic("panic: x y\n", &e));
+        let other = [Expect::AllOf(vec!["a".to_string()])];
+        assert!(has_unexpected_panic("panic: x\n", &other));
     }
 
     #[test]
@@ -2348,7 +2513,7 @@ mod tests {
             watched(&boot, "silex 1.2.3\nSilex boot menu\n"),
             [Watch::Continue, Watch::Stop]
         );
-        // Arrêt de QEMU par lui-même attendu (triple faute).
+        // Arrêt de QEMU par lui-même attendu (panique décrite).
         let lowhalf = named("lowhalf");
         assert_eq!(
             watched(&lowhalf, "lowhalf: probing\nlowhalf: STILL MAPPED\n"),
@@ -2527,13 +2692,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -2551,7 +2716,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
