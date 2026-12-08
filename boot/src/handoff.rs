@@ -13,7 +13,7 @@ use silex_tsc::{STALL_SAMPLES, STALL_US, tsc_hz_from_stall, tsc_hz_with_cpuid};
 
 /// Compteur d'horodatage, lu après que les instructions précédentes sont
 /// terminées (`lfence`, SDM vol. 2B, `RDTSC`).
-fn read_tsc() -> u64 {
+pub fn read_tsc() -> u64 {
     let (low, high): (u32, u32);
     // SAFETY: `lfence` et `rdtsc` ne lisent ni n'écrivent la mémoire ni la
     // pile et ne changent pas les drapeaux ; `rdtsc` est permis au niveau 0

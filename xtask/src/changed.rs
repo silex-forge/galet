@@ -11,11 +11,22 @@ pub const KERNEL: &str = "silex-kernel";
 pub const BOOT: &str = "silex-boot";
 /// Paquet de l'application de test qui joue « l'autre système ».
 pub const TESTOS: &str = "silex-testos";
+/// Bibliothèque des programmes (jalon 1.5).
+pub const USER_SYS: &str = "silex-sys";
+/// `init` de test, dans l'image de démarrage.
+pub const USER_INIT: &str = "silex-init";
 /// Paquet de l'outillage (le banc de test QEMU compris).
 pub const XTASK: &str = "xtask";
 
 /// Dossiers des crates de l'espace de travail hors `lib/*`.
-const BINARY_DIRS: [&str; 4] = ["kernel", "boot", "test/testos", "xtask"];
+const BINARY_DIRS: [&str; 6] = [
+    "kernel",
+    "boot",
+    "test/testos",
+    "user/sys",
+    "user/init",
+    "xtask",
+];
 
 /// Ce qu'un manifeste `Cargo.toml` dit d'un paquet : son nom et les noms
 /// de toutes ses dépendances (normales, de test, de construction, par
@@ -192,11 +203,14 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
         everything: None,
         host,
         miri,
-        clippy_kernel: is_touched(KERNEL),
+        // Les programmes sont vérifiés avec le noyau (même cible).
+        clippy_kernel: [KERNEL, USER_SYS, USER_INIT].iter().any(|n| is_touched(n)),
         clippy_boot: is_touched(BOOT),
         clippy_testos: is_touched(TESTOS),
         docs: changed.iter().any(|p| is_under(p, "docs/manual")),
-        qemu: [KERNEL, BOOT, TESTOS, XTASK].iter().any(|n| is_touched(n)),
+        qemu: [KERNEL, BOOT, TESTOS, USER_SYS, USER_INIT, XTASK]
+            .iter()
+            .any(|n| is_touched(n)),
     }
 }
 

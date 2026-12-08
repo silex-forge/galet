@@ -433,6 +433,11 @@ pub const ENTRY_OK: &str = "entry: ok";
 pub const KPTI_LINE: &str = "cpu: kpti ";
 /// Ligne des protections spéculatives (jalon 1.5).
 pub const SPEC_LINE: &str = "spec: v2 ";
+/// Ligne de l'image de démarrage vérifiée (jalon 1.5).
+pub const BOOTIMG_LINE: &str = "bootimg: ";
+/// Heure UTC transmise par le chargeur (jalon 1.5) : secondes Unix, qui
+/// commencent par 1 de 2001 à 2033.
+pub const TIME_LINE: &str = "time: utc 1";
 /// Ligne de l'arène DMA (jalon 1.4) : 16 Mio contigus découpés avant
 /// l'amorçage de l'allocateur, juste après la ligne des trames.
 pub const DMA_LINE: &str = "dma: 16 MiB at 0x";
@@ -767,6 +772,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
+                contains(BOOTIMG_LINE),
+                contains(TIME_LINE),
                 // Au moins le minimum de mémoire utilisable, moins les
                 // métadonnées de l'allocateur (12 octets par trame).
                 Expect::Frames {
@@ -1288,6 +1295,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_SKIPPED_TRUNCATED),
                 contains(USABLE_MAPPED),
+                contains(BOOTIMG_LINE),
+                contains(TIME_LINE),
                 Expect::Frames {
                     min: MIN_FRAMES,
                     max: frames_of(MEMORY_MIB),
@@ -1335,6 +1344,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
+                contains(BOOTIMG_LINE),
+                contains(TIME_LINE),
                 Expect::Frames {
                     min: MIN_FRAMES,
                     max: frames_of(MEMORY_MIB),
@@ -1589,6 +1600,52 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
         },
         cpu_refusal("no-smap", &["smap=off"], "no SMAP", version),
         cpu_refusal("no-xsave", &["xsave=off"], "no XSAVE", version),
+        Scenario {
+            name: "invalid-init",
+            purpose: "une image de démarrage valide dont init n'est pas un exécutable indépendant de la position est refusée",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::InvalidInit,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                contains("panic: boot image: init: bad ELF magic"),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec![BOOTIMG_LINE, HEAP_OK],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
+            name: "corrupt-boot-image",
+            purpose: "une image de démarrage invalide est refusée par le noyau avant toute lecture d'init",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::CorruptBootImage,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                contains("panic: boot image: bad boot image magic"),
+            ],
+            exit_code: Some(EXIT_FAILURE),
+            forbids_before_input: &[],
+            forbids: vec![BOOTIMG_LINE, HEAP_OK],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
         kpti_scenario(
             "kpti-on",
             &["test-kpti-on"],
@@ -1692,6 +1749,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
+                contains(BOOTIMG_LINE),
+                contains(TIME_LINE),
                 Expect::Frames {
                     min: BIG_MEMORY_MIN_FRAMES,
                     max: frames_of(BIG_MEMORY_MIB),
@@ -2051,7 +2110,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n"
+             {USABLE_MAPPED}\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -2351,7 +2410,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -2551,6 +2610,8 @@ mod tests {
                 "no-x2apic",
                 "no-smap",
                 "no-xsave",
+                "invalid-init",
+                "corrupt-boot-image",
                 "kpti-on",
                 "kpti-nopcid",
                 "kpti-off",
@@ -2598,7 +2659,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2904,15 +2965,28 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
+                            paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
         let boot = named("boot");
         assert!(verdict(&boot, BOOT_OUT, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
-        let unchecked = BOOT_OUT.replace("paging: usable regions mapped\n", "");
+        let unchecked = BOOT_OUT.replace("paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\n", "");
         let err = verdict(&boot, &unchecked, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: usable regions mapped"), "{err}");
+    }
+
+    #[test]
+    fn boot_scenario_requires_the_boot_image_and_the_utc_time() {
+        let boot = named("boot");
+        for (line, other) in [
+            ("bootimg: 1 file, init 10256 bytes\n", ""),
+            ("time: utc 1796722784\n", "time: utc absent\n"),
+        ] {
+            let out = BOOT_OUT.replace(line, other);
+            let err = verdict(&boot, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+            assert!(err.contains(line.split(' ').next().unwrap()), "{err}");
+        }
     }
 
     #[test]
@@ -2949,7 +3023,7 @@ mod tests {
         let full = out.replace("36 MiB", "249 MiB");
         assert!(verdict(&s, &full, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         // Le noyau doit ensuite constater ses régions utilisables projetées.
-        let unchecked = out.replace("paging: usable regions mapped\n", "");
+        let unchecked = out.replace("paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\n", "");
         assert!(verdict(&s, &unchecked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let truncated = out.replace("MiB usable\n", "MiB usable\nmemory: map truncated\n");
         assert!(verdict(&s, &truncated, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
@@ -3037,7 +3111,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
+                   paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -3531,13 +3605,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
+                                paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
+                                paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -3555,7 +3629,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }

@@ -16,8 +16,8 @@ use core::fmt;
 use core::panic::PanicInfo;
 
 use silex_boot_info::{
-    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, FramebufferInfo, PHYS_OFFSET, PixelFormat,
-    boot_flags, freed_verdict,
+    BOOT_INFO_MAGIC, BOOT_INFO_UTC, BOOT_INFO_VERSION, BootInfo, EfiTime, FramebufferInfo,
+    PHYS_OFFSET, PixelFormat, boot_flags, efi_time_to_unix, freed_verdict,
 };
 use silex_elf::{ElfError, ElfFile};
 use silex_paging::{MapError, MapFailure, Mapper};
@@ -36,6 +36,8 @@ pub enum BootError {
     KernelNotFound,
     /// Lecture du fichier interrompue.
     KernelUnreadable,
+    /// Lecture de `\silex\boot.img` interrompue.
+    BootImageUnreadable,
     /// ELF refusé par `silex-elf`.
     Elf(ElfError),
     /// Allocation de pages refusée par le firmware.
@@ -53,6 +55,7 @@ impl fmt::Display for BootError {
         match self {
             Self::KernelNotFound => f.write_str("kernel not found"),
             Self::KernelUnreadable => f.write_str("cannot read kernel"),
+            Self::BootImageUnreadable => f.write_str("cannot read boot image"),
             Self::Elf(err) => err.fmt(f),
             Self::OutOfMemory => f.write_str("out of memory"),
             Self::CannotMap(reason) => write!(f, "cannot map kernel: {reason}"),
@@ -126,6 +129,9 @@ fn boot() -> Result<Infallible, BootError> {
     }
     let entry = elf.entry();
     drop(file);
+    // Avant la projection physique : ses pages y sont, comme toute
+    // mémoire `LOADER_DATA` sous `LOADER_ALLOCATION_MAX`.
+    let boot_image = load::read_boot_image()?;
     memory::map_stack(&mut mapper, &mut guard)?;
     let physical_memory = memory::physical_memory()?;
     memory::map_physical_memory(&mut mapper, &physical_memory, guard.kernel_ranges())?;
@@ -142,6 +148,15 @@ fn boot() -> Result<Infallible, BootError> {
 
     // Plus aucun échec possible : tout ce qui a été alloué revient au noyau.
     guard.keep();
+    let (image_phys, boot_image_len) = boot_image.map_or((0, 0), load::KernelFile::keep);
+    let boot_image = if image_phys == 0 {
+        0
+    } else {
+        PHYS_OFFSET + image_phys
+    };
+    // Heure UTC juste avant la sortie, TSC aussitôt après la lecture.
+    let utc = utc_now();
+    let utc_tsc = handoff::read_tsc();
     // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
     // (ni affichage, ni allocation) ; la carte rendue est lue tout de suite.
     let map = unsafe { boot::exit_boot_services(None) };
@@ -156,7 +171,8 @@ fn boot() -> Result<Infallible, BootError> {
     let info = BootInfo {
         magic: BOOT_INFO_MAGIC,
         version: BOOT_INFO_VERSION,
-        flags: boot_flags(regions.truncated, unmapped_reserved),
+        flags: boot_flags(regions.truncated, unmapped_reserved)
+            | if utc.is_some() { BOOT_INFO_UTC } else { 0 },
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
         regions_len: regions_len as u64,
@@ -164,6 +180,11 @@ fn boot() -> Result<Infallible, BootError> {
         rsdp,
         tsc_hz,
         cpuid_tsc_hz,
+        boot_image,
+        boot_image_len,
+        utc_seconds: utc.map_or(0, |u| u.0),
+        utc_nanos: utc.map_or(0, |u| u64::from(u.1)),
+        utc_tsc,
     };
     let info_virt = handoff.write_boot_info(info);
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
@@ -174,6 +195,23 @@ fn boot() -> Result<Infallible, BootError> {
     // recopiée du firmware garde le chargeur projeté jusqu'au saut, et le
     // noyau la retire dès son entrée (rien de ce qu'il reçoit n'y pointe).
     unsafe { handoff::enter_kernel(root, entry, info_virt) }
+}
+
+/// Heure UTC (secondes Unix, nanosecondes) lue par `GetTime` ; `None` si
+/// le service échoue ou rend une date invalide. Un fuseau non précisé
+/// (`EFI_UNSPECIFIED_TIMEZONE`) est pris pour UTC.
+fn utc_now() -> Option<(u64, u32)> {
+    let t = uefi::runtime::get_time().ok()?;
+    efi_time_to_unix(&EfiTime {
+        year: t.year(),
+        month: t.month(),
+        day: t.day(),
+        hour: t.hour(),
+        minute: t.minute(),
+        second: t.second(),
+        nanosecond: t.nanosecond(),
+        time_zone: t.time_zone(),
+    })
 }
 
 /// Tampon d'affichage du GOP ; tout à zéro s'il est absent ou sans pixels

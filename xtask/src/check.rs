@@ -78,15 +78,13 @@ fn cargo_args(command: &[&str], target_dir: &Path, rest: &[&str]) -> Vec<String>
 
 /// `cargo clippy --locked --target-dir <dir> -p <package> --target <target>
 /// -- -D warnings`.
-fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &Path) -> Step {
+fn clippy_target(name: &'static str, packages: &[&str], target: &str, target_dir: &Path) -> Step {
+    let mut tail: Vec<&str> = packages.iter().flat_map(|p| ["-p", p]).collect();
+    tail.extend(["--target", target, "--", "-D", "warnings"]);
     Step {
         name,
         program: "cargo",
-        args: cargo_args(
-            &["clippy"],
-            target_dir,
-            &["-p", package, "--target", target, "--", "-D", "warnings"],
-        ),
+        args: cargo_args(&["clippy"], target_dir, &tail),
         needs_libs: false,
         needs_manual: false,
     }
@@ -231,7 +229,11 @@ fn miri_step(name: &'static str, packages: &[String], filter: &[&str], target_di
 fn clippy_kernel_step(target_dir: &Path) -> Step {
     clippy_target(
         "clippy-kernel",
-        crate::changed::KERNEL,
+        &[
+            crate::changed::KERNEL,
+            crate::changed::USER_SYS,
+            crate::changed::USER_INIT,
+        ],
         "x86_64-unknown-none",
         target_dir,
     )
@@ -240,7 +242,7 @@ fn clippy_kernel_step(target_dir: &Path) -> Step {
 fn clippy_boot_step(target_dir: &Path) -> Step {
     clippy_target(
         "clippy-boot",
-        crate::changed::BOOT,
+        &[crate::changed::BOOT],
         "x86_64-unknown-uefi",
         target_dir,
     )
@@ -249,7 +251,7 @@ fn clippy_boot_step(target_dir: &Path) -> Step {
 fn clippy_testos_step(target_dir: &Path) -> Step {
     clippy_target(
         "clippy-testos",
-        crate::changed::TESTOS,
+        &[crate::changed::TESTOS],
         "x86_64-unknown-uefi",
         target_dir,
     )

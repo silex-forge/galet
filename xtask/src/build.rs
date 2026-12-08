@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use silex_boot_info::KERNEL_PATH;
+use silex_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
 use silex_bootmenu::{FALLBACK_LOADER_PATH, testos};
 
 use crate::check::{root_command, workspace_root};
@@ -397,6 +397,80 @@ fn kernel(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     )
 }
 
+/// Programmes de l'image de démarrage : (paquet, binaire), `init` d'abord.
+pub const USER_PROGRAMS: [(&str, &str); 1] = [("silex-init", "init")];
+
+/// Drapeaux des programmes : exécutables statiques indépendants de la
+/// position (`x86_64-unknown-none` les lie ainsi dès que le modèle de
+/// relogement est `pie`), chaque segment au début d'une page
+/// (`-z separate-loadable-segments` de `ld.lld`) comme l'exige
+/// `silex_elf::pie`.
+fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
+    with_inherited_rustflags(
+        encoded,
+        plain,
+        &[
+            "-C",
+            "relocation-model=pie",
+            "-C",
+            "link-arg=-zseparate-loadable-segments",
+        ],
+    )
+}
+
+/// Compile les programmes (`USER_PROGRAMS`, dans `target/user` : leurs
+/// drapeaux diffèrent de ceux du noyau), vérifie chacun comme le noyau le
+/// fera (`silex_elf::pie::Pie::parse`) et rend l'image de démarrage
+/// (`silex-bootimg`).
+pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
+    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
+    let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
+    let rustflags = user_rustflags(encoded.as_deref(), plain.as_deref());
+    let target_dir = target_dir().join("user");
+    let mut programs = Vec::new();
+    for (package, binary) in USER_PROGRAMS {
+        let mut cmd = cargo_build_command(
+            package,
+            KERNEL_TARGET,
+            &[],
+            &target_dir,
+            &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
+        );
+        let ok = if shown {
+            cmd.status()?.success()
+        } else {
+            let out = cmd.stdin(Stdio::null()).output()?;
+            if !out.status.success() {
+                return Err(io::Error::other(format!(
+                    "la compilation de {package} a échoué\n--- sortie de cargo ---\n{}--- fin ---",
+                    String::from_utf8_lossy(&out.stderr)
+                )));
+            }
+            true
+        };
+        if !ok {
+            return Err(io::Error::other(format!(
+                "la compilation de {package} a échoué"
+            )));
+        }
+        let bytes = fs::read(artifact_path(&target_dir, KERNEL_TARGET, binary))?;
+        silex_elf::pie::Pie::parse(&bytes)
+            .map_err(|e| io::Error::other(format!("{binary} refusé : {e}")))?;
+        programs.push((binary, bytes));
+    }
+    boot_image(&programs)
+}
+
+/// Image de démarrage des programmes `programs` (nom, octets).
+pub fn boot_image(programs: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
+    let entries: Vec<(&str, &[u8])> = programs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    let lens: Vec<usize> = entries.iter().map(|e| e.1.len()).collect();
+    let mut image = vec![0u8; silex_bootimg::image_len(&lens)];
+    silex_bootimg::write(&entries, &mut image)
+        .map_err(|e| io::Error::other(format!("image de démarrage : {e}")))?;
+    Ok(image)
+}
+
 /// Compile `silex-testos` (application UEFI de test, avec ses
 /// fonctionnalités) et la renvoie.
 fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
@@ -486,6 +560,12 @@ pub enum KernelImage {
     /// Le noyau compilé, dernier segment `PT_LOAD` (données, RW) rendu aussi
     /// exécutable, pour éprouver le refus W+X du chargeur.
     WritableExecutableSegment,
+    /// Le noyau compilé, image de démarrage remplacée par 64 octets `0xAA`,
+    /// pour éprouver le refus du noyau.
+    CorruptBootImage,
+    /// Le noyau compilé, image de démarrage valide dont `init` est 64
+    /// octets `0xAA` (pas un ELF), pour éprouver la vérification d'`init`.
+    InvalidInit,
 }
 
 /// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
@@ -543,7 +623,9 @@ pub fn make_last_load_segment_executable(elf: &[u8]) -> Option<Vec<u8>> {
 /// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau compilé.
 fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
     match image {
-        KernelImage::Built => Ok(kernel.to_vec()),
+        KernelImage::Built | KernelImage::CorruptBootImage | KernelImage::InvalidInit => {
+            Ok(kernel.to_vec())
+        }
         KernelImage::Garbage => Ok(vec![0xAA; 64]),
         KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
             .ok_or_else(|| {
@@ -557,20 +639,32 @@ fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 /// Assemble l'ESP `<esp_dir>` : `EFI/BOOT/BOOTX64.EFI`, `silex/kernel.elf`
-/// (selon `image`) et, si fourni, `EFI/testos/testos.efi`. Renvoie `esp_dir`.
+/// (selon `image`), `silex/boot.img` (`boot_image`) et, si fourni, `EFI/testos/testos.efi`. Renvoie `esp_dir`.
 pub fn assemble_esp(
     esp_dir: &Path,
     boot: &[u8],
     kernel: &[u8],
     image: KernelImage,
+    boot_image: &[u8],
     testos: Option<&[u8]>,
 ) -> io::Result<PathBuf> {
     let kernel = kernel_bytes(image, kernel)?;
     let (boot_path, kernel_path) = (esp_path(FALLBACK_LOADER_PATH), esp_path(KERNEL_PATH));
+    let image_path = esp_path(BOOT_IMAGE_PATH);
+    let invalid_init;
+    let boot_image = match image {
+        KernelImage::CorruptBootImage => &[0xAA; 64][..],
+        KernelImage::InvalidInit => {
+            invalid_init = self::boot_image(&[("init", vec![0xAA; 64])])?;
+            invalid_init.as_slice()
+        }
+        _ => boot_image,
+    };
     let testos_path = esp_path(testos::FILE_PATH);
     let mut files = vec![
         (boot_path.as_str(), boot),
         (kernel_path.as_str(), kernel.as_slice()),
+        (image_path.as_str(), boot_image),
     ];
     if let Some(testos) = testos {
         files.push((testos_path.as_str(), testos));
@@ -600,10 +694,16 @@ fn files_under(dir: &Path) -> io::Result<Vec<String>> {
 /// Vérifie que l'ESP `esp_dir` contient exactement le chargeur `boot` et le
 /// noyau `kernel` (ceux que l'appelant vient de construire), et rien
 /// d'autre ; sinon une erreur qui nomme le premier fichier en cause.
-pub fn verify_plain_esp(esp_dir: &Path, boot: &[u8], kernel: &[u8]) -> io::Result<()> {
+pub fn verify_plain_esp(
+    esp_dir: &Path,
+    boot: &[u8],
+    kernel: &[u8],
+    boot_image: &[u8],
+) -> io::Result<()> {
     let expected = [
         (esp_path(FALLBACK_LOADER_PATH), boot),
         (esp_path(KERNEL_PATH), kernel),
+        (esp_path(BOOT_IMAGE_PATH), boot_image),
     ];
     for file in files_under(esp_dir)? {
         match expected.iter().find(|(path, _)| *path == file) {
@@ -860,6 +960,23 @@ mod tests {
     }
 
     #[test]
+    fn user_programs_are_position_independent_with_page_aligned_segments() {
+        let flags = user_rustflags(Some("-Cdebuginfo=0"), None);
+        let parts: Vec<&str> = flags.split(ENCODED_SEPARATOR).collect();
+        assert_eq!(
+            parts,
+            [
+                "-Cdebuginfo=0",
+                "-C",
+                "relocation-model=pie",
+                "-C",
+                "link-arg=-zseparate-loadable-segments"
+            ]
+        );
+        assert_eq!(USER_PROGRAMS[0].1, "init");
+    }
+
+    #[test]
     fn kernel_rustflags_add_the_static_relocation_model() {
         assert_eq!(kernel_rustflags(None, None), STATIC);
         assert_eq!(kernel_rustflags(None, Some("")), STATIC);
@@ -1068,16 +1185,25 @@ mod tests {
     #[test]
     fn a_plain_esp_is_exactly_the_built_loader_and_kernel() {
         let root = temp_dir("verify");
-        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, None).unwrap();
-        assert!(verify_plain_esp(&esp, b"boot", b"kernel").is_ok());
+        let esp =
+            assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
+        assert!(verify_plain_esp(&esp, b"boot", b"kernel", b"img").is_ok());
         // Un autre chargeur (une variante écrite entre-temps) : refus.
-        let err = verify_plain_esp(&esp, b"other", b"kernel").unwrap_err();
+        let err = verify_plain_esp(&esp, b"other", b"kernel", b"img").unwrap_err();
         assert!(err.to_string().contains("EFI/BOOT/BOOTX64.EFI"), "{err}");
-        let err = verify_plain_esp(&esp, b"boot", b"other").unwrap_err();
+        let err = verify_plain_esp(&esp, b"boot", b"other", b"img").unwrap_err();
         assert!(err.to_string().contains("silex/kernel.elf"), "{err}");
         // Un fichier de plus (testos d'un scénario) : refus aussi.
-        assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, Some(b"t")).unwrap();
-        let err = verify_plain_esp(&esp, b"boot", b"kernel").unwrap_err();
+        assemble_esp(
+            &root,
+            b"boot",
+            b"kernel",
+            KernelImage::Built,
+            b"img",
+            Some(b"t"),
+        )
+        .unwrap();
+        let err = verify_plain_esp(&esp, b"boot", b"kernel", b"img").unwrap_err();
         assert!(err.to_string().contains("EFI/testos/testos.efi"), "{err}");
         fs::remove_dir_all(root).unwrap();
     }
@@ -1147,6 +1273,7 @@ mod tests {
             b"boot",
             b"kernel",
             KernelImage::Built,
+            b"img",
             None,
         )
         .unwrap();
@@ -1172,6 +1299,7 @@ mod tests {
                 "docs/manual/page.html",
                 "docs/manual/style.css",
                 "docs/plans/page.html",
+                "silex/boot.img",
                 "silex/kernel.elf",
             ]
         );
@@ -1313,7 +1441,15 @@ mod tests {
     #[test]
     fn an_archive_with_a_missing_file_is_an_error() {
         let root = temp_dir("dist-missing");
-        let esp = assemble_esp(&root.join("esp"), b"b", b"k", KernelImage::Built, None).unwrap();
+        let esp = assemble_esp(
+            &root.join("esp"),
+            b"b",
+            b"k",
+            KernelImage::Built,
+            b"img",
+            None,
+        )
+        .unwrap();
         let archive = root.join("silex.tar.gz");
         let err = create_archive(&archive, &esp, &root, 0).unwrap_err();
         assert!(err.to_string().contains("LICENSE-MIT manque"), "{err}");
@@ -1350,7 +1486,8 @@ mod tests {
     #[test]
     fn esp_contains_bootloader_and_kernel() {
         let root = temp_dir("esp");
-        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, None).unwrap();
+        let esp =
+            assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
         assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(), b"boot");
         assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
         assert!(!esp.join("EFI/testos").exists());
@@ -1360,11 +1497,49 @@ mod tests {
     #[test]
     fn corrupt_esp_replaces_the_kernel_with_64_bytes() {
         let root = temp_dir("corrupt");
-        let esp = assemble_esp(&root, b"boot", b"kernel", KernelImage::Garbage, None).unwrap();
+        let esp = assemble_esp(
+            &root,
+            b"boot",
+            b"kernel",
+            KernelImage::Garbage,
+            b"img",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             fs::read(esp.join("silex/kernel.elf")).unwrap(),
             vec![0xAA; 64]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_corrupt_boot_image_replaces_only_the_image() {
+        let root = temp_dir("corrupt-image");
+        let esp = assemble_esp(
+            &root,
+            b"boot",
+            b"kernel",
+            KernelImage::CorruptBootImage,
+            b"img",
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
+        assert_eq!(fs::read(esp.join("silex/boot.img")).unwrap(), [0xAA; 64]);
+        let esp = assemble_esp(
+            &root,
+            b"boot",
+            b"kernel",
+            KernelImage::InvalidInit,
+            b"img",
+            None,
+        )
+        .unwrap();
+        let image = fs::read(esp.join("silex/boot.img")).unwrap();
+        let image = silex_bootimg::Image::parse(&image).unwrap();
+        let init = image.entry(0).unwrap();
+        assert_eq!(image.bytes(&init), [0xAA; 64]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1376,6 +1551,7 @@ mod tests {
             b"boot",
             b"kernel",
             KernelImage::Built,
+            b"img",
             Some(b"testos"),
         )
         .unwrap();
@@ -1390,7 +1566,7 @@ mod tests {
     #[test]
     fn registration_esp_boots_testos_and_replaces_old_content() {
         let root = temp_dir("register");
-        assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, None).unwrap();
+        assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
         let esp = assemble_testos_esp(&root, b"testos").unwrap();
         assert_eq!(
             fs::read(esp.join("EFI/BOOT/BOOTX64.EFI")).unwrap(),

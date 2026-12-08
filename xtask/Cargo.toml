@@ -15,8 +15,7 @@ silex-arch = { path = "../lib/arch" }
 silex-tsc = { path = "../lib/tsc" }
 silex-boot-info = { path = "../lib/boot-info" }
 silex-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
-
-[dev-dependencies]
+silex-bootimg = { path = "../lib/bootimg" }
 silex-elf = { path = "../lib/elf" }
 
 [lints]

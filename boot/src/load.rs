@@ -1,10 +1,13 @@
-//! Lecture du noyau (`KERNEL_PATH`) et chargement de ses segments.
+//! Lecture du noyau (`KERNEL_PATH`) et de l'image de démarrage
+//! (`BOOT_IMAGE_PATH`), chargement des segments du noyau.
 
 use core::ptr::NonNull;
 
 use silex_arch::PAGE_SIZE;
 
-use silex_boot_info::{KERNEL_BASE, KERNEL_PATH, KERNEL_STACK_GUARD, KERNEL_STACK_TOP};
+use silex_boot_info::{
+    BOOT_IMAGE_PATH, KERNEL_BASE, KERNEL_PATH, KERNEL_STACK_GUARD, KERNEL_STACK_TOP,
+};
 use silex_elf::Segment;
 use silex_paging::{
     FrameAllocator, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, plan_segment,
@@ -16,7 +19,8 @@ use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use crate::BootError;
 use crate::memory::{LoadGuard, allocate_pages, page_count};
 
-/// Contenu du fichier noyau, dans des pages `LOADER_DATA` à libérer.
+/// Contenu d'un fichier lu, dans des pages `LOADER_DATA` rendues au
+/// firmware à la destruction, sauf après [`KernelFile::keep`].
 pub struct KernelFile {
     start: NonNull<u8>,
     len: usize,
@@ -29,6 +33,19 @@ impl KernelFile {
         // dont les `len` premiers octets ont été remplis par la lecture ; elles
         // restent allouées tant que `self` existe.
         unsafe { core::slice::from_raw_parts(self.start.as_ptr(), self.len) }
+    }
+
+    /// Garde les pages pour le noyau (elles restent `LOADER_DATA`, donc
+    /// `Loader`, réservées) : adresse physique et longueur, (0, 0) pour un
+    /// fichier vide.
+    pub fn keep(self) -> (u64, u64) {
+        let kept = if self.pages == 0 {
+            (0, 0)
+        } else {
+            (self.start.as_ptr() as u64, self.len as u64)
+        };
+        core::mem::forget(self);
+        kept
     }
 }
 
@@ -46,9 +63,27 @@ impl Drop for KernelFile {
 /// Lit le noyau (`KERNEL_PATH`, `\silex\kernel.elf`) sur le volume d'où
 /// le chargeur a démarré.
 pub fn read_kernel_file() -> Result<KernelFile, BootError> {
-    // UTF-16 de `KERNEL_PATH`, zéro final compris.
-    let mut path_buf = [0u16; KERNEL_PATH.len() + 1];
-    let path = CStr16::from_str_with_buf(KERNEL_PATH, &mut path_buf)
+    read_file(KERNEL_PATH)
+}
+
+/// Lit l'image de démarrage (`BOOT_IMAGE_PATH`, `\silex\boot.img`) ;
+/// `None` si elle est introuvable (le noyau refusera de continuer sans
+/// `init`). Le chargeur ne la valide pas : le noyau le fait.
+pub fn read_boot_image() -> Result<Option<KernelFile>, BootError> {
+    match read_file(BOOT_IMAGE_PATH) {
+        Ok(file) => Ok(Some(file)),
+        Err(BootError::KernelNotFound) => Ok(None),
+        Err(BootError::KernelUnreadable) => Err(BootError::BootImageUnreadable),
+        Err(err) => Err(err),
+    }
+}
+
+/// Lit le fichier `path` du volume du chargeur ; `KernelNotFound` s'il
+/// est introuvable, `KernelUnreadable` si la lecture échoue.
+fn read_file(path_str: &str) -> Result<KernelFile, BootError> {
+    // UTF-16 du chemin, zéro final compris.
+    let mut path_buf = [0u16; 64];
+    let path = CStr16::from_str_with_buf(path_str, &mut path_buf)
         .map_err(|_| BootError::KernelNotFound)?;
     let mut fs =
         boot::get_image_file_system(boot::image_handle()).map_err(|_| BootError::KernelNotFound)?;
