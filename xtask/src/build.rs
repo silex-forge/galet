@@ -605,17 +605,63 @@ pub fn verify_plain_esp(esp_dir: &Path, boot: &[u8], kernel: &[u8]) -> io::Resul
     Ok(())
 }
 
-/// Fichiers du dépôt joints à l'archive de `dist`, à côté de l'ESP.
-pub const DIST_FILES: [&str; 5] = [
+/// Fichiers du dépôt joints à l'archive de `dist`, à côté de l'ESP : les
+/// licences et le `NOTICE` qui les accompagne (ressources tierces), les
+/// notes et la liste des dépendances.
+pub const DIST_FILES: [&str; 6] = [
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    "NOTICE",
     "README.md",
     "CHANGELOG.md",
     "docs/dependencies.md",
 ];
-/// Dossiers du dépôt joints en entier à l'archive de `dist` : le manuel,
-/// la conception et les plans, que le README cite.
+/// Dossiers du dépôt dont l'archive de `dist` reprend les fichiers suivis
+/// par git : le manuel, la conception et les plans, que le README cite.
+/// Un fichier ignoré ou non suivi (pages de maquettes générées, par
+/// exemple) n'entre jamais dans l'archive.
 pub const DIST_DIRS: [&str; 3] = ["docs/manual", "docs/design", "docs/plans"];
+
+/// Chemins de la sortie de `git ls-files -z` : chacun terminé par un octet
+/// nul, sans guillemets ni échappement (`-z`). Un chemin qui n'est pas de
+/// l'UTF-8 est converti avec remplacement : `tar` ne le trouve alors pas,
+/// et l'archive échoue au lieu d'omettre le fichier.
+pub fn parse_ls_files(output: &[u8]) -> Vec<String> {
+    output
+        .split(|&b| b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect()
+}
+
+/// Fichiers suivis par git sous les dossiers [`DIST_DIRS`] du dépôt
+/// `root`, triés ; erreur si `git` échoue (pas un dépôt) ou si un dossier
+/// n'a aucun fichier suivi.
+fn tracked_dist_files(root: &Path) -> io::Result<Vec<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--"])
+        .args(DIST_DIRS)
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "git ls-files a échoué dans {}",
+            root.display()
+        )));
+    }
+    let mut files = parse_ls_files(&output.stdout);
+    files.sort();
+    for dir in DIST_DIRS {
+        if !files.iter().any(|f| f.starts_with(&format!("{dir}/"))) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("aucun fichier suivi dans {dir}"),
+            ));
+        }
+    }
+    Ok(files)
+}
 
 /// Date (secondes depuis 1970) donnée à chaque entrée de l'archive
 /// d'après `git_output`, sortie de `git log -1 --format=%ct` : la date du
@@ -656,12 +702,14 @@ fn relative_links(markdown: &str) -> Vec<&str> {
 }
 
 /// Commande `tar` (GNU) qui crée l'archive de `dist` (voir
-/// `create_archive`), lancée depuis la racine de l'espace de travail.
+/// `create_archive`), lancée depuis la racine de l'espace de travail, avec
+/// les fichiers suivis `tracked` des dossiers [`DIST_DIRS`] (chemins
+/// relatifs à `root`, sans les dossiers eux-mêmes).
 /// L'archive est reproductible et anonyme : entrées triées par nom,
 /// propriétaire et groupe 0 sans nom, date `mtime` pour toutes, droits
 /// fixés (`u=rwX,go=rX`, sans dépendre du `umask`), et `gzip -n`, qui
 /// n'écrit ni nom ni date dans l'en-tête compressé.
-fn tar_command(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> Command {
+fn tar_command(archive: &Path, esp: &Path, root: &Path, tracked: &[String], mtime: u64) -> Command {
     let mut cmd = root_command("tar");
     cmd.args([
         "--sort=name",
@@ -681,15 +729,17 @@ fn tar_command(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> Command {
     .arg("-C")
     .arg(root)
     .args(DIST_FILES)
-    .args(DIST_DIRS);
+    .args(tracked);
     cmd
 }
 
 /// Crée l'archive `archive` (tar compressé par gzip, reproductible : voir
 /// `tar_command`, chaque entrée datée `mtime`) : l'arborescence de l'ESP
-/// `esp` à la racine, puis, depuis le dépôt `root`, les fichiers
-/// [`DIST_FILES`] et les dossiers [`DIST_DIRS`] sous leurs chemins
-/// relatifs. Un fichier manquant est une erreur avant toute écriture.
+/// `esp` à la racine, puis, depuis le dépôt git `root`, les fichiers
+/// [`DIST_FILES`] et les fichiers suivis des dossiers [`DIST_DIRS`], sous
+/// leurs chemins relatifs. Un fichier manquant, un dossier sans fichier
+/// suivi ou un `root` qui n'est pas un dépôt git est une erreur avant
+/// toute écriture.
 pub fn create_archive(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> io::Result<()> {
     for file in DIST_FILES {
         if !root.join(file).is_file() {
@@ -707,7 +757,8 @@ pub fn create_archive(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> io
             ));
         }
     }
-    let status = tar_command(archive, esp, root, mtime).status()?;
+    let tracked = tracked_dist_files(root)?;
+    let status = tar_command(archive, esp, root, &tracked, mtime).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -979,6 +1030,7 @@ mod tests {
             Path::new("/a.tar.gz"),
             Path::new("/esp"),
             Path::new("/repo"),
+            &[],
             0,
         );
         assert_eq!(tar.get_current_dir(), Some(workspace_root().as_path()));
@@ -1030,8 +1082,25 @@ mod tests {
         files
     }
 
-    /// Dépôt factice : chaque fichier de [`DIST_FILES`], un fichier dans
-    /// chaque dossier de [`DIST_DIRS`], et une ESP ; rend (racine, ESP).
+    /// Exécute `git` dans `dir` (identité fixée : aucune configuration
+    /// globale requise) et exige sa réussite.
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=silex", "-c", "user.email=silex@localhost"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// Page générée, ignorée par git, laissée dans `docs/design` du dépôt
+    /// factice : les outils de conception du bureau en produisent de telles.
+    const STRAY: &str = "docs/design/mockups/stray.html";
+
+    /// Dépôt git factice : chaque fichier de [`DIST_FILES`] et un fichier
+    /// dans chaque dossier de [`DIST_DIRS`], tous suivis et validés ; une
+    /// page ignorée par git ([`STRAY`]) ; et une ESP. Rend (racine, ESP).
     fn dist_fixture(name: &str) -> (PathBuf, PathBuf) {
         let root = temp_dir(name);
         for file in DIST_FILES {
@@ -1044,6 +1113,16 @@ mod tests {
             fs::write(root.join(dir).join("page.html"), dir).unwrap();
         }
         fs::write(root.join("docs/manual/style.css"), "css").unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "/esp/\n/*.tar.gz\n/docs/design/mockups/\n",
+        )
+        .unwrap();
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "--quiet", "-m", "initial"]);
+        fs::create_dir_all(root.join(STRAY).parent().unwrap()).unwrap();
+        fs::write(root.join(STRAY), "générée").unwrap();
         let esp = assemble_esp(
             &root.join("esp"),
             b"boot",
@@ -1067,6 +1146,7 @@ mod tests {
                 "EFI/BOOT/BOOTX64.EFI",
                 "LICENSE-APACHE",
                 "LICENSE-MIT",
+                "NOTICE",
                 "README.md",
                 "docs/dependencies.md",
                 "docs/design/page.html",
@@ -1085,6 +1165,7 @@ mod tests {
             Path::new("/a.tar.gz"),
             Path::new("/esp"),
             Path::new("/repo"),
+            &["docs/manual/index.html".to_string()],
             1234,
         );
         let args: Vec<String> = tar
@@ -1144,6 +1225,32 @@ mod tests {
         create_archive(&second, &esp, &root, 42).unwrap();
         assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ignored_files_of_the_archived_directories_stay_out_and_change_nothing() {
+        let (root, esp) = dist_fixture("dist-ignored");
+        let with_stray = root.join("with.tar.gz");
+        create_archive(&with_stray, &esp, &root, 42).unwrap();
+        assert!(
+            !archived_files(&with_stray).iter().any(|f| f == STRAY),
+            "{STRAY} archivé"
+        );
+        // Sans la page ignorée : exactement les mêmes octets.
+        fs::remove_file(root.join(STRAY)).unwrap();
+        let without = root.join("without.tar.gz");
+        create_archive(&without, &esp, &root, 42).unwrap();
+        assert_eq!(fs::read(&with_stray).unwrap(), fs::read(&without).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tracked_files_are_read_from_git_ls_files() {
+        assert_eq!(
+            parse_ls_files(b"docs/a.html\0docs/b c.css\0"),
+            ["docs/a.html", "docs/b c.css"]
+        );
+        assert!(parse_ls_files(b"").is_empty());
     }
 
     #[test]
