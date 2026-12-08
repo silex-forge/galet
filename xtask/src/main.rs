@@ -695,6 +695,37 @@ mod tests {
         assert!(err.to_string().contains("debug-syscalls"), "{err}");
     }
 
+    /// Relecture du jalon 1.5 (noyau, M7) : toute fonctionnalité du noyau
+    /// est de test et implique `test-build`, qui pose la marque refusée par
+    /// `dist` (`bench` et les `selftest-*` n'en avaient pas).
+    #[test]
+    fn every_kernel_feature_implies_the_test_build_marker() {
+        let manifest = include_str!("../../kernel/Cargo.toml");
+        let features = manifest
+            .split("[features]")
+            .nth(1)
+            .expect("section [features]");
+        let features = features.split("\n[").next().unwrap_or(features);
+        let mut seen = 0;
+        for line in features.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (name, deps) = line.split_once('=').expect("fonctionnalité");
+            if name.trim() == "test-build" {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                deps.contains("\"test-build\""),
+                "{} sans test-build",
+                name.trim()
+            );
+        }
+        assert!(seen > 20, "{seen} fonctionnalités lues");
+    }
+
     #[test]
     fn dist_accepts_a_clean_working_tree() {
         assert_eq!(dirty_tree_refusal(&[]), Ok(()));

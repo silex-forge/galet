@@ -160,10 +160,10 @@ pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
 }
 
 /// Début de la marque qu'un noyau compilé avec une fonctionnalité de test
-/// porte dans ses données : une protection changée (`test-kpti-on`,
-/// `test-kpti-off` : `kernel/src/features.rs`, `TEST_BUILD`) ou les appels
-/// de développement (`debug-syscalls` : `kernel/src/dispatch.rs`,
-/// `DEBUG_BUILD`).
+/// porte dans ses données : toute fonctionnalité du noyau implique
+/// `test-build` (`kernel/src/features.rs`, `TEST_BUILD`) ; les appels de
+/// développement ont en plus la leur (`debug-syscalls` :
+/// `kernel/src/dispatch.rs`, `DEBUG_BUILD`).
 pub const TEST_BUILD_MARKER: &[u8] = b"SILEX-TEST-BUILD: ";
 
 /// Fonctionnalité des appels de développement (`debug_write`), ajoutée à
@@ -178,7 +178,7 @@ pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
         .any(|w| w == TEST_BUILD_MARKER)
     {
         return Err(io::Error::other(format!(
-            "{name} est compilé avec une fonctionnalité de test (test-kpti-on, test-kpti-off, debug-syscalls)"
+            "{name} est compilé avec une fonctionnalité de test (selftest-*, bench, test-kpti-on, test-kpti-off, debug-syscalls)"
         )));
     }
     Ok(())
@@ -1593,6 +1593,26 @@ mod tests {
         );
         assert!(!esp.join("silex").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Relecture du jalon 1.5 (noyau, M2) : chaque `stac` du noyau construit
+    /// (copies utilisateur) est suivi de `lfence`, barrière spéculative
+    /// après le contrôle de plage.
+    #[test]
+    fn every_stac_of_the_kernel_is_followed_by_lfence() {
+        const STAC: [u8; 3] = [0x0F, 0x01, 0xCB];
+        const LFENCE: [u8; 3] = [0x0F, 0xAE, 0xE8];
+        let bytes = build_kernel(&[]).unwrap();
+        let stacs: Vec<usize> = bytes
+            .windows(3)
+            .enumerate()
+            .filter(|(_, w)| *w == STAC)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!stacs.is_empty(), "aucun stac");
+        for i in stacs {
+            assert_eq!(bytes[i + 3..i + 6], LFENCE, "stac à {i:#x} sans lfence");
+        }
     }
 
     /// Compile le noyau : lent la première fois.
