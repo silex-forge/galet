@@ -149,6 +149,16 @@ fn boot() -> Result<Infallible, BootError> {
     // Plus aucun échec possible : tout ce qui a été alloué revient au noyau.
     guard.keep();
     let (image_phys, boot_image_len) = boot_image.map_or((0, 0), load::KernelFile::keep);
+    // Image annoncée sur une page `Loader` du noyau (scénarios
+    // `bootimg-over-*`), que le noyau doit refuser.
+    let (image_phys, boot_image_len) = if cfg!(feature = "selftest-bootimg-over-bootinfo") {
+        let regions = handoff.regions_virt() as u64;
+        (regions - PHYS_OFFSET - size_of::<BootInfo>() as u64, 4096)
+    } else if cfg!(feature = "selftest-bootimg-over-tables") {
+        (root.as_u64(), 4096)
+    } else {
+        (image_phys, boot_image_len)
+    };
     let boot_image = if image_phys == 0 {
         0
     } else {

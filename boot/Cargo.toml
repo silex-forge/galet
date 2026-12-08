@@ -52,6 +52,14 @@ selftest-outside-physmap = []
 # noyau qu'à travers sa fenêtre temporaire, comme sur une machine dont le
 # micrologiciel les laisse en mémoire réservée (scénario `acpi-reserved`).
 selftest-acpi-reserved = []
+# Image de démarrage annoncée sur la page du `BootInfo` (mémoire `Loader`
+# elle aussi) : le noyau la refuse (`boot image: overlaps the boot info`,
+# scénario `bootimg-over-bootinfo`).
+selftest-bootimg-over-bootinfo = []
+# Image de démarrage annoncée sur la table racine du noyau : le noyau la
+# refuse (`boot image: overlaps the kernel page tables`, scénario
+# `bootimg-over-tables`).
+selftest-bootimg-over-tables = []
 
 [dependencies]
 silex-arch = { path = "../lib/arch" }

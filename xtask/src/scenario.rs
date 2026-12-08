@@ -695,6 +695,45 @@ fn cpu_refusal(
 /// Ligne du contrôle de la vue utilisateur des tables isolées (jalon 1.5).
 pub const KPTI_VIEW_LINE: &str = "kpti: user view holds ";
 
+/// Image de démarrage annoncée par le chargeur sur une page `Loader` du
+/// noyau (`what` : `bootinfo`, page du `BootInfo` ; `tables`, table
+/// racine) : le noyau la refuse avant toute lecture. Les segments et la
+/// pile du noyau sont des régions `Kernel`, déjà refusées par le contrôle
+/// des régions.
+fn bootimg_over(name: &'static str, what: &str, version: &str) -> Scenario {
+    let (feature, refusal): (&'static [&'static str], &str) = if what == "bootinfo" {
+        (
+            &["selftest-bootimg-over-bootinfo"],
+            "panic: boot image: overlaps the boot info",
+        )
+    } else {
+        (
+            &["selftest-bootimg-over-tables"],
+            "panic: boot image: overlaps the kernel page tables",
+        )
+    };
+    Scenario {
+        name,
+        purpose: "une image de démarrage annoncée sur la mémoire Loader du noyau lui-même est refusée",
+        kernel_features: &[],
+        boot_features: feature,
+        kernel_image: KernelImage::Built,
+        expects: vec![contains(&format!("silex {version}")), contains(refusal)],
+        exit_code: Some(EXIT_FAILURE),
+        forbids_before_input: &[],
+        forbids: vec![BOOTIMG_LINE, HEAP_OK, "bad boot image magic"],
+        testos: None,
+        input: vec![],
+        max_count: &[],
+        memory_mib: MEMORY_MIB,
+        cpu_flags: &[],
+        slow: false,
+        serial: false,
+        timeout: None,
+        wall: None,
+    }
+}
+
 /// Démarrage complet avec un mode des tables du noyau imposé par la
 /// fonctionnalité `feature` (et `flags` ajoutés au processeur de QEMU) :
 /// la ligne `cpu: kpti …` attendue, le contrôle de la vue utilisateur en
@@ -1646,6 +1685,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             timeout: None,
             wall: None,
         },
+        bootimg_over("bootimg-over-bootinfo", "bootinfo", version),
+        bootimg_over("bootimg-over-tables", "tables", version),
         kpti_scenario(
             "kpti-on",
             &["test-kpti-on"],
@@ -2562,7 +2603,7 @@ mod tests {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
         assert_eq!(count(Package::Kernel), 15);
-        assert_eq!(count(Package::Boot), 9);
+        assert_eq!(count(Package::Boot), 11);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2612,6 +2653,8 @@ mod tests {
                 "no-xsave",
                 "invalid-init",
                 "corrupt-boot-image",
+                "bootimg-over-bootinfo",
+                "bootimg-over-tables",
                 "kpti-on",
                 "kpti-nopcid",
                 "kpti-off",
@@ -3079,6 +3122,8 @@ mod tests {
                 "unmapped" => &["selftest-unmapped"],
                 "outside-physmap" => &["selftest", "selftest-outside-physmap"],
                 "acpi-reserved" => &["selftest-acpi-reserved"],
+                "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
+                "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
