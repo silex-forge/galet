@@ -76,10 +76,17 @@ fn cargo_args(command: &[&str], target_dir: &Path, rest: &[&str]) -> Vec<String>
     args
 }
 
-/// `cargo clippy --locked --target-dir <dir> -p <package> --target <target>
-/// -- -D warnings`.
-fn clippy_target(name: &'static str, packages: &[&str], target: &str, target_dir: &Path) -> Step {
+/// `cargo clippy --locked --target-dir <dir> -p <package> [--features
+/// <features>] --target <target> -- -D warnings`.
+fn clippy_target(
+    name: &'static str,
+    packages: &[&str],
+    features: &[&str],
+    target: &str,
+    target_dir: &Path,
+) -> Step {
     let mut tail: Vec<&str> = packages.iter().flat_map(|p| ["-p", p]).collect();
+    tail.extend(features.iter().flat_map(|f| ["--features", f]));
     tail.extend(["--target", target, "--", "-D", "warnings"]);
     Step {
         name,
@@ -266,6 +273,8 @@ fn clippy_kernel_step(target_dir: &Path) -> Step {
             crate::changed::USER_SYS,
             crate::changed::USER_INIT,
         ],
+        // Le module des mesures n'existe qu'avec `bench`, inerte sinon.
+        &["silex-kernel/bench"],
         "x86_64-unknown-none",
         target_dir,
     )
@@ -275,6 +284,7 @@ fn clippy_boot_step(target_dir: &Path) -> Step {
     clippy_target(
         "clippy-boot",
         &[crate::changed::BOOT],
+        &[],
         "x86_64-unknown-uefi",
         target_dir,
     )
@@ -284,6 +294,7 @@ fn clippy_testos_step(target_dir: &Path) -> Step {
     clippy_target(
         "clippy-testos",
         &[crate::changed::TESTOS],
+        &[],
         "x86_64-unknown-uefi",
         target_dir,
     )

@@ -130,6 +130,23 @@ pub const CPU_LINE: Expect = Expect::AtLeastEnding {
     end: " bytes",
 };
 
+/// Ligne de `bench` : `bench: null call <n> ns, thread switch <n> ns,
+/// process switch <n> ns`.
+pub const BENCH_LINE: Expect = Expect::NumbersIn(&[
+    ("bench: null call ", 1, BENCH_MAX_CALL_NS),
+    (" ns, thread switch ", 1, BENCH_MAX_SWITCH_NS),
+    (" ns, process switch ", 1, BENCH_MAX_SWITCH_NS),
+]);
+/// Bornes larges des mesures de `bench` (avec ou sans KVM) : une mesure
+/// nulle ou absurde échoue ; les valeurs se lisent dans la sortie.
+pub const BENCH_MAX_CALL_NS: u64 = 100_000;
+pub const BENCH_MAX_SWITCH_NS: u64 = 1_000_000;
+/// Coût des primitives spéculatives (fonctionnalité `bench`) : chacune en
+/// ns ou `absent` ; `cr3` toujours mesuré.
+pub const SPEC_COST_LINE: Expect = Expect::AtLeast {
+    text: ", cr3 ",
+    min: 1,
+};
 /// Ligne du scénario `budget` : `budget: <n> ms of cpu in 1000 ms,
 /// throttled <k> times`. 20 ms par 100 ms pendant 1 s : 200 ms attendues ;
 /// budget ignoré, `n` ≈ 1000 ; groupe jamais rendu, `n` ≤ 20. Une mise en
@@ -959,6 +976,29 @@ fn budget_scenario(
         serial: true,
         timeout: None,
         wall: None,
+    }
+}
+
+/// Mesures (fonctionnalité `bench`) dans le mode des tables du noyau de
+/// `features` : coût des primitives spéculatives, puis appel nul et
+/// changements de fil et de processus mesurés par `init` ; seule sur le
+/// banc (mesure liée au temps).
+fn bench_scenario(
+    name: &'static str,
+    features: &'static [&'static str],
+    kpti: &'static str,
+) -> Scenario {
+    Scenario {
+        name,
+        purpose: "mesures : primitives spéculatives, appel nul, changements de fil et de processus",
+        expects: vec![
+            contains(kpti),
+            SPEC_COST_LINE,
+            contains(INIT_HELLO),
+            BENCH_LINE,
+        ],
+        kernel_features: features,
+        ..budget_scenario(name, features, kpti)
     }
 }
 
@@ -2011,6 +2051,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             &["selftest-budget", "test-kpti-on"],
             "cpu: kpti on (",
         ),
+        bench_scenario("bench", &["bench"], KPTI_LINE),
+        bench_scenario("bench-kpti", &["bench", "test-kpti-on"], "cpu: kpti on ("),
+        bench_scenario(
+            "bench-flat",
+            &["bench", "test-kpti-off"],
+            "cpu: kpti off (forced)",
+        ),
         budget_scenario(
             "budget-flat",
             &["selftest-budget", "test-kpti-off"],
@@ -2886,7 +2933,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 22);
+        assert_eq!(count(Package::Kernel), 25);
         assert_eq!(count(Package::Boot), 11);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2950,6 +2997,9 @@ mod tests {
                 "tick-wall",
                 "budget",
                 "budget-kpti",
+                "bench",
+                "bench-kpti",
+                "bench-flat",
                 "budget-flat",
                 "big-memory",
                 "watchdog"
@@ -2988,6 +3038,24 @@ mod tests {
             format!("{out}BdsDxe: starting Boot0002\nSilex boot menu\ninit: all checks passed\n");
         let err = verdict(&s, &rebooted, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("BdsDxe: starting"), "{err}");
+    }
+
+    #[test]
+    fn bench_lines_need_measures_within_their_bounds() {
+        let line = |c: u64, t: u64, p: u64| {
+            format!("bench: null call {c} ns, thread switch {t} ns, process switch {p} ns")
+        };
+        assert!(BENCH_LINE.matches(&line(93, 348, 609)));
+        assert!(BENCH_LINE.matches(&line(BENCH_MAX_CALL_NS, 1, BENCH_MAX_SWITCH_NS)));
+        for (c, t, p) in [(0, 348, 609), (93, 0, 609), (93, 348, 0), (100_001, 1, 1)] {
+            assert!(!BENCH_LINE.matches(&line(c, t, p)), "{c} {t} {p}");
+        }
+        assert!(!BENCH_LINE.matches(&line(1, 1, BENCH_MAX_SWITCH_NS + 1)));
+        let cost = "spec: cost ibpb absent, verw absent, cr3 61 ns, ibrs absent";
+        assert!(SPEC_COST_LINE.matches(cost));
+        assert!(
+            !SPEC_COST_LINE.matches("spec: cost ibpb absent, verw absent, cr3 0 ns, ibrs absent")
+        );
     }
 
     #[test]
