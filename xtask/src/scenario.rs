@@ -50,6 +50,9 @@ pub enum Expect {
     EndsWith { texts: Vec<String>, end: String },
     /// Une ligne `frames: <n> free of <m>` avec `min <= n <= m <= max`.
     Frames { min: u64, max: u64 },
+    /// Une ligne où chaque texte est suivi immédiatement d'un nombre de sa
+    /// plage `[min, max]`.
+    NumbersIn(&'static [(&'static str, u64, u64)]),
 }
 
 impl Expect {
@@ -69,6 +72,9 @@ impl Expect {
             }
             Self::Frames { min, max } => frame_counts(line)
                 .is_some_and(|(free, total)| *min <= free && free <= total && total <= *max),
+            Self::NumbersIn(parts) => parts.iter().all(|(text, min, max)| {
+                number_after(line, text).is_some_and(|n| (*min..=*max).contains(&n))
+            }),
         }
     }
 
@@ -93,6 +99,13 @@ impl Expect {
             Self::Frames { min, max } => {
                 format!("« {FRAMES}<n> free of <m> » avec {min} <= n <= m <= {max}")
             }
+            Self::NumbersIn(parts) => {
+                let parts: Vec<String> = parts
+                    .iter()
+                    .map(|(text, min, max)| format!("« {text}<n> » avec {min} <= n <= {max}"))
+                    .collect();
+                format!("une ligne avec {}", parts.join(" et "))
+            }
         }
     }
 }
@@ -116,6 +129,16 @@ pub const CPU_LINE: Expect = Expect::AtLeastEnding {
     min: 576,
     end: " bytes",
 };
+
+/// Ligne du scénario `budget` : `budget: <n> ms of cpu in 1000 ms,
+/// throttled <k> times`. 20 ms par 100 ms pendant 1 s : 200 ms attendues ;
+/// budget ignoré, `n` ≈ 1000 ; groupe jamais rendu, `n` ≤ 20. Une mise en
+/// attente par période au moins (dix périodes, les deux bords exceptés).
+pub const BUDGET_LINE: Expect = Expect::NumbersIn(&[
+    ("budget: ", 150, 260),
+    (" ms of cpu in ", 1000, 1000),
+    (" ms, throttled ", 8, u64::MAX),
+]);
 
 /// Début de la ligne du noyau qui compte les trames de l'allocateur :
 /// `frames: <n> free of <m>`.
@@ -1898,6 +1921,27 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }),
         },
         Scenario {
+            name: "budget",
+            purpose: "budget de processeur : une sonde à 20 ms par 100 ms tourne 1 s d'horloge, son temps et ses mises en attente bornés",
+            kernel_features: &["selftest-budget"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![contains(INIT_HELLO), BUDGET_LINE],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["FAILED"],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            // Mesure liée au temps : seul sur le banc.
+            serial: true,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
             name: "big-memory",
             purpose: "8 Gio de mémoire : métadonnées de l'allocateur de trames et projection physique à cette taille",
             kernel_features: &[],
@@ -2293,6 +2337,24 @@ mod tests {
         // Plus de trames que 8 Gio n'en contiennent : incohérent.
         let too_many = output.replace("2087673 free of 2087673", "2097153 free of 2097153");
         assert!(check_output(&too_many, &s.expects).is_err());
+    }
+
+    #[test]
+    fn budget_scenario_bounds_the_cpu_time_and_the_waits_and_runs_alone() {
+        let s = named("budget");
+        assert!(s.serial);
+        assert_eq!(s.kernel_features, ["selftest-budget"]);
+        let line =
+            |n: u64, k: u64| format!("budget: {n} ms of cpu in 1000 ms, throttled {k} times");
+        assert!(BUDGET_LINE.matches(&line(200, 10)));
+        assert!(BUDGET_LINE.matches(&line(150, 8)));
+        assert!(BUDGET_LINE.matches(&line(260, 8)));
+        for (n, k) in [(149, 10), (261, 10), (1000, 0), (200, 7), (20, 10)] {
+            assert!(!BUDGET_LINE.matches(&line(n, k)), "{n} {k}");
+        }
+        assert!(!BUDGET_LINE.matches("budget: 200 ms of cpu in 999 ms, throttled 10 times"));
+        assert!(!BUDGET_LINE.matches("budget: ms of cpu in 1000 ms, throttled 10 times"));
+        assert!(BUDGET_LINE.describe().contains("150 <= n <= 260"));
     }
 
     #[test]
@@ -2748,7 +2810,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 19);
+        assert_eq!(count(Package::Kernel), 20);
         assert_eq!(count(Package::Boot), 11);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2810,6 +2872,7 @@ mod tests {
                 "seal-alias",
                 "acpi-reserved",
                 "tick-wall",
+                "budget",
                 "big-memory",
                 "watchdog"
             ]
