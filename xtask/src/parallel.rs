@@ -2,6 +2,7 @@
 //! et compte rendu dans l'ordre demandé, quel que soit l'ordre de fin.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -9,9 +10,26 @@ use std::thread;
 /// Variable d'environnement du nombre de scénarios exécutés en même temps.
 pub const ENV_TEST_JOBS: &str = "SILEX_TEST_JOBS";
 
-/// Nombre de scénarios exécutés en même temps par défaut, pour `cores`
-/// cœurs disponibles : deux par cœur ; un seul si le nombre de cœurs est
-/// inconnu (0).
+/// Plafond du nombre de tâches par défaut. Mesuré en 0.3.5 sur 16 cœurs
+/// (suite de 37 scénarios, avec KVM / sans KVM) : 8 tâches 18,0 s /
+/// 14,7 s, 16 tâches 12,9 s / 10,5 s, 32 tâches 10,8 s / 10,0 s, 48
+/// tâches 11,7 s / 10,5 s. Au-delà de 32, rien de gagné : la suite dure
+/// alors le temps de son plus long scénario.
+pub const MAX_DEFAULT_JOBS: usize = 32;
+
+/// Mémoire de l'hôte qu'une machine virtuelle de `memory_mib` Mio peut
+/// prendre : sa mémoire entière (un scénario comme `oom` la touche toute)
+/// et 128 Mio pour QEMU et OVMF. Mesuré en 0.3.5 : 170 Mio au plus par
+/// machine de 256 Mio pendant la suite (RSS), la marge est large.
+pub const fn vm_footprint_mib(memory_mib: u64) -> u64 {
+    memory_mib + 128
+}
+
+/// Nombre de scénarios exécutés en même temps par défaut : deux par cœur
+/// (`cores`, `None` si inconnu : un seul scénario), au plus autant de
+/// machines de `vm_mib` Mio que la mémoire disponible `available_mib` en
+/// contient (`None` si inconnue : pas de borne), au plus
+/// [`MAX_DEFAULT_JOBS`], au moins un.
 ///
 /// Une machine virtuelle passe l'essentiel de son temps à attendre (délais
 /// de grâce, compte à rebours, touches), avec KVM comme en émulation (TCG).
@@ -31,9 +49,39 @@ pub const ENV_TEST_JOBS: &str = "SILEX_TEST_JOBS";
 /// tout en laissant de la marge aux scénarios sensibles au temps. L'ancienne
 /// règle (la moitié des cœurs) donnait une seule tâche sur 2 cœurs, quatre
 /// fois plus lente. Suite stable à cette règle : 5 exécutions de suite dans
-/// chacune des quatre configurations, toutes vertes.
-pub fn default_jobs(cores: usize) -> usize {
-    if cores == 0 { 1 } else { 2 * cores }
+/// chacune des quatre configurations, toutes vertes. La borne de mémoire
+/// évite qu'un hôte de beaucoup de cœurs et de peu de mémoire ne pagine
+/// (32 machines de 256 Mio et plus sur un hôte de 16 Gio).
+pub fn default_jobs(cores: Option<NonZeroUsize>, available_mib: Option<u64>, vm_mib: u64) -> usize {
+    let Some(cores) = cores else {
+        return 1;
+    };
+    let by_memory = available_mib.map_or(usize::MAX, |mib| {
+        usize::try_from(mib / vm_mib.max(1)).unwrap_or(usize::MAX)
+    });
+    (2 * cores.get()).min(by_memory).clamp(1, MAX_DEFAULT_JOBS)
+}
+
+/// Mémoire disponible de l'hôte, en Mio, lue dans le texte de
+/// `/proc/meminfo` (ligne `MemAvailable: <n> kB`) ; `None` si la ligne
+/// manque ou ne se lit pas.
+pub fn mem_available_mib(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    Some(kib / 1024)
+}
+
+/// [`default_jobs`] pour cet hôte : cœurs de `available_parallelism`,
+/// mémoire de `/proc/meminfo`, machines de `memory_mib` Mio.
+pub fn host_default_jobs(memory_mib: u64) -> usize {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
+    default_jobs(
+        thread::available_parallelism().ok(),
+        meminfo.as_deref().and_then(mem_available_mib),
+        vm_footprint_mib(memory_mib),
+    )
 }
 
 /// Nombre de tâches lu dans `raw`, valeur de `source` (`--jobs` ou
@@ -141,21 +189,58 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    /// Assez de mémoire pour ne pas compter.
+    const PLENTY: Option<u64> = Some(1 << 30);
+
+    fn cores(n: usize) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(n)
+    }
+
     #[test]
     fn twice_as_many_jobs_as_cores_run_scenarios_with_or_without_kvm() {
-        // Mesuré sur 2 et 4 cœurs (`taskset`), avec et sans KVM : voir la
-        // documentation de `default_jobs`.
-        assert_eq!(default_jobs(2), 4);
-        assert_eq!(default_jobs(4), 8);
-        assert_eq!(default_jobs(3), 6);
-        assert_eq!(default_jobs(16), 32);
+        // Mesuré sur 2 et 4 cœurs (`taskset`), avec et sans KVM, puis sur
+        // 16 : voir la documentation de `default_jobs`.
+        assert_eq!(default_jobs(cores(2), PLENTY, 384), 4);
+        assert_eq!(default_jobs(cores(4), PLENTY, 384), 8);
+        assert_eq!(default_jobs(cores(3), PLENTY, 384), 6);
+        assert_eq!(default_jobs(cores(16), PLENTY, 384), 32);
     }
 
     #[test]
     fn there_is_always_at_least_one_job() {
-        assert_eq!(default_jobs(1), 2);
-        // Nombre de cœurs inconnu : un seul scénario à la fois.
-        assert_eq!(default_jobs(0), 1);
+        assert_eq!(default_jobs(cores(1), PLENTY, 384), 2);
+        // Nombre de cœurs inconnu (`available_parallelism().ok()` vide,
+        // tel que `host_default_jobs` le passe) : un scénario à la fois.
+        assert_eq!(default_jobs(None, PLENTY, 384), 1);
+        // Mémoire presque épuisée : une tâche quand même.
+        assert_eq!(default_jobs(cores(16), Some(100), 384), 1);
+        assert_eq!(default_jobs(cores(16), Some(0), 384), 1);
+    }
+
+    #[test]
+    fn jobs_are_bounded_by_available_memory_and_a_measured_ceiling() {
+        // Chaque machine virtuelle compte sa mémoire et ce que QEMU et
+        // OVMF y ajoutent : 4 Gio disponibles, 384 Mio par machine.
+        assert_eq!(default_jobs(cores(16), Some(4096), 384), 10);
+        assert_eq!(default_jobs(cores(2), Some(4096), 384), 4);
+        // Mémoire inconnue : les cœurs seuls.
+        assert_eq!(default_jobs(cores(8), None, 384), 16);
+        // Au-delà de MAX_DEFAULT_JOBS, rien de gagné (mesuré sur 16
+        // cœurs).
+        assert_eq!(default_jobs(cores(64), PLENTY, 384), MAX_DEFAULT_JOBS);
+        assert_eq!(MAX_DEFAULT_JOBS, 32);
+        assert_eq!(vm_footprint_mib(256), 384);
+    }
+
+    #[test]
+    fn available_memory_is_read_from_proc_meminfo() {
+        let meminfo = "MemTotal:       16314420 kB\nMemFree:         1062740 kB\n\
+                       MemAvailable:   13275000 kB\nBuffers:          123 kB\n";
+        assert_eq!(mem_available_mib(meminfo), Some(12963));
+        assert_eq!(mem_available_mib("MemTotal: 1 kB\n"), None);
+        assert_eq!(mem_available_mib("MemAvailable: x kB\n"), None);
+        assert_eq!(mem_available_mib("MemAvailable: 2048 MB\n"), None);
+        assert_eq!(mem_available_mib(""), None);
     }
 
     #[test]

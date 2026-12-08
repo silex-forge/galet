@@ -507,10 +507,9 @@ fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
     let timeout = settings
         .timeout
         .unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS));
-    let jobs = jobs.or(settings.jobs).unwrap_or_else(|| {
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        parallel::default_jobs(cores)
-    });
+    let jobs = jobs
+        .or(settings.jobs)
+        .unwrap_or_else(|| parallel::host_default_jobs(u64::from(qemu::MEMORY_MIB)));
     let beside = selected.iter().filter(|s| s.slow && !s.serial).count();
     println!("{}", jobs_line(selected.len(), jobs, beside));
     // Toutes les variantes d'abord, en même temps : aucun scénario ne
