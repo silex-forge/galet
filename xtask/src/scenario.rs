@@ -454,6 +454,51 @@ pub fn wall_interval(
     Some(end.1.duration_since(stamps[start].1))
 }
 
+/// Début de la ligne des coûts mesurés par `quota-exhaust`.
+pub const COST_LINE: &str = "cost: object ";
+
+/// Bornes larges des coûts sous KVM (ns : création, recherche,
+/// destruction par poignée), dix fois les minimums de cinq tours relevés
+/// en 0.4.7 (6, 1 à 2, 3) : une régression d'un ordre de grandeur se
+/// voit, la charge d'une suite parallèle non (le noyau garde le minimum
+/// de cinq tours). Sans KVM (relevé : 71 à 83, 12, 20 à 21), les valeurs
+/// sont seulement rapportées : la traduction de TCG les rend sans rapport
+/// avec le matériel.
+pub const COST_BOUNDS_KVM: [u64; 3] = [60, 20, 30];
+
+/// Contrôle des coûts d'un scénario qui attend la ligne `cost:`, sous KVM
+/// seulement.
+pub fn check_costs(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), String> {
+    if !kvm || !scenario.expects.contains(&contains(COST_LINE)) {
+        return Ok(());
+    }
+    let line = output
+        .lines()
+        .find(|l| l.contains(COST_LINE))
+        .ok_or("ligne des coûts absente")?;
+    let values = [
+        number_after(line, COST_LINE),
+        number_after(line, " ns, lookup "),
+        number_after(line, " ns, destroy "),
+    ];
+    for ((value, bound), what) in values.into_iter().zip(COST_BOUNDS_KVM).zip([
+        "création",
+        "recherche",
+        "destruction par poignée",
+    ]) {
+        match value {
+            Some(v) if v <= bound => {}
+            Some(v) => {
+                return Err(format!(
+                    "coût de {what} : {v} ns, au-delà de {bound} ns sous KVM"
+                ));
+            }
+            None => return Err(format!("coût de {what} illisible : « {line} »")),
+        }
+    }
+    Ok(())
+}
+
 /// Contrôle de l'intervalle chronométré du scénario (`Scenario::wall`),
 /// s'il en a un.
 pub fn check_wall(
@@ -517,6 +562,20 @@ pub const MIN_FRAMES: u64 = 64;
 /// les trames libres minimales de `boot`, moins l'arène DMA (4 096 trames)
 /// et 1 024 pour la réserve du noyau, les métadonnées et les tables.
 pub const QUOTA_MIN_PAGES: u64 = MIN_BOOT_FRAMES - 4096 - 1024;
+
+/// Réserve du noyau au moins dans `quota-exhaust`, calculée ici sans le
+/// noyau : une page par tranche de 2 Mio des trames libres minimales de
+/// `boot`, 16 pages, 18 pour le seul processeur de QEMU. Une réserve mise
+/// à 0 (ou une formule réduite) dans le noyau échoue ici.
+pub const QUOTA_MIN_RESERVE: u64 = MIN_BOOT_FRAMES.div_ceil(512) + 16 + 18;
+
+/// Ligne de la réserve du noyau, restée intacte à l'épuisement du quota
+/// (le noyau panique s'il en manque une seule trame).
+pub const QUOTA_RESERVE_LINE: Expect = Expect::AtLeastEnding {
+    text: "quota: kernel reserve ",
+    min: QUOTA_MIN_RESERVE,
+    end: " frames kept",
+};
 
 /// Ligne du scénario `quota-exhaust`, écrite après le retour de tout.
 pub const QUOTA_LINE: Expect = Expect::AtLeastEnding {
@@ -1246,7 +1305,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(HEAP_OK),
                 contains(CAPS_OK),
-                contains("cost: object "),
+                contains(COST_LINE),
+                QUOTA_RESERVE_LINE,
                 QUOTA_LINE,
                 contains("boot: ok"),
             ],
@@ -1915,9 +1975,23 @@ mod tests {
         assert_eq!(s.kernel_features, ["selftest-quota"]);
         let line = |n: u64, end: &str| format!("quota: exhausted at {n}{end}\n");
         let cost = "cost: object 20 ns, lookup 2 ns, destroy 3 ns per handle\n";
-        let out = |l: &str| BOOT_OUT.replace("caps: ok\n", &format!("caps: ok\n{cost}{l}"));
+        let reserve = |n: u64| format!("quota: kernel reserve {n} frames kept\n");
+        let kept = reserve(QUOTA_MIN_RESERVE);
+        let out = |l: &str| {
+            BOOT_OUT.replace(
+                "caps: ok\n",
+                &format!("caps: ok\n{cost}{}{l}", reserve(QUOTA_MIN_RESERVE)),
+            )
+        };
         let ok = out(&line(QUOTA_MIN_PAGES, " pages, frames intact"));
         assert!(verdict(&s, &ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Réserve trop petite (mise à 0 dans le noyau), ou ligne absente.
+        let small = ok.replace(&kept, &reserve(QUOTA_MIN_RESERVE - 1));
+        assert!(verdict(&s, &small, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let zero = ok.replace(&kept, &reserve(0));
+        assert!(verdict(&s, &zero, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let none = ok.replace(&kept, "");
+        assert!(verdict(&s, &none, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         // Trop tôt (l'allocateur a manqué avant le quota) : refusé.
         let early = out(&line(QUOTA_MIN_PAGES - 1, " pages, frames intact"));
         assert!(verdict(&s, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
@@ -1928,6 +2002,29 @@ mod tests {
         assert!(verdict(&s, BOOT_OUT, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let blind = ok.replace(cost, "");
         assert!(verdict(&s, &blind, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
+    fn costs_are_bounded_under_kvm_and_only_reported_without_it() {
+        let s = named("quota-exhaust");
+        let out = |c: &str, l: &str, d: &str| {
+            format!("caps: ok\ncost: object {c} ns, lookup {l} ns, destroy {d} ns per handle\n")
+        };
+        assert!(check_costs(&s, &out("20", "2", "3"), true).is_ok());
+        assert!(check_costs(&s, &out("60", "20", "30"), true).is_ok());
+        for bad in [
+            out("61", "2", "3"),
+            out("20", "21", "3"),
+            out("20", "2", "31"),
+        ] {
+            assert!(check_costs(&s, &bad, true).is_err(), "{bad}");
+        }
+        assert!(check_costs(&s, &out("x", "2", "3"), true).is_err());
+        assert!(check_costs(&s, "caps: ok\n", true).is_err());
+        // Sans KVM : rapportées seulement.
+        assert!(check_costs(&s, &out("5000", "90", "400"), false).is_ok());
+        // Un scénario sans ligne de coûts n'est pas concerné.
+        assert!(check_costs(&named("boot"), "caps: ok\n", true).is_ok());
     }
 
     #[test]
