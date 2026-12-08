@@ -39,6 +39,9 @@ pub enum Expect {
     AtLeast { text: &'static str, min: u64 },
     /// Une ligne contenant chacun de ces textes.
     AllOf(Vec<String>),
+    /// Une ligne contenant chacun de `texts` et qui finit exactement par
+    /// `end` (une adresse attendue n'est pas le début d'une autre).
+    EndsWith { texts: Vec<String>, end: String },
     /// Une ligne `frames: <n> free of <m>` avec `min <= n <= m <= max`.
     Frames { min: u64, max: u64 },
 }
@@ -52,6 +55,9 @@ impl Expect {
             }
             Self::AtLeast { text, min } => number_after(line, text).is_some_and(|n| n >= *min),
             Self::AllOf(texts) => texts.iter().all(|text| line.contains(text)),
+            Self::EndsWith { texts, end } => {
+                line.ends_with(end.as_str()) && texts.iter().all(|text| line.contains(text))
+            }
             Self::Frames { min, max } => frame_counts(line)
                 .is_some_and(|(free, total)| *min <= free && free <= total && total <= *max),
         }
@@ -67,6 +73,10 @@ impl Expect {
             Self::AllOf(texts) => {
                 let texts: Vec<String> = texts.iter().map(|t| format!("« {t} »")).collect();
                 format!("une ligne avec {}", texts.join(" et "))
+            }
+            Self::EndsWith { texts, end } => {
+                let texts: Vec<String> = texts.iter().map(|t| format!("« {t} »")).collect();
+                format!("une ligne avec {}, finie par « {end} »", texts.join(" et "))
             }
             Self::Frames { min, max } => {
                 format!("« {FRAMES}<n> free of <m> » avec {min} <= n <= m <= {max}")
@@ -210,7 +220,9 @@ pub fn has_unexpected_panic(output: &str, expects: &[Expect]) -> bool {
     output.contains(PANIC)
         && !expects.iter().any(|e| match e {
             Expect::Contains(t) => t.contains(PANIC),
-            Expect::AllOf(texts) => texts.iter().any(|t| t.contains(PANIC)),
+            Expect::AllOf(texts) | Expect::EndsWith { texts, .. } => {
+                texts.iter().any(|t| t.contains(PANIC))
+            }
             _ => false,
         })
 }
@@ -669,10 +681,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains("paging: lower half unmapped"),
                 contains("lowhalf: probing"),
-                Expect::AllOf(vec![
-                    "panic: page fault at rip ".to_string(),
-                    ", error 0x0 (not present, read, supervisor), cr2 0x1000".to_string(),
-                ]),
+                Expect::EndsWith {
+                    texts: vec!["panic: page fault at rip ".to_string()],
+                    end: ", error 0x0 (not present, read, supervisor), cr2 0x1000".to_string(),
+                },
             ],
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
@@ -1202,11 +1214,11 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             &["selftest-page-fault"],
             vec![
                 contains("page-fault: reading 0xffffffffd1000000"),
-                Expect::AllOf(vec![
-                    "panic: page fault at rip ".to_string(),
-                    ", error 0x0 (not present, read, supervisor), cr2 0xffffffffd1000000"
+                Expect::EndsWith {
+                    texts: vec!["panic: page fault at rip ".to_string()],
+                    end: ", error 0x0 (not present, read, supervisor), cr2 0xffffffffd1000000"
                         .to_string(),
-                ]),
+                },
             ],
         ),
         fault_scenario(
@@ -1229,6 +1241,24 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     "): double fault at rip 0x".to_string(),
                     ", error 0x0".to_string(),
                 ]),
+            ],
+        ),
+        fault_scenario(
+            "interrupt-17",
+            "une interruption matérielle sur un vecteur d'exception est décrite comme telle, sans lire le cadre",
+            &["selftest-interrupt-17"],
+            vec![
+                contains("interrupt-17: sending"),
+                contains("panic: unexpected interrupt (vector 17) on an exception vector"),
+            ],
+        ),
+        fault_scenario(
+            "early-vector-32",
+            "le vecteur de la minuterie avant la prise en main de l'APIC est une interruption inattendue",
+            &["selftest-early-vector-32"],
+            vec![
+                contains("early-vector-32: raising"),
+                contains("panic: unexpected interrupt (vector 32) at rip 0x"),
             ],
         ),
         Scenario {
@@ -1986,7 +2016,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 9);
+        assert_eq!(count(Package::Kernel), 11);
         assert_eq!(count(Package::Boot), 9);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2028,6 +2058,8 @@ mod tests {
                 "page-fault",
                 "divide-error",
                 "stack-overflow",
+                "interrupt-17",
+                "early-vector-32",
                 "no-x2apic",
                 "acpi-reserved",
                 "tick-wall",
@@ -2581,6 +2613,9 @@ mod tests {
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
         let elsewhere = out.replace("cr2 0x1000", "cr2 0x2000");
         assert!(verdict(&s, &elsewhere, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        // L'adresse est exacte : 0x10000 commence par 0x1000 sans l'être.
+        let longer = out.replace("cr2 0x1000", "cr2 0x10000");
+        assert!(verdict(&s, &longer, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(&s, out, &RunEnd::TimedOut, &[]).is_err());
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let unprobed = "silex 1.2.3\npaging: lower half unmapped\n";
@@ -2658,6 +2693,18 @@ mod tests {
                  panic: kernel stack overflow (cr2 0xffffffffbffefff8): double fault \
                  at rip 0xffffffff80004321, error 0x0\n",
             ),
+            (
+                "interrupt-17",
+                "selftest-interrupt-17",
+                "interrupt-17: sending\n\
+                 panic: unexpected interrupt (vector 17) on an exception vector\n",
+            ),
+            (
+                "early-vector-32",
+                "selftest-early-vector-32",
+                "early-vector-32: raising\n\
+                 panic: unexpected interrupt (vector 32) at rip 0xffffffff80004321\n",
+            ),
         ];
         for (name, feature, fault) in cases {
             let s = named(name);
@@ -2684,6 +2731,23 @@ mod tests {
                 "{name}"
             );
         }
+        // Une interruption sur le vecteur 17 prise pour #AC (cadre lu avec
+        // un code d'erreur qui n'existe pas) est refusée, et le vecteur 32
+        // avant la prise en main de l'APIC n'est pas un battement.
+        let s = named("interrupt-17");
+        let misaligned = "silex 1.2.3\nheap: ok\ntraps: ok\ninterrupt-17: sending\n\
+                          panic: traps: misaligned trap frame (vector 17)\n";
+        assert!(verdict(&s, misaligned, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        let s = named("early-vector-32");
+        let ticked = "silex 1.2.3\nheap: ok\ntraps: ok\nearly-vector-32: raising\n\
+                      early-vector-32: NOT FAULTED\n";
+        assert!(verdict(&s, ticked, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        // L'adresse de la faute de page est exacte, chiffre par chiffre.
+        let s = named("page-fault");
+        let longer = "silex 1.2.3\nheap: ok\ntraps: ok\npage-fault: reading 0xffffffffd1000000\n\
+                      panic: page fault at rip 0x1, error 0x0 (not present, read, supervisor), \
+                      cr2 0xffffffffd10000000\n";
+        assert!(verdict(&s, longer, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         // Une faute de page ailleurs que dans la garde de la pile n'est pas
         // un débordement.
         let s = named("stack-overflow");
