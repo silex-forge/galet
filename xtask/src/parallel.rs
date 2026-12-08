@@ -177,78 +177,128 @@ mod tests {
         );
     }
 
-    /// Exécute des « scénarios » qui durent `ms[i]` millisecondes et
-    /// relève l'ordre du compte rendu et le nombre maximal d'exécutions
-    /// simultanées, en tout et pendant chaque scénario `serial`.
-    fn simulate(ms: &[u64], serial: &[bool], jobs: usize) -> (Vec<usize>, usize, Vec<usize>) {
+    /// Attend, 10 s au plus, que `ready` soit vrai ; vrai s'il l'est
+    /// devenu. Les tests ne dépendent ainsi pas de la charge de la
+    /// machine : une tâche lente à démarrer est attendue, pas devancée.
+    fn wait_until(ready: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+        while !ready() {
+            if start.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// Résultat d'une simulation.
+    struct Simulation {
+        /// Indices, dans l'ordre du compte rendu.
+        reported: Vec<usize>,
+        /// Indices, dans l'ordre de fin d'exécution.
+        finished: Vec<usize>,
+        /// Nombre maximal d'exécutions simultanées.
+        peak: usize,
+        /// Nombre d'exécutions en cours au début et à la fin de chaque
+        /// scénario `serial`.
+        during_serial: Vec<usize>,
+    }
+
+    /// Exécute des « scénarios » qui durent `ms[i]` millisecondes. Avant
+    /// cela, chaque scénario qui n'est pas `serial` attend que `gather`
+    /// exécutions aient été simultanées (rendez-vous : prouve qu'elles le
+    /// peuvent) ; le scénario `last`, lui, attend que tous les autres
+    /// aient fini.
+    fn simulate(
+        ms: &[u64],
+        serial: &[bool],
+        jobs: usize,
+        gather: usize,
+        last: Option<usize>,
+    ) -> Simulation {
         let flags: Vec<(bool, bool)> = serial.iter().map(|&s| (false, s)).collect();
         let running = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
-        let peak_during_serial = Mutex::new(Vec::new());
+        let during_serial = Mutex::new(Vec::new());
+        let finished = Mutex::new(Vec::new());
         let items: Vec<usize> = (0..ms.len()).collect();
         let run = |&i: &usize| {
             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
-            if serial[i] {
-                peak_during_serial.lock().unwrap().push(now);
+            let gathered = if serial[i] {
+                during_serial.lock().unwrap().push(now);
+                true
+            } else {
+                wait_until(|| peak.load(Ordering::SeqCst) >= gather)
+            };
+            if last == Some(i) {
+                assert!(wait_until(|| finished.lock().unwrap().len() == ms.len() - 1));
             }
             thread::sleep(Duration::from_millis(ms[i]));
             if serial[i] {
                 // Toujours seul à la fin aussi.
-                peak_during_serial
+                during_serial
                     .lock()
                     .unwrap()
                     .push(running.load(Ordering::SeqCst));
             }
+            finished.lock().unwrap().push(i);
             running.fetch_sub(1, Ordering::SeqCst);
-            i * 10
+            (i * 10, gathered)
         };
         let mut reported = Vec::new();
         run_in_order(&items, &schedule(&flags), jobs, &run, &mut |i, r| {
-            assert_eq!(r, i * 10);
+            assert_eq!(r, (i * 10, true), "rendez-vous de {gather} manqué");
             reported.push(i);
         });
-        let during_serial = peak_during_serial.into_inner().unwrap();
-        (reported, peak.into_inner(), during_serial)
+        Simulation {
+            reported,
+            finished: finished.into_inner().unwrap(),
+            peak: peak.into_inner(),
+            during_serial: during_serial.into_inner().unwrap(),
+        }
     }
 
     #[test]
     fn results_are_reported_in_the_order_of_the_selection_whatever_ends_first() {
         // Le premier finit en dernier : rien n'est rapporté avant lui.
-        let (reported, peak, _) = simulate(&[300, 10, 10, 10], &[false; 4], 4);
-        assert_eq!(reported, [0, 1, 2, 3]);
-        assert_eq!(peak, 4);
+        let sim = simulate(&[0; 4], &[false; 4], 4, 4, Some(0));
+        assert_eq!(sim.finished.last(), Some(&0));
+        assert_eq!(sim.reported, [0, 1, 2, 3]);
+        assert_eq!(sim.peak, 4);
     }
 
     #[test]
     fn no_more_than_jobs_scenarios_run_at_once() {
-        let (reported, peak, _) = simulate(&[50; 8], &[false; 8], 3);
-        assert_eq!(reported, (0..8).collect::<Vec<_>>());
-        assert_eq!(peak, 3);
+        // Rendez-vous à trois : les trois tâches tournent bien ensemble.
+        let sim = simulate(&[20; 8], &[false; 8], 3, 3, None);
+        assert_eq!(sim.reported, (0..8).collect::<Vec<_>>());
+        assert_eq!(sim.peak, 3);
     }
 
     #[test]
     fn one_job_runs_one_scenario_at_a_time() {
         let start = Instant::now();
-        let (reported, peak, _) = simulate(&[40; 4], &[false; 4], 1);
-        assert_eq!(reported, [0, 1, 2, 3]);
-        assert_eq!(peak, 1);
+        let sim = simulate(&[40; 4], &[false; 4], 1, 1, None);
+        assert_eq!(sim.reported, [0, 1, 2, 3]);
+        assert_eq!(sim.peak, 1);
         assert!(start.elapsed() >= Duration::from_millis(160));
     }
 
     #[test]
     fn a_serial_scenario_never_shares_the_machine() {
         let serial = [false, true, false, false, true, false];
-        let (reported, peak, during_serial) = simulate(&[60; 6], &serial, 6);
-        assert_eq!(reported, (0..6).collect::<Vec<_>>());
-        assert_eq!(peak, 4, "les quatre autres ensemble");
-        assert_eq!(during_serial, [1, 1, 1, 1]);
+        // Les quatre autres se retrouvent ensemble, après les `serial`.
+        let sim = simulate(&[20; 6], &serial, 6, 4, None);
+        assert_eq!(sim.reported, (0..6).collect::<Vec<_>>());
+        assert_eq!(sim.peak, 4);
+        assert_eq!(sim.during_serial, [1, 1, 1, 1]);
     }
 
     #[test]
     fn nothing_to_run_reports_nothing() {
-        let (reported, peak, _) = simulate(&[], &[], 8);
-        assert!(reported.is_empty());
-        assert_eq!(peak, 0);
+        let sim = simulate(&[], &[], 8, 0, None);
+        assert!(sim.reported.is_empty());
+        assert_eq!(sim.peak, 0);
     }
 }

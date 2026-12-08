@@ -1,8 +1,11 @@
 //! Commande `check` : formatage, lints, tests, puis Miri.
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::OnceLock;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::changed::Plan;
@@ -388,11 +391,276 @@ pub fn launches_qemu(steps: &[Step]) -> bool {
     steps.iter().any(|step| step.name == "qemu-test")
 }
 
-/// Exécute les étapes, s'arrête à la première qui échoue ; si l'une lance
-/// QEMU, les variables `SILEX_*` sont validées avant toute étape. Chaque
-/// étape exécutée affiche sa durée ; le tableau `==> durées` (étapes
-/// exécutées, de la plus coûteuse à la moins coûteuse, puis le total) suit
-/// la dernière, réussie ou non.
+/// Groupes d'étapes, par indices dans `steps` : les étapes d'un groupe
+/// s'enchaînent, les groupes tournent en même temps.
+///
+/// Miri a son propre dossier de construction (`target/miri`) : il ne se
+/// dispute pas le verrou de `target` avec les autres étapes, et tourne à
+/// côté d'elles, dans son propre groupe. Toutes les autres étapes
+/// compilent dans `target` et s'attendraient de toute façon : elles
+/// restent ensemble, dans leur ordre.
+pub fn lanes(steps: &[Step]) -> Vec<Vec<usize>> {
+    let is_miri = |i: &usize| steps[*i].name == "miri";
+    let others: Vec<usize> = (0..steps.len()).filter(|i| !is_miri(i)).collect();
+    let mut lanes: Vec<Vec<usize>> = Vec::new();
+    if !others.is_empty() {
+        lanes.push(others);
+    }
+    lanes.extend((0..steps.len()).filter(is_miri).map(|i| vec![i]));
+    lanes
+}
+
+/// Ce qu'il est advenu d'une étape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Sautée : ce dont elle a besoin n'existe pas (`skip_reason`).
+    Skipped(&'static str),
+    /// Pas lancée : l'étape nommée, avant elle dans son groupe ou dans le
+    /// groupe affiché au fil de l'eau, a échoué.
+    NotRun(&'static str),
+    /// Interrompue (tous ses processus tués) : l'étape nommée, dans le
+    /// groupe affiché au fil de l'eau, a échoué.
+    Interrupted(&'static str),
+    /// Exécutée : sortie complète (standard et erreur, dans l'ordre),
+    /// durée, et raison de l'échec s'il y en a un.
+    Ran {
+        output: String,
+        elapsed: Duration,
+        failure: Option<String>,
+    },
+}
+
+/// Exécute un groupe d'étapes l'une après l'autre ; après un échec, les
+/// suivantes ne sont pas lancées. `live` : chaque étape s'affiche au fil
+/// de l'eau (en-tête, sortie, durée), sinon sa sortie est recueillie dans
+/// son [`Outcome`] et rien n'est affiché (`print_outcome` s'en charge).
+fn run_lane(
+    steps: &[&Step],
+    present: Present,
+    live: bool,
+    stop: &OnceLock<&'static str>,
+) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    let mut failed: Option<&'static str> = None;
+    for step in steps {
+        let elsewhere = if live { None } else { stop.get().copied() };
+        let outcome = if let Some(name) = failed.or(elsewhere) {
+            Outcome::NotRun(name)
+        } else if let Some(reason) = skip_reason(step, present) {
+            Outcome::Skipped(reason)
+        } else {
+            if live {
+                print_header(step);
+            }
+            let start = Instant::now();
+            let result = if live {
+                step_command(step)
+                    .status()
+                    .map(|status| Captured::Finished(String::new(), status))
+            } else {
+                run_captured(step_command(step), stop)
+            };
+            let (output, failure) = match result {
+                Ok(Captured::Interrupted(name)) => {
+                    outcomes.push(Outcome::Interrupted(name));
+                    failed = Some(name);
+                    continue;
+                }
+                Ok(Captured::Finished(output, status)) if status.success() => (output, None),
+                Ok(Captured::Finished(output, status)) => (
+                    output,
+                    Some(format!("étape {} en échec ({status})", step.name)),
+                ),
+                Err(err) => (
+                    String::new(),
+                    Some(format!(
+                        "étape {} : lancement impossible ({err})",
+                        step.name
+                    )),
+                ),
+            };
+            if failure.is_some() {
+                failed = Some(step.name);
+                if live {
+                    let _ = stop.set(step.name);
+                }
+            }
+            Outcome::Ran {
+                output,
+                elapsed: start.elapsed(),
+                failure,
+            }
+        };
+        if live {
+            print_outcome(step, &outcome, false);
+        }
+        outcomes.push(outcome);
+    }
+    outcomes
+}
+
+/// En-tête d'une étape : `==> <étape> : <commande>`.
+fn print_header(step: &Step) {
+    println!(
+        "==> {} : {} {}",
+        step.name,
+        step.program,
+        step.args.join(" ")
+    );
+}
+
+/// Ce qu'il est advenu de `step` ; `whole` : en-tête et sortie recueillie
+/// compris (étape d'un groupe exécuté sans affichage), sinon seulement la
+/// ligne de fin (l'en-tête et la sortie sont déjà affichés).
+fn print_outcome(step: &Step, outcome: &Outcome, whole: bool) {
+    match outcome {
+        Outcome::Skipped(reason) => println!("==> {} : sautée ({reason})", step.name),
+        Outcome::NotRun(failed) => {
+            println!("==> {} : pas lancée (étape {failed} en échec)", step.name);
+        }
+        Outcome::Interrupted(failed) => {
+            println!("==> {} : interrompue (étape {failed} en échec)", step.name);
+        }
+        Outcome::Ran {
+            output, elapsed, ..
+        } => {
+            if whole {
+                print_header(step);
+                print!("{output}");
+            }
+            println!("==> {} : {}", step.name, timing::seconds(*elapsed));
+        }
+    }
+}
+
+/// Parent d'un processus, lu dans le contenu de `/proc/<pid>/stat`
+/// (`pid (nom) état parent …` ; le nom peut contenir des espaces et des
+/// parenthèses, d'où la lecture après la dernière `)`).
+fn parent_of(stat: &str) -> Option<u32> {
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Descendants de `root` (enfants, petits-enfants…) dans `table`, liste
+/// de couples (processus, parent).
+fn descendants(table: &[(u32, u32)], root: u32) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for &(pid, ppid) in table {
+            if ppid == parent && !found.contains(&pid) {
+                found.push(pid);
+                parents.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// Table (processus, parent) de tous les processus visibles dans `/proc`.
+fn process_table() -> Vec<(u32, u32)> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+            Some((pid, parent_of(&stat)?))
+        })
+        .collect()
+}
+
+/// Envoie `signal` (`-STOP`, `-KILL`) à `pids`.
+fn signal(signal: &str, pids: &[u32]) -> io::Result<()> {
+    if pids.is_empty() {
+        return Ok(());
+    }
+    Command::new("kill")
+        .arg(signal)
+        .arg("--")
+        .args(pids.iter().map(u32::to_string))
+        .stderr(Stdio::null())
+        .status()
+        .map(|_| ())
+}
+
+/// Tue `root` et tous ses descendants. Ils sont d'abord tous arrêtés
+/// (`SIGSTOP`) jusqu'à ce que l'arbre ne grandisse plus : aucun ne peut
+/// plus lancer de processus ni, tué trop tôt, laisser ses enfants
+/// rattachés à un autre parent (introuvables) ; puis tous tués.
+fn kill_tree(root: u32) -> io::Result<()> {
+    let mut tree = vec![root];
+    loop {
+        signal("-STOP", &tree)?;
+        let mut found = descendants(&process_table(), root);
+        found.push(root);
+        found.sort_unstable();
+        if found == tree {
+            break;
+        }
+        tree = found;
+    }
+    signal("-KILL", &tree)
+}
+
+/// Fin d'une commande lancée par `run_captured`.
+enum Captured {
+    /// Terminée d'elle-même : tout ce qu'elle a écrit, et son statut.
+    Finished(String, ExitStatus),
+    /// Interrompue parce que `stop` a reçu le nom d'une étape en échec.
+    Interrupted(&'static str),
+}
+
+/// Lance `cmd`, sorties standard et d'erreur dans un même tube (dans
+/// l'ordre où le programme les écrit). Si `stop` reçoit un nom d'étape
+/// avant la fin, le processus et tous ses descendants (cargo,
+/// compilateurs, programmes de test) sont tués (`kill_tree`). Il reste
+/// dans le groupe de processus de `xtask` : un Ctrl-C au terminal
+/// l'arrête comme les autres étapes.
+fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<Captured> {
+    let (mut reader, writer) = io::pipe()?;
+    cmd.stdout(writer.try_clone()?).stderr(writer);
+    let mut child = cmd.spawn()?;
+    // Les extrémités d'écriture gardées par `cmd` doivent être fermées,
+    // sinon la lecture n'atteindrait jamais la fin.
+    drop(cmd);
+    thread::scope(|scope| {
+        let read = scope.spawn(move || {
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).map(|_| output)
+        });
+        loop {
+            if let Some(status) = child.try_wait()? {
+                let output = read.join().expect("lecture de la sortie")?;
+                return Ok(Captured::Finished(
+                    String::from_utf8_lossy(&output).into_owned(),
+                    status,
+                ));
+            }
+            if let Some(&failed) = stop.get() {
+                kill_tree(child.id())?;
+                child.wait()?;
+                // Tous les processus lancés sont morts : le tube est
+                // fermé, la lecture finit.
+                let _ = read.join();
+                return Ok(Captured::Interrupted(failed));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    })
+}
+
+/// Exécute les étapes par groupes (`lanes`), les groupes en même temps,
+/// chaque groupe arrêté à sa première étape en échec ; si l'une lance
+/// QEMU, les variables `SILEX_*` sont validées avant toute étape. Le
+/// premier groupe s'affiche au fil de l'eau ; la sortie des autres (Miri)
+/// est recueillie et affichée d'un bloc après lui, encadrée de
+/// `==> <étape> : <commande>` et `==> <étape> : <durée>`. Une étape sautée
+/// ou pas lancée le dit. Le tableau `==> durées` (étapes exécutées, de la
+/// plus coûteuse à la moins coûteuse, puis le temps écoulé de toute la
+/// commande) vient ensuite, puis les échecs, un par ligne.
 fn run_steps(steps: &[Step], present: Present) -> ExitCode {
     if launches_qemu(steps)
         && let Err(err) = crate::env::process_qemu_settings(true)
@@ -401,42 +669,63 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let start = Instant::now();
-    let mut durations: Vec<(&str, Duration)> = Vec::new();
-    let mut code = ExitCode::SUCCESS;
-    for step in steps {
-        if let Some(reason) = skip_reason(step, present) {
-            println!("==> {} : sautée ({reason})", step.name);
-            continue;
+    let lanes = lanes(steps);
+    let lane_steps =
+        |lane: &Vec<usize>| -> Vec<&Step> { lane.iter().map(|&i| &steps[i]).collect() };
+    // Nom de la première étape en échec du groupe affiché au fil de l'eau.
+    let stop = &OnceLock::new();
+    let results: Vec<(Vec<usize>, Vec<Outcome>)> = thread::scope(|scope| {
+        let background: Vec<_> = lanes
+            .iter()
+            .skip(1)
+            .map(|lane| {
+                let lane_steps = lane_steps(lane);
+                (
+                    lane,
+                    scope.spawn(move || run_lane(&lane_steps, present, false, stop)),
+                )
+            })
+            .collect();
+        let mut results = Vec::new();
+        if let Some(first) = lanes.first() {
+            results.push((
+                first.clone(),
+                run_lane(&lane_steps(first), present, true, stop),
+            ));
         }
-        println!(
-            "==> {} : {} {}",
-            step.name,
-            step.program,
-            step.args.join(" ")
-        );
-        let step_start = Instant::now();
-        let status = step_command(step).status();
-        let elapsed = step_start.elapsed();
-        durations.push((step.name, elapsed));
-        let failure = match status {
-            Ok(status) if status.success() => None,
-            Ok(status) => Some(format!("étape {} en échec ({status})", step.name)),
-            Err(err) => Some(format!(
-                "étape {} : lancement impossible ({err})",
-                step.name
-            )),
-        };
-        println!("==> {} : {}", step.name, timing::seconds(elapsed));
-        if let Some(failure) = failure {
-            eprintln!("{failure}");
-            code = ExitCode::FAILURE;
-            break;
+        for (lane, handle) in background {
+            let outcomes = handle.join().expect("groupe d'étapes");
+            for (&i, outcome) in lane.iter().zip(&outcomes) {
+                print_outcome(&steps[i], outcome, true);
+            }
+            results.push((lane.clone(), outcomes));
+        }
+        results
+    });
+    let mut durations: Vec<(&str, Duration)> = Vec::new();
+    let mut failures = Vec::new();
+    for (lane, outcomes) in &results {
+        for (&i, outcome) in lane.iter().zip(outcomes) {
+            if let Outcome::Ran {
+                elapsed, failure, ..
+            } = outcome
+            {
+                durations.push((steps[i].name, *elapsed));
+                failures.extend(failure.clone());
+            }
         }
     }
     for line in timing::table(&durations, start.elapsed()) {
         println!("{line}");
     }
-    code
+    for failure in &failures {
+        eprintln!("{failure}");
+    }
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 #[cfg(test)]
@@ -465,6 +754,215 @@ mod tests {
         assert!(launches_qemu(&steps(&[], ALL, target)));
         assert!(!launches_qemu(&steps(&[], NONE, target)));
         assert!(!launches_qemu(&[fmt_step()]));
+    }
+
+    fn lane_names(steps: &[Step]) -> Vec<Vec<&'static str>> {
+        lanes(steps)
+            .iter()
+            .map(|lane| lane.iter().map(|&i| steps[i].name).collect())
+            .collect()
+    }
+
+    #[test]
+    fn miri_runs_beside_the_other_steps_which_keep_their_order() {
+        let all = steps(&["elf".to_string()], ALL, Path::new("/w/target"));
+        assert_eq!(
+            lane_names(&all),
+            [
+                vec![
+                    "fmt",
+                    "clippy-host",
+                    "test-host",
+                    "docs",
+                    "clippy-kernel",
+                    "clippy-boot",
+                    "clippy-testos",
+                    "qemu-test"
+                ],
+                vec!["miri"],
+            ]
+        );
+    }
+
+    #[test]
+    fn without_miri_there_is_a_single_lane() {
+        assert_eq!(lane_names(&[fmt_step()]), [["fmt"]]);
+        assert!(lanes(&[]).is_empty());
+        let only_miri = [miri_step(&["silex-elf".to_string()], Path::new("/t"))];
+        assert_eq!(lane_names(&only_miri), [["miri"]]);
+    }
+
+    /// Étape factice : `sh -c <script>`.
+    fn sh_step(name: &'static str, script: &str) -> Step {
+        Step {
+            name,
+            program: "sh",
+            args: vec!["-c".to_string(), script.to_string()],
+            needs_libs: false,
+            needs_manual: false,
+        }
+    }
+
+    const PRESENT: Present = Present {
+        libs: true,
+        manual: true,
+    };
+
+    #[test]
+    fn a_lane_keeps_each_output_whole_stdout_and_stderr_in_order() {
+        let step = sh_step("a", "echo un; echo deux >&2; echo trois");
+        let outcomes = run_lane(&[&step], PRESENT, false, &OnceLock::new());
+        let [
+            Outcome::Ran {
+                output, failure, ..
+            },
+        ] = outcomes.as_slice()
+        else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(output, "un\ndeux\ntrois\n");
+        assert_eq!(*failure, None);
+    }
+
+    #[test]
+    fn a_live_lane_keeps_no_output_but_still_sees_failures() {
+        // Sortie affichée au fil de l'eau : rien à recueillir.
+        let (ok, bad) = (sh_step("ok", "true"), sh_step("bad", "exit 2"));
+        let outcomes = run_lane(&[&ok, &bad], PRESENT, true, &OnceLock::new());
+        let [
+            Outcome::Ran {
+                output: first,
+                failure: None,
+                ..
+            },
+            Outcome::Ran {
+                output: second,
+                failure: Some(failure),
+                ..
+            },
+        ] = outcomes.as_slice()
+        else {
+            panic!("{outcomes:?}")
+        };
+        assert!(first.is_empty() && second.is_empty());
+        assert!(failure.contains("étape bad en échec"), "{failure}");
+    }
+
+    #[test]
+    fn a_failure_in_the_live_lane_is_announced_to_the_other_lanes() {
+        let stop = OnceLock::new();
+        let (ok, bad) = (sh_step("ok", "true"), sh_step("bad", "exit 2"));
+        run_lane(&[&ok, &bad], PRESENT, true, &stop);
+        assert_eq!(stop.get(), Some(&"bad"));
+        // Un échec dans un groupe recueilli n'arrête personne : en
+        // séquence, Miri venait en dernier, après toutes les autres étapes.
+        let stop = OnceLock::new();
+        run_lane(&[&bad], PRESENT, false, &stop);
+        assert_eq!(stop.get(), None);
+    }
+
+    #[test]
+    fn the_parent_is_read_after_the_command_name_whatever_it_contains() {
+        assert_eq!(parent_of("42 (cargo) S 7 42 42 0"), Some(7));
+        // Le nom peut contenir espaces et parenthèses.
+        assert_eq!(parent_of("43 (a) b (c)) R 12 1 1"), Some(12));
+        assert_eq!(parent_of(""), None);
+        assert_eq!(parent_of("44 (x) S"), None);
+    }
+
+    #[test]
+    fn descendants_are_found_at_every_depth_and_nothing_else() {
+        // (processus, parent)
+        let table = [(2, 1), (3, 2), (4, 3), (5, 1), (6, 4), (7, 99)];
+        let mut found = descendants(&table, 2);
+        found.sort_unstable();
+        assert_eq!(found, [3, 4, 6]);
+        assert!(descendants(&table, 6).is_empty());
+    }
+
+    #[test]
+    fn a_captured_lane_is_interrupted_with_all_it_started() {
+        // `sleep` est un enfant du shell et garde la sortie ouverte : la
+        // lecture ne finit vite que si tout le groupe de processus meurt.
+        let stop = OnceLock::new();
+        let (long, after) = (sh_step("long", "sleep 30 & wait"), sh_step("after", "true"));
+        let start = Instant::now();
+        let outcomes = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                stop.set("fmt").unwrap();
+            });
+            run_lane(&[&long, &after], PRESENT, false, &stop)
+        });
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            outcomes,
+            [Outcome::Interrupted("fmt"), Outcome::NotRun("fmt")]
+        );
+    }
+
+    #[test]
+    fn a_captured_lane_starts_nothing_after_a_failure_elsewhere() {
+        let stop = OnceLock::new();
+        stop.set("fmt").unwrap();
+        let step = sh_step("a", "true");
+        assert_eq!(
+            run_lane(&[&step], PRESENT, false, &stop),
+            [Outcome::NotRun("fmt")]
+        );
+    }
+
+    #[test]
+    fn a_lane_stops_at_its_first_failure_and_says_what_did_not_run() {
+        let (ok, bad, after) = (
+            sh_step("ok", "true"),
+            sh_step("bad", "echo raison; exit 3"),
+            sh_step("after", "true"),
+        );
+        let outcomes = run_lane(&[&ok, &bad, &after], PRESENT, false, &OnceLock::new());
+        assert!(matches!(&outcomes[0], Outcome::Ran { failure: None, .. }));
+        let Outcome::Ran {
+            output, failure, ..
+        } = &outcomes[1]
+        else {
+            panic!("{outcomes:?}")
+        };
+        assert_eq!(output, "raison\n");
+        assert!(failure.as_deref().unwrap().contains("étape bad en échec"));
+        assert_eq!(outcomes[2], Outcome::NotRun("bad"));
+    }
+
+    #[test]
+    fn a_skipped_step_does_not_stop_its_lane() {
+        let docs = Step {
+            needs_manual: true,
+            ..sh_step("docs", "exit 1")
+        };
+        let after = sh_step("after", "true");
+        let none = Present {
+            libs: false,
+            manual: false,
+        };
+        let outcomes = run_lane(&[&docs, &after], none, false, &OnceLock::new());
+        assert_eq!(outcomes[0], Outcome::Skipped("pas de docs/manual/"));
+        assert!(matches!(&outcomes[1], Outcome::Ran { failure: None, .. }));
+    }
+
+    #[test]
+    fn a_step_that_cannot_start_fails_its_lane() {
+        let missing = Step {
+            program: "silex-programme-absent",
+            ..sh_step("absent", "")
+        };
+        let outcomes = run_lane(&[&missing], PRESENT, false, &OnceLock::new());
+        let Outcome::Ran { failure, .. } = &outcomes[0] else {
+            panic!("{outcomes:?}")
+        };
+        assert!(failure.as_deref().unwrap().contains("lancement impossible"));
     }
 
     #[test]

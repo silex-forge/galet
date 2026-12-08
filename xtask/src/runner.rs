@@ -411,11 +411,18 @@ mod tests {
 
     #[test]
     fn run_with_timeout_stops_the_child_when_the_input_cannot_be_written() {
+        // Un autre test qui lance un processus au même moment peut garder
+        // brièvement une copie de l'extrémité de lecture du tube (entre
+        // son `fork` et son `exec`) : un texte court s'écrirait alors sans
+        // erreur dans le tampon du tube. Un texte plus grand que tout
+        // tampon de tube (4 Mio) bloque l'écriture jusqu'à la fermeture de
+        // la dernière copie, puis échoue toujours.
+        let text = String::leak("2".repeat(4 << 20));
         let start = Instant::now();
         let err = run_with_timeout(
             sh("exec 0<&-; echo ready; exec sleep 60"),
             Duration::from_secs(30),
-            &[Input::on("ready", "2")],
+            &[Input::on("ready", text)],
             &mut |_| Watch::Continue,
         )
         .unwrap_err();
