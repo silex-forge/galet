@@ -1773,6 +1773,14 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             "(protection violation, write, supervisor)",
             "exec-alias: STILL WRITABLE",
         ),
+        supervisor_fault_scenario(
+            "seal-alias",
+            "le noyau écrit par la projection physique dans une trame d'une mémoire anonyme scellée : alias en lecture seule, faute décrite",
+            &["selftest-seal-alias"],
+            "seal-alias: writing 0x",
+            "(protection violation, write, supervisor)",
+            "seal-alias: STILL WRITABLE",
+        ),
         Scenario {
             name: "acpi-reserved",
             purpose: "tables ACPI hors de la projection physique (régions ACPI données pour réservées) : lues par la fenêtre temporaire du noyau",
@@ -2685,7 +2693,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 18);
+        assert_eq!(count(Package::Kernel), 19);
         assert_eq!(count(Package::Boot), 11);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2744,6 +2752,7 @@ mod tests {
                 "smep",
                 "smap",
                 "exec-alias",
+                "seal-alias",
                 "acpi-reserved",
                 "tick-wall",
                 "big-memory",
@@ -3397,6 +3406,14 @@ mod tests {
                  panic: page fault at rip 0xffffffff80004321, error 0x3 \
                  (protection violation, write, supervisor), cr2 0xffff80000e035000\n",
                 "exec-alias: STILL WRITABLE\n",
+            ),
+            (
+                "seal-alias",
+                "selftest-seal-alias",
+                "seal-alias: writing 0xffff800001234000\n\
+                 panic: page fault at rip 0xffffffff80004321, error 0x3 \
+                 (protection violation, write, supervisor), cr2 0xffff800001234000\n",
+                "seal-alias: STILL WRITABLE\n",
             ),
         ];
         let head = "silex 1.2.3\nheap: ok\ntraps: ok\n";
