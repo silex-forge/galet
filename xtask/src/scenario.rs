@@ -37,6 +37,12 @@ pub enum Expect {
     UsableMib { min: u64, max: u64 },
     /// Une ligne où `text` est suivi immédiatement d'un nombre `>= min`.
     AtLeast { text: &'static str, min: u64 },
+    /// Comme `AtLeast`, et la ligne finit exactement par `end`.
+    AtLeastEnding {
+        text: &'static str,
+        min: u64,
+        end: &'static str,
+    },
     /// Une ligne contenant chacun de ces textes.
     AllOf(Vec<String>),
     /// Une ligne contenant chacun de `texts` et qui finit exactement par
@@ -54,6 +60,9 @@ impl Expect {
                 usable_mib(line).is_some_and(|n| (*min..=*max).contains(&n))
             }
             Self::AtLeast { text, min } => number_after(line, text).is_some_and(|n| n >= *min),
+            Self::AtLeastEnding { text, min, end } => {
+                line.ends_with(end) && number_after(line, text).is_some_and(|n| n >= *min)
+            }
             Self::AllOf(texts) => texts.iter().all(|text| line.contains(text)),
             Self::EndsWith { texts, end } => {
                 line.ends_with(end.as_str()) && texts.iter().all(|text| line.contains(text))
@@ -70,6 +79,9 @@ impl Expect {
                 format!("« memory: <n> MiB usable » avec {min} <= n <= {max}")
             }
             Self::AtLeast { text, min } => format!("« {text}<n> » avec n >= {min}"),
+            Self::AtLeastEnding { text, min, end } => {
+                format!("« {text}<n>{end} » avec n >= {min}")
+            }
             Self::AllOf(texts) => {
                 let texts: Vec<String> = texts.iter().map(|t| format!("« {t} »")).collect();
                 format!("une ligne avec {}", texts.join(" et "))
@@ -500,6 +512,18 @@ pub const BIG_MEMORY_MIN_FRAMES: u64 = frames_of(BIG_MEMORY_MIN_USABLE_MIB) * 99
 /// Trames libres au moins dans un scénario à mémoire réduite (`truncate`,
 /// `unmapped`, au moins 1 Mio utilisable) : de quoi amorcer le tas.
 pub const MIN_FRAMES: u64 = 64;
+
+/// Pages au moins débitées au processus de `quota-exhaust` à son refus :
+/// les trames libres minimales de `boot`, moins l'arène DMA (4 096 trames)
+/// et 1 024 pour la réserve du noyau, les métadonnées et les tables.
+pub const QUOTA_MIN_PAGES: u64 = MIN_BOOT_FRAMES - 4096 - 1024;
+
+/// Ligne du scénario `quota-exhaust`, écrite après le retour de tout.
+pub const QUOTA_LINE: Expect = Expect::AtLeastEnding {
+    text: "quota: exhausted at ",
+    min: QUOTA_MIN_PAGES,
+    end: " pages, frames intact",
+};
 
 /// Scénario d'une exception volontaire : la fonctionnalité `features` la
 /// déclenche après l'autotest des trappes ; `fault` décrit la ligne
@@ -1209,6 +1233,37 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "quota-exhaust",
+            purpose: "un processus épuise son quota en pages prises une à une, sans que l'allocateur ne manque avant",
+            kernel_features: &["selftest-quota"],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                Expect::Frames {
+                    min: MIN_BOOT_FRAMES,
+                    max: frames_of(MEMORY_MIB),
+                },
+                contains(HEAP_OK),
+                contains(CAPS_OK),
+                contains("cost: object "),
+                QUOTA_LINE,
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![MENU_TITLE],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
             name: "heap-guard",
             purpose: "le tas refuse proprement au-delà de KERNEL_HEAP_MAX, trames libres à l'appui",
             kernel_features: &["selftest-heap-guard"],
@@ -1401,11 +1456,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     min: BIG_MEMORY_MIN_FRAMES,
                     max: frames_of(BIG_MEMORY_MIB),
                 },
+                contains(DMA_LINE),
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
                 TSC_LINE,
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
+                contains(CAPS_OK),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1830,6 +1887,10 @@ mod tests {
         for name in ["boot", "big-memory"] {
             assert!(named(name).forbids.contains(&DEVICES_NONE), "{name}");
         }
+        // À 8 Gio aussi : l'arène, puis l'autotest des objets et des comptes.
+        let big = named("big-memory");
+        assert!(big.expects.contains(&contains(DMA_LINE)));
+        assert!(big.expects.contains(&contains(CAPS_OK)));
     }
 
     #[test]
@@ -1846,6 +1907,27 @@ mod tests {
             let s = named(name);
             assert!(s.expects.contains(&contains(HEAP_OK)), "{name}");
         }
+    }
+
+    #[test]
+    fn quota_exhaust_scenario_needs_a_plausible_count_and_intact_frames() {
+        let s = named("quota-exhaust");
+        assert_eq!(s.kernel_features, ["selftest-quota"]);
+        let line = |n: u64, end: &str| format!("quota: exhausted at {n}{end}\n");
+        let cost = "cost: object 20 ns, lookup 2 ns, destroy 3 ns per handle\n";
+        let out = |l: &str| BOOT_OUT.replace("caps: ok\n", &format!("caps: ok\n{cost}{l}"));
+        let ok = out(&line(QUOTA_MIN_PAGES, " pages, frames intact"));
+        assert!(verdict(&s, &ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Trop tôt (l'allocateur a manqué avant le quota) : refusé.
+        let early = out(&line(QUOTA_MIN_PAGES - 1, " pages, frames intact"));
+        assert!(verdict(&s, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Trames non revenues : la ligne ne finit pas comme attendu.
+        let lost = out(&line(QUOTA_MIN_PAGES, " pages, 3 frames lost"));
+        assert!(verdict(&s, &lost, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Ligne absente, ou mesures absentes : refusé.
+        assert!(verdict(&s, BOOT_OUT, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let blind = ok.replace(cost, "");
+        assert!(verdict(&s, &blind, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
     #[test]
@@ -2089,7 +2171,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 11);
+        assert_eq!(count(Package::Kernel), 12);
         assert_eq!(count(Package::Boot), 9);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2127,6 +2209,7 @@ mod tests {
                 "unmapped",
                 "outside-physmap",
                 "oom",
+                "quota-exhaust",
                 "heap-guard",
                 "page-fault",
                 "divide-error",
