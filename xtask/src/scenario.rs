@@ -141,6 +141,9 @@ pub struct Scenario {
     /// Mémoire de la machine virtuelle, en Mio (`-m`) : [`MEMORY_MIB`]
     /// partout, sauf `big-memory`.
     pub memory_mib: u32,
+    /// Propriétés ajoutées au modèle de processeur de QEMU (`-cpu`) : vide
+    /// partout, sauf `no-x2apic` (`x2apic=off`).
+    pub cpu_flags: &'static [&'static str],
     /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
     pub slow: bool,
     /// Scénario sensible au temps (sa vérification dépend de la vitesse de
@@ -344,6 +347,10 @@ pub const HEAP_OK: &str = "heap: ok";
 
 /// Ligne de l'autotest des trappes (`int3` attrapé et repris).
 pub const TRAPS_OK: &str = "traps: ok";
+/// Ligne de l'APIC local en mode x2APIC (QEMU, avec et sans KVM, l'offre).
+pub const APIC_X2APIC: &str = "apic: x2apic";
+/// Ligne de l'APIC local en mode xAPIC (scénario `no-x2apic`).
+pub const APIC_XAPIC: &str = "apic: xapic";
 
 /// Trames libres au moins dans le scénario `boot` : les 128 Mio de son
 /// minimum de mémoire utilisable, moins 1 % pour les métadonnées de
@@ -405,6 +412,7 @@ fn fault_scenario(
         input: vec![],
         max_count: &[],
         memory_mib: MEMORY_MIB,
+        cpu_flags: &[],
         slow: false,
         serial: false,
         timeout: None,
@@ -446,6 +454,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
+                contains(APIC_X2APIC),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -455,6 +464,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -473,6 +483,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -494,6 +505,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -520,6 +532,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -575,6 +588,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -597,6 +611,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -615,6 +630,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -638,6 +654,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -661,6 +678,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -692,6 +710,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -732,6 +751,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -779,6 +799,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: pick_testos(),
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -815,6 +836,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -857,6 +879,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -888,6 +911,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // touché (pas de compte à rebours arrêté, pas de sélection).
             max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -926,6 +950,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -969,6 +994,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -994,6 +1020,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -1027,6 +1054,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -1054,6 +1082,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -1094,6 +1123,30 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
         ),
         Scenario {
+            name: "no-x2apic",
+            purpose: "processeur sans x2APIC : l'APIC local est pris en mode xAPIC, registres projetés",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(HEAP_OK),
+                contains(TRAPS_OK),
+                contains(APIC_XAPIC),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![APIC_X2APIC],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &["x2apic=off"],
+            slow: false,
+            serial: false,
+            timeout: None,
+        },
+        Scenario {
             name: "big-memory",
             purpose: "8 Gio de mémoire : métadonnées de l'allocateur de trames et projection physique à cette taille",
             kernel_features: &[],
@@ -1118,6 +1171,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
+                contains(APIC_X2APIC),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -1127,6 +1181,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: vec![],
             max_count: &[],
             memory_mib: BIG_MEMORY_MIB,
+            cpu_flags: &[],
             slow: false,
             serial: false,
             timeout: None,
@@ -1151,6 +1206,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // réaffichage complet à l'arrêt du compte à rebours.
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
             slow: true,
             serial: false,
             timeout: Some(Duration::from_secs(
@@ -1307,6 +1363,7 @@ fn testos_started(
         input: pick_testos(),
         max_count: &[],
         memory_mib: MEMORY_MIB,
+        cpu_flags: &[],
         slow: false,
         serial: false,
         timeout: None,
@@ -1352,6 +1409,7 @@ fn reconnect(
         input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
         max_count: &[],
         memory_mib: MEMORY_MIB,
+        cpu_flags: &[],
         slow: false,
         serial: false,
         timeout: None,
@@ -1448,7 +1506,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\nboot: ok\n"
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -1598,7 +1656,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -1791,6 +1849,7 @@ mod tests {
                 "page-fault",
                 "divide-error",
                 "stack-overflow",
+                "no-x2apic",
                 "big-memory",
                 "watchdog"
             ]
@@ -1833,7 +1892,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2139,7 +2198,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -2268,7 +2327,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -2354,6 +2413,37 @@ mod tests {
             "{:?}",
             s.expects
         );
+    }
+
+    #[test]
+    fn the_boot_scenario_expects_the_apic_in_x2apic_mode_after_the_traps() {
+        for name in ["boot", "big-memory"] {
+            let s = named(name);
+            let at = |e: &Expect| s.expects.iter().position(|x| x == e);
+            let traps = at(&contains("traps: ok")).unwrap();
+            let apic = at(&contains("apic: x2apic")).expect(name);
+            assert!(traps < apic, "{name}");
+            assert!(s.cpu_flags.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_no_x2apic_scenario_hides_x2apic_and_expects_the_xapic_mode() {
+        let s = named("no-x2apic");
+        assert_eq!(s.cpu_flags, ["x2apic=off"]);
+        assert!(s.kernel_features.is_empty());
+        let ok = "silex 1.2.3\nheap: ok\ntraps: ok\napic: xapic\nboot: ok\n";
+        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        let x2 = "silex 1.2.3\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n";
+        assert!(verdict(&s, x2, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let early = "silex 1.2.3\nheap: ok\napic: xapic\ntraps: ok\nboot: ok\n";
+        assert!(verdict(&s, early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        for other in scenarios("1.2.3") {
+            if other.name != "no-x2apic" {
+                assert!(other.cpu_flags.is_empty(), "{}", other.name);
+            }
+        }
     }
 
     #[test]
@@ -2692,13 +2782,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -2716,7 +2806,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\napic: x2apic\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }

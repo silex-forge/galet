@@ -42,6 +42,7 @@ pub struct QemuCommand {
     headless: bool,
     kvm: bool,
     memory_mib: u32,
+    cpu_flags: &'static [&'static str],
 }
 
 impl QemuCommand {
@@ -53,12 +54,20 @@ impl QemuCommand {
             headless: true,
             kvm: false,
             memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
         }
     }
 
     /// Mémoire de la machine virtuelle, en Mio.
     pub fn memory_mib(mut self, mib: u32) -> Self {
         self.memory_mib = mib;
+        self
+    }
+
+    /// Propriétés ajoutées au modèle de processeur (`-cpu`), après
+    /// `la57=off` : `x2apic=off` pour le scénario `no-x2apic`.
+    pub fn cpu_flags(mut self, flags: &'static [&'static str]) -> Self {
+        self.cpu_flags = flags;
         self
     }
 
@@ -88,10 +97,15 @@ impl QemuCommand {
     /// de QEMU attend), alors qu'avec ce réseau aucun gel en vingt essais.
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["-machine".to_string(), "q35".to_string()];
+        let model = if self.kvm { "host" } else { "max" };
+        let mut cpu = format!("{model},la57=off");
+        for flag in self.cpu_flags {
+            cpu.push(',');
+            cpu.push_str(flag);
+        }
+        args.extend(["-cpu".to_string(), cpu]);
         if self.kvm {
-            args.extend(["-cpu", "host,la57=off", "-accel", "kvm"].map(String::from));
-        } else {
-            args.extend(["-cpu", "max,la57=off"].map(String::from));
+            args.extend(["-accel", "kvm"].map(String::from));
         }
         args.extend([
             "-m".to_string(),
@@ -136,6 +150,24 @@ mod tests {
         };
         assert_eq!(memory(cmd()), "256M");
         assert_eq!(memory(cmd().memory_mib(8192)), "8192M");
+    }
+
+    #[test]
+    fn cpu_flags_follow_la57_off_with_and_without_kvm() {
+        let cpu = |c: QemuCommand| {
+            let args = c.args();
+            let at = args.iter().position(|a| a == "-cpu").unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(cpu(cmd()), "max,la57=off");
+        assert_eq!(
+            cpu(cmd().cpu_flags(&["x2apic=off"])),
+            "max,la57=off,x2apic=off"
+        );
+        assert_eq!(
+            cpu(cmd().kvm(true).cpu_flags(&["x2apic=off"])),
+            "host,la57=off,x2apic=off"
+        );
     }
 
     #[test]

@@ -332,6 +332,7 @@ const DATA: PageFlags = PageFlags {
     executable: false,
     user: false,
     global: false,
+    uncached: false,
 };
 
 /// Mémoire vive d'après la carte UEFI actuelle, relevée après l'allocation

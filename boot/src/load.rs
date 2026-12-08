@@ -143,6 +143,7 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
         executable: segment.flags.execute,
         user: false,
         global: true,
+        uncached: false,
     };
     let phys = PhysAddr::new(start.as_ptr() as u64);
     mapper.map_range(virt, phys, len, PageSize::Size4K, flags)?;
