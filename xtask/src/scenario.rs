@@ -438,7 +438,8 @@ pub const INIT_HELLO: &str = "init: hello";
 /// `… on (no pcid)`, `… off (rdcl_no)`, `… off (amd)`.
 pub const KPTI_LINE: &str = "cpu: kpti ";
 /// Ligne du contrôle du cache de PCID (0.4.30) : `pcid: reused slot kept,
-/// reload after an inactive unmap flushed (<k> kernel, <u> user flushes)`,
+/// reload after an inactive unmap flushed, alias seal and unseal flushed
+/// the other spaces (<k> kernel, <u> user flushes)` (0.4.37),
 /// ou `pcid: off`.
 pub const PCID_LINE: &str = "pcid: ";
 /// Ligne du contrôle du cache de PCID sans PCID.
