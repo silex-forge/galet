@@ -392,6 +392,16 @@ pub const IOAPIC_MASKED: &str = "ioapic: 24 pins masked (1 IOAPIC, 0 found unmas
 /// Même ligne quand le noyau a d'abord démasqué la broche 23 (scénario
 /// `ioapic-unmasked`), comme un micrologiciel qui l'aurait laissée active.
 pub const IOAPIC_ONE_UNMASKED: &str = "ioapic: 24 pins masked (1 IOAPIC, 1 found unmasked)";
+/// Ligne de l'autotest de la racine des périphériques (0.4.12) : l'ECAM
+/// de q35, que l'OVMF marque `EfiReservedMemoryType` et que la MCFG
+/// désigne, est dérivable ; la mémoire réservée par le micrologiciel hors
+/// de l'ECAM (de la mémoire vive sous 256 Mio ou 8 Gio, et la plage de
+/// `0xFEFFC000`) est refusée, première et dernière page.
+pub const ECAM_DERIVABLE: Expect = Expect::AtLeastEnding {
+    text: "devices: ECAM 0xe0000000-0xf0000000 derivable (1 range), ",
+    min: 2,
+    end: " reserved firmware ranges refused",
+};
 /// Ligne de l'APIC local en mode x2APIC (QEMU, avec et sans KVM, l'offre)
 /// et de sa minuterie.
 pub const APIC_X2APIC: &str = "apic: x2apic, timer 100 Hz";
@@ -664,6 +674,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 TSC_LINE,
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
+                ECAM_DERIVABLE,
                 contains(CAPS_OK),
                 contains("boot: ok"),
             ],
@@ -1556,6 +1567,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 TSC_LINE,
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
+                ECAM_DERIVABLE,
                 contains(CAPS_OK),
                 contains("boot: ok"),
             ],
@@ -1900,7 +1912,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n"
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -2186,7 +2198,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -2428,7 +2440,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2734,7 +2746,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -2978,15 +2990,15 @@ mod tests {
         assert_eq!(s.cpu_flags, ["x2apic=off"]);
         assert!(s.kernel_features.is_empty());
         let ok = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\n\
-                  timer: 10 ticks\ncaps: ok\nboot: ok\n";
+                  timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let x2 = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\n\
-                  timer: 10 ticks\ncaps: ok\nboot: ok\n";
+                  timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, x2, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let silent = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\nboot: ok\n";
         assert!(verdict(&s, silent, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let early = "silex 1.2.3\nheap: ok\napic: xapic, timer 100 Hz\ntraps: ok\n\
-                     timer: 10 ticks\ncaps: ok\nboot: ok\n";
+                     timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         for other in scenarios("1.2.3") {
@@ -3385,7 +3397,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
@@ -3509,7 +3521,7 @@ mod tests {
         assert_eq!(s.boot_features, ["selftest-acpi-reserved"]);
         assert!(s.kernel_features.is_empty());
         let ok = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\n\
-                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let refused = "silex 1.2.3\nheap: ok\ntraps: ok\n\
                        panic: acpi: table at 0x7fb7e014 not readable\n";
