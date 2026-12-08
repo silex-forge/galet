@@ -192,12 +192,14 @@ fn qemu_command(
     headless: bool,
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
+    monitor: bool,
 ) -> Command {
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
         .kvm(kvm_enabled(settings))
         .memory_mib(memory_mib)
-        .cpu_flags(cpu_flags);
+        .cpu_flags(cpu_flags)
+        .monitor(monitor);
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
     cmd
@@ -232,7 +234,16 @@ fn run_window() -> io::Result<()> {
     let target = build::target_dir();
     let esp = build_scenario_esp(&boot_scenario(), &interactive_esp_dir(&target), &boot, None)?;
     let firmware = firmware(&settings, interactive_vars_file(&target))?;
-    let status = qemu_command(&settings, &firmware, &esp, false, qemu::MEMORY_MIB, &[]).status()?;
+    let status = qemu_command(
+        &settings,
+        &firmware,
+        &esp,
+        false,
+        qemu::MEMORY_MIB,
+        &[],
+        false,
+    )
+    .status()?;
     println!("QEMU terminé ({status})");
     Ok(())
 }
@@ -280,6 +291,7 @@ fn register_testos(
         true,
         scenario.memory_mib,
         scenario.cpu_flags,
+        false,
     );
     let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| Watch::Continue)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
@@ -468,6 +480,7 @@ fn run_scenario(
         true,
         scenario.memory_mib,
         scenario.cpu_flags,
+        scenario.uses_monitor(),
     );
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
     let mut monitor = Monitor::new(scenario);
@@ -1084,7 +1097,15 @@ mod tests {
             timeout: None,
             jobs: None,
         };
-        let cmd = qemu_command(&settings, &firmware, Path::new("/esp"), true, 512, &[]);
+        let cmd = qemu_command(
+            &settings,
+            &firmware,
+            Path::new("/esp"),
+            true,
+            512,
+            &[],
+            false,
+        );
         assert!(cmd.get_args().any(|a| a == "max,la57=off"), "{cmd:?}");
         assert!(cmd.get_args().any(|a| a == "512M"), "{cmd:?}");
         assert_eq!(

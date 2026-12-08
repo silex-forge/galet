@@ -43,6 +43,7 @@ pub struct QemuCommand {
     kvm: bool,
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
+    monitor: bool,
 }
 
 impl QemuCommand {
@@ -55,7 +56,16 @@ impl QemuCommand {
             kvm: false,
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            monitor: false,
         }
+    }
+
+    /// Moniteur de QEMU multiplexé sur le port série (`-serial mon:stdio`) :
+    /// `Ctrl-A c` écrit sur l'entrée bascule vers lui et en revient (le
+    /// scénario `nmi-user` y envoie `nmi`).
+    pub fn monitor(mut self, yes: bool) -> Self {
+        self.monitor = yes;
+        self
     }
 
     /// Mémoire de la machine virtuelle, en Mio.
@@ -117,7 +127,7 @@ impl QemuCommand {
             "-drive".to_string(),
             format!("format=raw,file=fat:rw:{}", self.esp_dir),
             "-serial".to_string(),
-            "stdio".to_string(),
+            if self.monitor { "mon:stdio" } else { "stdio" }.to_string(),
             "-device".to_string(),
             format!("isa-debug-exit,iobase={:#x},iosize=0x04", qemu::EXIT_PORT),
             "-no-reboot".to_string(),
