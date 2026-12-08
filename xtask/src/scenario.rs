@@ -386,6 +386,13 @@ pub const TIMER_OK: &str = "timer: 10 ticks";
 /// écrite après des appels système faits au nom d'un processus de test,
 /// tout détruit et le compte racine revenu à sa valeur de départ.
 pub const CAPS_OK: &str = "caps: ok";
+/// Ligne de l'arène DMA (jalon 1.4) : 16 Mio contigus découpés avant
+/// l'amorçage de l'allocateur, juste après la ligne des trames.
+pub const DMA_LINE: &str = "dma: 16 MiB at 0x";
+/// Ligne écrite quand aucune région libre ne contient l'arène : le noyau
+/// démarre sans elle (cartes réduites des scénarios `truncate` et
+/// `unmapped`).
+pub const DMA_NONE: &str = "dma: none, no 16 MiB contiguous region";
 /// Ligne de la fréquence du TSC retenue, `tsc: <n> MHz, <origine>`, avec
 /// `n` au moins la plus petite fréquence vraisemblable (le noyau panique
 /// sinon).
@@ -555,6 +562,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     min: MIN_BOOT_FRAMES,
                     max: frames_of(MEMORY_MIB),
                 },
+                contains(DMA_LINE),
                 contains(HEAP_OK),
                 contains(TRAPS_OK),
                 TSC_LINE,
@@ -565,7 +573,12 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE, "memory: map truncated", UNMAPPED_RESERVED],
+            forbids: vec![
+                MENU_TITLE,
+                DMA_NONE,
+                "memory: map truncated",
+                UNMAPPED_RESERVED,
+            ],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1061,12 +1074,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     min: MIN_FRAMES,
                     max: frames_of(MEMORY_MIB),
                 },
+                contains(DMA_NONE),
                 contains(HEAP_OK),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE, UNMAPPED_RESERVED, NON_RAM_UNMAPPED],
+            forbids: vec![MENU_TITLE, DMA_LINE, UNMAPPED_RESERVED, NON_RAM_UNMAPPED],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1106,12 +1120,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     min: MIN_FRAMES,
                     max: frames_of(MEMORY_MIB),
                 },
+                contains(DMA_NONE),
                 contains(HEAP_OK),
                 contains("boot: ok"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec![MENU_TITLE, "memory: map truncated"],
+            forbids: vec![MENU_TITLE, DMA_LINE, "memory: map truncated"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1720,7 +1735,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n"
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -1756,7 +1771,10 @@ mod tests {
     #[test]
     fn boot_scenario_requires_the_frame_count() {
         let boot = named("boot");
-        let missing = BOOT_OUT.replace("frames: 61000 free of 61000\nheap: ok\n", "");
+        let missing = BOOT_OUT.replace(
+            "frames: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\n",
+            "",
+        );
         let err = verdict(&boot, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("frames:"), "{err}");
         // Moins de trames que la moitié de la machine : refusé.
@@ -1772,6 +1790,24 @@ mod tests {
         assert!(err.contains(CAPS_OK), "{err}");
         let early = missing.replace("timer: 10 ticks", "caps: ok\ntimer: 10 ticks");
         assert!(verdict(&boot, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+    }
+
+    #[test]
+    fn boot_scenario_requires_the_dma_arena_line_after_the_frames() {
+        let boot = named("boot");
+        let missing = BOOT_OUT.replace("dma: 16 MiB at 0x1000000\n", "");
+        let err = verdict(&boot, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
+        assert!(err.contains(DMA_LINE), "{err}");
+        let early = missing.replace("frames:", "dma: 16 MiB at 0x1000000\nframes:");
+        assert!(verdict(&boot, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        // Sans arène, `boot` échoue ; les cartes réduites l'exigent absente.
+        let none = BOOT_OUT.replace("dma: 16 MiB at 0x1000000", DMA_NONE);
+        assert!(verdict(&boot, &none, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        for name in ["truncate", "unmapped"] {
+            let s = named(name);
+            assert!(s.expects.contains(&contains(DMA_NONE)), "{name}");
+            assert!(s.forbids.contains(&DMA_LINE), "{name}");
+        }
     }
 
     #[test]
@@ -1880,7 +1916,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -2120,7 +2156,7 @@ mod tests {
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nzz\nzz\nboot: ok\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2426,7 +2462,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                            paging: usable regions mapped\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -2454,10 +2490,12 @@ mod tests {
         assert_eq!(s.kernel_image, KernelImage::Built);
         assert!(s.kernel_features.is_empty());
         assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
-        let out = BOOT_OUT.replace(
-            "200 MiB usable\n",
-            "36 MiB usable\nmemory: unmapped regions reserved\n",
-        );
+        let out = BOOT_OUT
+            .replace(
+                "200 MiB usable\n",
+                "36 MiB usable\nmemory: unmapped regions reserved\n",
+            )
+            .replace("dma: 16 MiB at 0x1000000", DMA_NONE);
         assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Sans le déclassement, le scénario échoue : la ligne est ce qu'il
         // prouve.
@@ -2556,7 +2594,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                   paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -3050,13 +3088,13 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nframes: 700 free of 700\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nframes: 25000 free of 25000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
+                                paging: usable regions mapped\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
@@ -3074,7 +3112,7 @@ mod tests {
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
             "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok"),
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ncaps: ok\nboot: ok"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
