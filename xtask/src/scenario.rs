@@ -2108,6 +2108,41 @@ mod tests {
         assert!(!has_unexpected_panic("panic: selftest\n", &panic.expects));
     }
 
+    /// Les nombres de scénarios et de variantes écrits dans le README et le
+    /// guide de l'administrateur viennent d'une seule source, `scenarios()`
+    /// (27 constructions littérales, 5 par `fault_scenario`, 4 par
+    /// `testos_started`, 3 par `reconnect` : 39 en tout dont 1 lent) :
+    /// un scénario ajouté sans mettre les documents à jour fait échouer ce
+    /// test.
+    #[test]
+    fn documented_counts_come_from_the_suite() {
+        let all = scenarios("0.0.0");
+        let normal: Vec<Scenario> = all.iter().filter(|s| !s.slow).cloned().collect();
+        let (n, total) = (normal.len(), all.len());
+        let slow = total - n;
+        let v = variants(&normal).len();
+        let readme = include_str!("../../README.md");
+        let admin = include_str!("../../docs/manual/admin.html");
+        for (doc, text) in [
+            (readme, format!("{n} scénarios QEMU")),
+            (admin, format!("{n} scénarios, 32 à la fois au plus\n")),
+            (admin, format!("{v} variantes compilées (")),
+            (
+                admin,
+                format!("<samp>{v} variantes compilées</samp> pour toute la suite"),
+            ),
+            (
+                admin,
+                format!(
+                    "<samp>{total} scénarios, 32 à la fois au plus, et {slow} lent à côté</samp>"
+                ),
+            ),
+            (admin, format!("les {} autres scénarios passent", total - 1)),
+        ] {
+            assert!(doc.contains(&text), "« {text} » absent");
+        }
+    }
+
     #[test]
     fn scenarios_embed_the_version() {
         let s = scenarios("9.9.9");
