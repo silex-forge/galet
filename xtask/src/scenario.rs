@@ -257,6 +257,33 @@ pub fn check_output(output: &str, expects: &[Expect]) -> Result<(), String> {
     }
 }
 
+/// La sonde de lecture du noyau ([`KERNEL_PROBE`]) doit avoir fauté comme
+/// le mode des tables l'exige : page absente de la vue utilisateur après
+/// `cpu: kpti on`, présente et réservée au superviseur après `cpu: kpti
+/// off`. Rend l'écart, s'il y en a un.
+pub fn kernel_probe_mismatch(output: &str) -> Option<String> {
+    let mut isolated = None;
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix(KPTI_LINE) {
+            isolated = Some(rest.starts_with("on"));
+        } else if let Some(how) = line.strip_prefix(KERNEL_PROBE) {
+            let wanted = match isolated {
+                Some(true) => "not present)",
+                Some(false) => "protection)",
+                None => {
+                    return Some("sonde de lecture du noyau avant la ligne « cpu: kpti »".into());
+                }
+            };
+            if how != wanted {
+                return Some(format!(
+                    "sonde de lecture du noyau : « {how} » au lieu de « {wanted} »"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Vrai si la sortie contient `panic:` alors qu'aucune attente ne l'annonce.
 pub fn has_unexpected_panic(output: &str, expects: &[Expect]) -> bool {
     const PANIC: &str = "panic:";
@@ -312,6 +339,9 @@ pub fn verdict(
         return Err(format!("« {text} » apparaît plus de {max} fois"));
     }
     check_output(output, &scenario.expects)?;
+    if let Some(err) = kernel_probe_mismatch(output) {
+        return Err(err);
+    }
     if let Some(expected) = scenario.exit_code
         && *end != RunEnd::Exited(expected)
     {
@@ -322,7 +352,7 @@ pub fn verdict(
 
 /// Délai de grâce d'un scénario sans code de sortie attendu : une fois ses
 /// attentes satisfaites, la sortie est encore lue pendant ce délai, où un
-/// texte interdit (un `boot: ok` après un refus) fait encore échouer.
+/// texte interdit (un `init: all checks passed` après un refus) fait encore échouer.
 pub const GRACE: Duration = Duration::from_secs(2);
 
 /// Début de la ligne qu'écrit le micrologiciel (OVMF) quand l'application
@@ -456,7 +486,14 @@ pub const ENTRY_OK: &str = "entry: ok";
 pub const INIT_ENTERED: &str = "user: init entered at ";
 /// Ligne écrite par l'`init` de test par `debug_write` (jalon 1.5) : il
 /// tourne à l'anneau 3 dans son espace, et ses appels système sont servis.
-pub const INIT_HELLO: &str = "init: hello";
+pub const INIT_HELLO: &str = "init: started";
+/// Dernière ligne de l'`init` de test, avant sa sortie en code 0 (le noyau
+/// arrête alors QEMU en succès).
+pub const ALL_PASSED: &str = "init: all checks passed";
+/// Début de la ligne de la sonde de lecture du noyau ; elle finit par
+/// `not present)` en mode isolé, `protection)` sinon
+/// ([`kernel_probe_mismatch`]).
+pub const KERNEL_PROBE: &str = "fault: probe killed (kernel read at 0xffffffff80000000, ";
 /// Ligne du mode des tables du noyau (jalon 1.5) : `cpu: kpti on (pcid)`,
 /// `… on (no pcid)`, `… off (rdcl_no)`, `… off (amd)`.
 pub const KPTI_LINE: &str = "cpu: kpti ";
@@ -476,8 +513,9 @@ pub const PCID_OFF: &str = "pcid: off";
 /// servie par pas, `need_resched` entre deux bandes, `process_kill` d'un
 /// sous-arbre, `process_grant`, mise à mort de soi-même pendant un appel
 /// (0.4.44) ; attente par adresse (0.4.50) ; appels du jalon 1.4 servis
-/// depuis l'anneau 3 (0.4.51).
-pub const THREAD_LINES: [&str; 15] = [
+/// depuis l'anneau 3 (0.4.51) ; sondes fautives, projection géante,
+/// arguments hostiles, fin d'`init` (0.4.52).
+pub const THREAD_LINES: [&str; 21] = [
     "pcid: page removed while inactive unreadable after reload",
     "fault: faulty child killed alone, dead with vector 14 at its address",
     "sched: alternated 3 times",
@@ -492,6 +530,12 @@ pub const THREAD_LINES: [&str; 15] = [
     "resched: a lower band woke init, which ran before the caller resumed",
     "tree: kill took the subtree, granted handles used, a self-kill never resumed",
     "calls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused",
+    "fault: probe killed (page fault at 0x0)",
+    "fault: probe killed (stack overflow at 0x",
+    KERNEL_PROBE,
+    " MiB mapped, first and last page touched",
+    "abi: hostile arguments refused",
+    ALL_PASSED,
     " reloads after an inactive unmap, all flushed",
 ];
 /// Ligne des protections spéculatives (jalon 1.5).
@@ -690,7 +734,7 @@ pub const QUOTA_LINE: Expect = Expect::AtLeastEnding {
 /// Scénario d'une exception volontaire : la fonctionnalité `features` la
 /// déclenche après l'autotest des trappes ; `fault` décrit la ligne
 /// d'annonce et la panique attendues. Arrêt en échec, sans survie ni
-/// `boot: ok`.
+/// `init: all checks passed`.
 /// Scénario d'un accès du noyau qu'une protection du processeur ou des
 /// tables refuse : la ligne `announce` puis une faute de page décrite par
 /// `fault` ; `escaped` (l'accès a réussi) est interdit.
@@ -737,7 +781,7 @@ fn fault_scenario(
         expects,
         exit_code: Some(EXIT_FAILURE),
         forbids_before_input: &[],
-        forbids: vec!["NOT FAULTED", "boot: ok"],
+        forbids: vec!["NOT FAULTED", "init: all checks passed"],
         testos: None,
         input: vec![],
         max_count: &[],
@@ -861,7 +905,6 @@ fn kpti_scenario(
     for line in THREAD_LINES {
         expects.push(contains(line));
     }
-    expects.push(contains("boot: ok"));
     Scenario {
         name,
         purpose: "tables du noyau isolées ou non, imposé : vue utilisateur contrôlée, autotest de l'anneau 3 dans ce mode",
@@ -883,6 +926,37 @@ fn kpti_scenario(
         cpu_flags: flags,
         slow: false,
         serial: false,
+        timeout: None,
+        wall: None,
+    }
+}
+
+/// Épreuve des budgets de processeur (`selftest-budget`) dans le mode des
+/// tables du noyau de `features` (ligne `kpti` attendue) : une sonde à
+/// 20 ms par 100 ms tourne 1 s d'horloge, son temps et ses mises en
+/// attente bornés ; seule sur le banc (mesure liée au temps).
+fn budget_scenario(
+    name: &'static str,
+    features: &'static [&'static str],
+    kpti: &'static str,
+) -> Scenario {
+    Scenario {
+        name,
+        purpose: "budget de processeur : une sonde à 20 ms par 100 ms tourne 1 s d'horloge, son temps et ses mises en attente bornés",
+        kernel_features: features,
+        boot_features: &[],
+        kernel_image: KernelImage::Built,
+        expects: vec![contains(kpti), contains(INIT_HELLO), BUDGET_LINE],
+        exit_code: Some(EXIT_SUCCESS),
+        forbids_before_input: &[],
+        forbids: vec!["FAILED"],
+        testos: None,
+        input: vec![],
+        max_count: &[],
+        memory_mib: MEMORY_MIB,
+        cpu_flags: &[],
+        slow: false,
+        serial: true,
         timeout: None,
         wall: None,
     }
@@ -953,7 +1027,13 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(THREAD_LINES[11]),
                 contains(THREAD_LINES[12]),
                 contains(THREAD_LINES[13]),
-                contains("boot: ok"),
+                contains(THREAD_LINES[14]),
+                contains(THREAD_LINES[15]),
+                contains(THREAD_LINES[16]),
+                contains(THREAD_LINES[17]),
+                contains(THREAD_LINES[18]),
+                contains(THREAD_LINES[19]),
+                contains(THREAD_LINES[20]),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1007,7 +1087,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok"],
+            forbids: vec!["init: all checks passed"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1031,7 +1111,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&countdown_line(3)),
                 contains(&countdown_line(2)),
                 contains(&countdown_line(1)),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1092,7 +1172,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_FAILURE),
             forbids_before_input: &[],
-            forbids: vec!["lowhalf: STILL MAPPED", "boot: ok"],
+            forbids: vec!["lowhalf: STILL MAPPED", "init: all checks passed"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1116,7 +1196,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok", "boot: LEAKED", "boot: OVERFREED"],
+            forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1136,7 +1216,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![contains(WX_REFUSAL), contains(FIRMWARE_LOAD_FAILED)],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok"],
+            forbids: vec!["init: all checks passed"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1161,7 +1241,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok"],
+            forbids: vec!["init: all checks passed"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1186,7 +1266,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok"],
+            forbids: vec!["init: all checks passed"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1209,12 +1289,12 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&CANNOT_START_TESTOS),
                 // Menu réaffiché, sélection sur l'entrée essayée.
                 contains(&format!("> {}", *TESTOS_ENTRY)),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
             // plus de 3 s après le retour au menu.
-            forbids_before_input: &[("boot: ok", 1)],
+            forbids_before_input: &[("init: all checks passed", 1)],
             forbids: vec![testos::STARTED],
             testos: Some(Testos {
                 features: &[],
@@ -1251,12 +1331,12 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 ]),
                 // Menu réaffiché, sélection sur l'entrée essayée.
                 contains(&format!("> {}", *TESTOS_ENTRY)),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             // Compte à rebours arrêté : Silex ne part qu'à l'envoi de `1`,
             // plus de 3 s après le retour au menu.
-            forbids_before_input: &[("boot: ok", 1)],
+            forbids_before_input: &[("init: all checks passed", 1)],
             forbids: vec![CANNOT_START_TESTOS.as_str()],
             testos: Some(Testos {
                 features: &["register-return"],
@@ -1307,7 +1387,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
-            forbids: vec!["boot: ok"],
+            forbids: vec!["init: all checks passed"],
             testos: Some(Testos {
                 features: &["register-large-bootorder"],
                 on_esp: true,
@@ -1334,7 +1414,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&format!("3. {}", testos::SELF_ELSEWHERE)),
                 // … et, choisi, introuvable (signature forgée) : signalé.
                 contains(&CANNOT_START_ELSEWHERE),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1385,7 +1465,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     .to_string(),
                 ),
                 contains(&countdown_line(3)),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1418,7 +1498,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&countdown_line(3)),
                 contains(&countdown_line(2)),
                 contains(&countdown_line(1)),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1465,7 +1545,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(DMA_NONE),
                 contains(HEAP_OK),
                 contains(DEVICES_MAP_INCOMPLETE),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1514,7 +1594,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(DMA_NONE),
                 contains(HEAP_OK),
                 contains(DEVICES_MAP_INCOMPLETE),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1545,7 +1625,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             ],
             exit_code: None,
             forbids_before_input: &[],
-            forbids: vec!["boot: ok", "boot: LEAKED", "boot: OVERFREED"],
+            forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
             testos: None,
             input: vec![],
             max_count: &[],
@@ -1576,7 +1656,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     min: MIN_BOOT_FRAMES - 64,
                 },
                 contains("oom: all frames returned"),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1608,7 +1688,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(COST_LINE),
                 QUOTA_RESERVE_LINE,
                 QUOTA_LINE,
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1637,7 +1717,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                     min: HEAP_GUARD_MIN_MIB,
                 },
                 contains("heap-guard: all pages returned"),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1717,7 +1797,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains("ioapic-unmasked: pin 23 unmasked"),
                 contains(IOAPIC_ONE_UNMASKED),
                 contains(CAPS_OK),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1744,7 +1824,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 TSC_LINE,
                 contains(APIC_XAPIC),
                 contains(TIMER_OK),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1874,7 +1954,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(TRAPS_OK),
                 contains(APIC_X2APIC),
                 contains(TIMER_OK),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1901,7 +1981,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(TIMER_OK),
                 contains(TICK_WALL_START),
                 contains(&tick_wall_end()),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -1925,27 +2005,17 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 max: TICK_WALL_EXPECTED * 3 / 2,
             }),
         },
-        Scenario {
-            name: "budget",
-            purpose: "budget de processeur : une sonde à 20 ms par 100 ms tourne 1 s d'horloge, son temps et ses mises en attente bornés",
-            kernel_features: &["selftest-budget"],
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
-            expects: vec![contains(INIT_HELLO), BUDGET_LINE],
-            exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec!["FAILED"],
-            testos: None,
-            input: vec![],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            slow: false,
-            // Mesure liée au temps : seul sur le banc.
-            serial: true,
-            timeout: None,
-            wall: None,
-        },
+        budget_scenario("budget", &["selftest-budget"], KPTI_LINE),
+        budget_scenario(
+            "budget-kpti",
+            &["selftest-budget", "test-kpti-on"],
+            "cpu: kpti on (",
+        ),
+        budget_scenario(
+            "budget-flat",
+            &["selftest-budget", "test-kpti-off"],
+            "cpu: kpti off (forced)",
+        ),
         Scenario {
             name: "big-memory",
             purpose: "8 Gio de mémoire : métadonnées de l'allocateur de trames et projection physique à cette taille",
@@ -1985,7 +2055,8 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(ENTRY_OK),
                 contains(INIT_ENTERED),
                 contains(INIT_HELLO),
-                contains("boot: ok"),
+                contains("vm: 4096 MiB mapped, first and last page touched"),
+                contains(ALL_PASSED),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -2014,7 +2085,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
-                contains("boot: ok"),
+                contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
             forbids_before_input: &[],
@@ -2175,7 +2246,7 @@ fn testos_started(
         ],
         exit_code: Some(EXIT_SUCCESS),
         forbids_before_input: &[],
-        forbids: vec!["boot: ok", testos::STARTED_MISSING],
+        forbids: vec!["init: all checks passed", testos::STARTED_MISSING],
         testos: Some(Testos {
             features: testos_features,
             on_esp: true,
@@ -2328,7 +2399,7 @@ mod tests {
         let output = format!(
             "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
              paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
-             {USABLE_MAPPED}\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n"
+             {USABLE_MAPPED}\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 2087673 free of 2087673\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 4096 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n"
         );
         assert!(check_output(&output, &s.expects).is_ok());
         // La même sortie avec la mémoire des autres scénarios (256 Mio)
@@ -2425,13 +2496,13 @@ mod tests {
             assert!(s.expects.contains(&contains(INIT_HELLO)), "{name}");
         }
         let boot = named("boot");
-        for line in ["user: init entered at 120 ms\n", "init: hello\n"] {
+        for line in ["user: init entered at 120 ms\n", "init: started\n"] {
             let missing = BOOT_OUT.replace(line, "");
             assert!(verdict(&boot, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         }
         let early = BOOT_OUT
-            .replace("init: hello\n", "")
-            .replace("caps: ok\n", "caps: ok\ninit: hello\n");
+            .replace("init: started\n", "")
+            .replace("caps: ok\n", "caps: ok\ninit: started\n");
         assert!(verdict(&boot, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
@@ -2664,7 +2735,7 @@ mod tests {
     #[test]
     fn verdict_requires_the_expected_exit_code() {
         let boot = &scenarios("1.2.3")[0];
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         assert!(verdict(boot, out, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         assert!(verdict(boot, out, &RunEnd::TimedOut, &[]).is_err());
@@ -2705,7 +2776,7 @@ mod tests {
                     > 1. Silex 1.2.3\n  2. Silex test OS\n  3. Boot0103\n\
                     \x20 9. Silex test OS extra\nboot: 2 more entries not shown\n\
                     Booting 1 in 3 s - press a number\n";
-        let out = format!("{menu}boot: ok\n");
+        let out = format!("{menu}init: all checks passed\n");
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         assert!(verdict(&s, &out, &ok, &[]).is_ok());
         for missing in [
@@ -2728,7 +2799,7 @@ mod tests {
         assert!(!MENU_TITLE.contains(FIRMWARE_BANNER));
         let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
                    Booting 1 in 3 s - press a number\nBooting 1 in 2 s - press a number\n\
-                   Booting 1 in 1 s - press a number\nboot: ok\n";
+                   Booting 1 in 1 s - press a number\ninit: all checks passed\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[0]).is_ok());
         let launched = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
                         testos: started (options ok)\n";
@@ -2815,7 +2886,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Kernel), 20);
+        assert_eq!(count(Package::Kernel), 22);
         assert_eq!(count(Package::Boot), 11);
         assert_eq!(count(Package::Testos), 11);
     }
@@ -2878,6 +2949,8 @@ mod tests {
                 "acpi-reserved",
                 "tick-wall",
                 "budget",
+                "budget-kpti",
+                "budget-flat",
                 "big-memory",
                 "watchdog"
             ]
@@ -2905,22 +2978,50 @@ mod tests {
         assert!(boot.wait >= Duration::from_secs(330));
         assert!(s.timeout.unwrap() > boot.wait + Duration::from_secs(60));
         let out = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n\
-                   Silex boot menu\nboot: ok\n";
+                   Silex boot menu\ninit: all checks passed\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Réinitialisation pendant l'attente : QEMU (`-no-reboot`) s'arrête.
         let reset = "BdsDxe: starting Boot0002\nSilex boot menu\n  2. Silex test OS\n";
         assert!(verdict(&s, reset, &RunEnd::Exited(0), &[]).is_err());
         // Redémarrage complet : nouvelle bannière du firmware, nouveau menu.
-        let rebooted = format!("{out}BdsDxe: starting Boot0002\nSilex boot menu\nboot: ok\n");
+        let rebooted =
+            format!("{out}BdsDxe: starting Boot0002\nSilex boot menu\ninit: all checks passed\n");
         let err = verdict(&s, &rebooted, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("BdsDxe: starting"), "{err}");
+    }
+
+    #[test]
+    fn the_kernel_read_probe_must_fault_as_the_kpti_mode_requires() {
+        let out = |mode: &str, how: &str| format!("cpu: kpti {mode}\n{KERNEL_PROBE}{how}\n");
+        assert_eq!(
+            kernel_probe_mismatch(&out("on (pcid)", "not present)")),
+            None
+        );
+        assert_eq!(
+            kernel_probe_mismatch(&out("off (forced)", "protection)")),
+            None
+        );
+        assert!(kernel_probe_mismatch(&out("on (forced, pcid)", "protection)")).is_some());
+        assert!(kernel_probe_mismatch(&out("off (rdcl_no)", "not present)")).is_some());
+        assert!(kernel_probe_mismatch(&format!("{KERNEL_PROBE}protection)\n")).is_some());
+        assert_eq!(kernel_probe_mismatch("cpu: kpti on (pcid)\n"), None);
+        // Le verdict d'un scénario l'applique.
+        let s = named("kpti-on");
+        let ok = "x\n".repeat(3);
+        let err = verdict(
+            &s,
+            &format!("{ok}{}", out("on (forced)", "protection)")),
+            &RunEnd::Exited(EXIT_SUCCESS),
+            &[],
+        );
+        assert!(err.is_err());
     }
 
     #[test]
     fn max_count_limits_how_often_a_text_appears() {
         let mut s = named("boot");
         s.max_count = &[("zz", 2)];
-        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nzz\nzz\nboot: ok\n";
+        let ok = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\npaging: physmap aliases checked (21 pages)\npaging: physmap excludes non-RAM (0xa0000 unmapped)\npaging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\nzz\nzz\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let three = ok.replace("zz\n", "zz\nzz\n");
         let err = verdict(&s, &three, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
@@ -2930,15 +3031,18 @@ mod tests {
     #[test]
     fn a_text_forbidden_before_an_input_may_only_follow_that_input() {
         let mut s = named("boot");
-        s.expects = vec![contains("boot: ok")];
-        s.forbids_before_input = &[("boot: ok", 1)];
-        let out = "menu\nreturned\nboot: ok\n";
-        let sent_second = out.find("boot: ok").unwrap();
+        s.expects = vec![contains("init: all checks passed")];
+        s.forbids_before_input = &[("init: all checks passed", 1)];
+        let out = "menu\nreturned\ninit: all checks passed\n";
+        let sent_second = out.find("init: all checks passed").unwrap();
         // Après le second envoi : permis.
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[5, sent_second]).is_ok());
         // Avant le second envoi (Silex parti sans lui) : refusé.
         let err = verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[5, out.len()]).unwrap_err();
-        assert!(err.contains("boot: ok") && err.contains("n° 1"), "{err}");
+        assert!(
+            err.contains("init: all checks passed") && err.contains("n° 1"),
+            "{err}"
+        );
         // Second texte jamais envoyé : toute la sortie compte.
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[5]).is_err());
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
@@ -2975,7 +3079,7 @@ mod tests {
         // Rembourrage disparu : la lecture par tampon alloué n'est pas prouvée.
         let small = out.replace("306", "6");
         assert!(verdict(&s, &small, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let no_entry = "Silex boot menu\nboot: ok\n";
+        let no_entry = "Silex boot menu\ninit: all checks passed\n";
         assert!(verdict(&s, no_entry, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
     }
 
@@ -2994,23 +3098,25 @@ mod tests {
         let back = format!(
             "{ran}{cleared}{after}\nSilex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n"
         );
-        let out = format!("{first}{back}boot: ok\n");
+        let out = format!("{first}{back}init: all checks passed\n");
         let sent = [first.len(), first.len() + back.len()];
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         assert!(verdict(s, &out, &ok, &sent).is_ok());
         // Compte à rebours relancé au retour : Silex part de lui-même, avant `1`.
-        let restarted = format!("{first}{back}Booting 2 in 3 s - press a number\nboot: ok\n");
+        let restarted =
+            format!("{first}{back}Booting 2 in 3 s - press a number\ninit: all checks passed\n");
         let early = [first.len(), restarted.len()];
         let err = verdict(s, &restarted, &ok, &early).unwrap_err();
-        assert!(err.contains("boot: ok"), "{err}");
+        assert!(err.contains("init: all checks passed"), "{err}");
         let err = verdict(s, &restarted, &ok, &[first.len()]).unwrap_err();
-        assert!(err.contains("boot: ok"), "{err}");
+        assert!(err.contains("init: all checks passed"), "{err}");
         // Compte à rebours de nouveau affiché, même sans démarrage, quelle
         // que soit l'entrée sélectionnée.
         for selected in ["1", "2"] {
-            let again =
-                format!("{first}{back}Booting {selected} in 3 s - press a number\nboot: ok\n");
-            let sent_again = [first.len(), again.len() - "boot: ok\n".len()];
+            let again = format!(
+                "{first}{back}Booting {selected} in 3 s - press a number\ninit: all checks passed\n"
+            );
+            let sent_again = [first.len(), again.len() - "init: all checks passed\n".len()];
             let err = verdict(s, &again, &ok, &sent_again).unwrap_err();
             assert!(err.contains("Booting "), "{err}");
         }
@@ -3039,7 +3145,7 @@ mod tests {
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         let out = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
                    \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\n\
-                   boot: error: cannot start Silex on another volume\nboot: ok\n";
+                   boot: error: cannot start Silex on another volume\ninit: all checks passed\n";
         assert!(verdict(&s, out, &ok, &[]).is_ok());
         // L'autre volume lancé sans erreur : refusé.
         let started = out.replace("boot: error: cannot start Silex on another volume\n", "");
@@ -3109,7 +3215,7 @@ mod tests {
         // testos ne doit jamais démarrer.
         let started = format!(
             "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
-                               {error}\n> 2. Silex test OS\nboot: ok\n"
+                               {error}\n> 2. Silex test OS\ninit: all checks passed\n"
         );
         assert!(
             verdict(
@@ -3186,21 +3292,22 @@ mod tests {
         // Écran effacé, mais couleur de testos gardée : échec.
         let first = "Silex boot menu\n  2. Silex test OS\n";
         let yellow = format!(
-            "{first}{ran}\x1b[1m\x1b[33m\x1b[40m\x1b[2J{returned}\n> 2. Silex test OS\nboot: ok\n"
+            "{first}{ran}\x1b[1m\x1b[33m\x1b[40m\x1b[2J{returned}\n> 2. Silex test OS\ninit: all checks passed\n"
         );
         let sent = [first.len(), yellow.len() - 9];
         let err = verdict(&s, &yellow, &RunEnd::Exited(EXIT_SUCCESS), &sent).unwrap_err();
         assert!(err.contains("returned"), "{err}");
         // Sans console réinitialisée avant la ligne du retour : échec.
         let first = "Silex boot menu\n  2. Silex test OS\n";
-        let uncleared = format!("{first}{ran}{returned}\n> 2. Silex test OS\nboot: ok\n");
+        let uncleared =
+            format!("{first}{ran}{returned}\n> 2. Silex test OS\ninit: all checks passed\n");
         let sent = [first.len(), uncleared.len() - 9];
         let err = verdict(&s, &uncleared, &RunEnd::Exited(EXIT_SUCCESS), &sent).unwrap_err();
         assert!(err.contains("returned"), "{err}");
         // L'ancien message d'échec pour une image revenue est interdit.
         let error = format!(
             "Silex boot menu\n  2. Silex test OS\n{ran}{returned}\n\
-             boot: error: cannot start Silex test OS\n> 2. Silex test OS\nboot: ok\n"
+             boot: error: cannot start Silex test OS\n> 2. Silex test OS\ninit: all checks passed\n"
         );
         assert!(
             verdict(
@@ -3217,7 +3324,7 @@ mod tests {
     fn boot_scenario_forbids_a_truncated_memory_map() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\nmemory: map truncated\n\
-                   paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\nboot: ok\n";
+                   paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("memory: map truncated"), "{err}");
     }
@@ -3226,7 +3333,7 @@ mod tests {
     const BOOT_OUT: &str = "silex 1.2.3\nmemory: 200 MiB usable\n\
                             paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                             paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                            paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                            paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
 
     #[test]
     fn boot_scenario_requires_the_usable_regions_to_be_mapped() {
@@ -3293,7 +3400,7 @@ mod tests {
     #[test]
     fn boot_scenario_requires_the_lower_half_to_be_unmapped() {
         let boot = named("boot");
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: lower half unmapped"), "{err}");
     }
@@ -3306,7 +3413,7 @@ mod tests {
         assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         let bare = format!("boot: error: cannot map kernel\n{FAILED}");
         assert!(verdict(&s, &bare, &RunEnd::Matched, &[]).is_err());
-        let booted = format!("{out}boot: ok\n");
+        let booted = format!("{out}init: all checks passed\n");
         assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
     }
 
@@ -3361,7 +3468,7 @@ mod tests {
         assert!(verdict(&s, &silent, &RunEnd::Matched, &[]).is_err());
         let leaked = format!("{refused}boot: LEAKED 1 pages\n{FAILED}");
         assert!(verdict(&s, &leaked, &RunEnd::Matched, &[]).is_err());
-        let booted = format!("{freed}boot: ok\n");
+        let booted = format!("{freed}init: all checks passed\n");
         assert!(verdict(&s, &booted, &RunEnd::Matched, &[]).is_err());
     }
 
@@ -3374,7 +3481,7 @@ mod tests {
         let out = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                    paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                    paging: physmap non-RAM check skipped (map truncated)\n\
-                   paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                   paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Carte tronquée : le contrôle de 0xa0000 doit être sauté, jamais
         // conclu sur une carte incomplète.
@@ -3405,9 +3512,9 @@ mod tests {
         let out = format!("boot: error: unsupported CPU: no NX\n{FAILED}");
         assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         // Le chargeur a accepté le processeur : le noyau a démarré.
-        let booted = "silex 1.2.3\nboot: ok\n";
+        let booted = "silex 1.2.3\ninit: all checks passed\n";
         assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let both = format!("{out}boot: ok\n");
+        let both = format!("{out}init: all checks passed\n");
         assert!(verdict(&s, &both, &RunEnd::Matched, &[]).is_err());
         // Un autre refus ne prouve rien.
         let other = format!("boot: error: unsupported paging mode\n{FAILED}");
@@ -3421,11 +3528,11 @@ mod tests {
         let out = format!("boot: error: unsupported paging mode\n{FAILED}");
         assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         // Le chargeur a accepté la pagination : le noyau a démarré.
-        let booted = "silex 1.2.3\nboot: ok\n";
+        let booted = "silex 1.2.3\ninit: all checks passed\n";
         assert!(verdict(&s, booted, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let both = format!("{out}boot: ok\n");
+        let both = format!("{out}init: all checks passed\n");
         let err = verdict(&s, &both, &RunEnd::Matched, &[]).unwrap_err();
-        assert!(err.contains("boot: ok"), "{err}");
+        assert!(err.contains("init: all checks passed"), "{err}");
     }
 
     #[test]
@@ -3473,7 +3580,7 @@ mod tests {
             let traps = at(&contains("traps: ok")).unwrap();
             let apic = at(&contains("apic: x2apic, timer 100 Hz")).expect(name);
             let timer = at(&contains("timer: 10 ticks")).expect(name);
-            let boot = at(&contains("boot: ok")).expect(name);
+            let boot = at(&contains("init: all checks passed")).expect(name);
             assert!(traps < apic && apic < timer && timer < boot, "{name}");
             assert!(s.cpu_flags.is_empty(), "{name}");
         }
@@ -3485,15 +3592,15 @@ mod tests {
         assert_eq!(s.cpu_flags, ["x2apic=off"]);
         assert!(s.kernel_features.is_empty());
         let ok = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\n\
-                  timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                  timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let x2 = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\n\
-                  timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                  timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
         assert!(verdict(&s, x2, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let silent = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\nboot: ok\n";
+        let silent = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: xapic, timer 100 Hz\ninit: all checks passed\n";
         assert!(verdict(&s, silent, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let early = "silex 1.2.3\nheap: ok\napic: xapic, timer 100 Hz\ntraps: ok\n\
-                     timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                     timer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
         assert!(verdict(&s, early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
         for other in scenarios("1.2.3") {
@@ -3614,7 +3721,7 @@ mod tests {
             // continue : refusés.
             assert!(verdict(&s, &out, &RunEnd::Exited(EXIT_TRIPLE_FAULT), &[]).is_err());
             assert!(verdict(&s, &out, &RunEnd::TimedOut, &[]).is_err());
-            let survived = format!("{out}{name}: NOT FAULTED\nboot: ok\n");
+            let survived = format!("{out}{name}: NOT FAULTED\ninit: all checks passed\n");
             assert!(
                 verdict(&s, &survived, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err(),
                 "{name}"
@@ -3672,9 +3779,9 @@ mod tests {
         assert!(verdict(&s, &missing, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let gpt = out.replace("an MBR", "a GPT");
         assert!(verdict(&s, &gpt, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
-        let with_kernel = format!("{out}boot: ok\n");
+        let with_kernel = format!("{out}init: all checks passed\n");
         let err = verdict(&s, &with_kernel, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
-        assert!(err.contains("boot: ok"), "{err}");
+        assert!(err.contains("init: all checks passed"), "{err}");
     }
 
     #[test]
@@ -3706,7 +3813,7 @@ mod tests {
             assert!(verdict(&s, &out, &ok, &[]).is_ok(), "{name}");
             // Lancement manqué : Silex démarre à la place.
             let failed = "Silex boot menu\n  2. Silex test OS\n\
-                          boot: error: cannot start Silex test OS\nboot: ok\n";
+                          boot: error: cannot start Silex test OS\ninit: all checks passed\n";
             assert!(verdict(&s, failed, &ok, &[]).is_err(), "{name}");
         }
         // Sans options : la ligne « options MISSING » (options reçues mais
@@ -3742,7 +3849,7 @@ mod tests {
         // Sans code attendu : refus puis démarrage quand même.
         let wx = named("wx-segment");
         assert_eq!(
-            watched(&wx, "BdsDxe: starting\nboot: ok\n"),
+            watched(&wx, "BdsDxe: starting\ninit: all checks passed\n"),
             [Watch::Continue, Watch::Stop]
         );
         // Avec code attendu : menu affiché alors qu'il est interdit.
@@ -3771,7 +3878,7 @@ mod tests {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
                    paging: physmap aliases checked (21 pages)\n\
-                   paging: physmap excludes non-RAM (0xa0000 unmapped)\nboot: ok\n";
+                   paging: physmap excludes non-RAM (0xa0000 unmapped)\ninit: all checks passed\n";
         assert!(watched(&boot, out).iter().all(|w| *w == Watch::Continue));
     }
 
@@ -3805,7 +3912,7 @@ mod tests {
                 Some(&contains(FIRMWARE_LOAD_FAILED)),
                 "{name}"
             );
-            assert!(s.forbids.contains(&"boot: ok"), "{name}");
+            assert!(s.forbids.contains(&"init: all checks passed"), "{name}");
         }
         // Le refus seul, sans le retour du chargeur au micrologiciel : non.
         let s = named("corrupt-kernel");
@@ -3818,15 +3925,15 @@ mod tests {
     #[test]
     fn a_stopped_run_names_the_forbidden_text() {
         let s = named("corrupt-kernel");
-        let out = "boot: error: bad ELF magic\nboot: ok\n";
+        let out = "boot: error: bad ELF magic\ninit: all checks passed\n";
         let err = verdict(&s, out, &RunEnd::Stopped, &[]).unwrap_err();
         assert!(
-            err.contains("texte interdit") && err.contains("boot: ok"),
+            err.contains("texte interdit") && err.contains("init: all checks passed"),
             "{err}"
         );
         // Même après un délai dépassé, le texte interdit est le diagnostic.
         let err = verdict(&s, out, &RunEnd::TimedOut, &[]).unwrap_err();
-        assert!(err.contains("boot: ok"), "{err}");
+        assert!(err.contains("init: all checks passed"), "{err}");
         // Un arrêt immédiat sans texte interdit n'est jamais un succès.
         let ok = format!("boot: error: bad ELF magic\n{FIRMWARE_LOAD_FAILED} x\n");
         assert!(verdict(&s, &ok, &RunEnd::Stopped, &[]).is_err());
@@ -3865,7 +3972,7 @@ mod tests {
         assert_eq!(s.testos, Some(TESTOS));
         assert!(s.input.is_empty());
         let out = "Silex boot menu\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
-                   Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\nboot: ok\n";
+                   Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\ninit: all checks passed\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         // Le menu n'est pas réécrit en entier à chaque seconde.
         let repeated = format!("Silex boot menu\n{out}");
@@ -3887,7 +3994,7 @@ mod tests {
     #[test]
     fn boot_scenario_requires_the_physmap_aliases_to_be_checked() {
         let boot = named("boot");
-        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\nboot: ok\n";
+        let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains("paging: physmap aliases checked"), "{err}");
     }
@@ -3930,31 +4037,31 @@ mod tests {
     const TRUNCATE_OUT: &str = "silex 1.2.3\nmemory: 3 MiB usable\nmemory: map truncated\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap non-RAM check skipped (map truncated)\n\
-                                paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                                paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 700 free of 700\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
 
     /// Sortie complète du scénario `unmapped`.
     const UNMAPPED_OUT: &str = "silex 1.2.3\nmemory: 100 MiB usable\nmemory: unmapped regions reserved\n\
                                 paging: lower half unmapped\npaging: physmap aliases checked (21 pages)\n\
                                 paging: physmap excludes non-RAM (0xa0000 unmapped)\n\
-                                paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                                paging: usable regions mapped\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 25000 free of 25000\ndma: none, no 16 MiB contiguous region\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: none, memory map incomplete\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
 
     #[test]
     fn boot_scenario_requires_non_ram_to_be_left_out_of_the_physmap() {
         let boot = named("boot");
         let out = "silex 1.2.3\nmemory: 200 MiB usable\npaging: lower half unmapped\n\
-                   paging: physmap aliases checked (21 pages)\nboot: ok\n";
+                   paging: physmap aliases checked (21 pages)\ninit: all checks passed\n";
         let err = verdict(&boot, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).unwrap_err();
         assert!(err.contains(NON_RAM_UNMAPPED), "{err}");
         // Contrôle sauté (adresse rangée dans la mémoire vive) : refusé
         // aussi, la carte d'OVMF ne la range jamais ainsi.
         let skipped = out.replace(
-            "boot: ok",
-            "paging: physmap non-RAM check skipped (0xa0000 listed as RAM)\nboot: ok",
+            "init: all checks passed",
+            "paging: physmap non-RAM check skipped (0xa0000 listed as RAM)\ninit: all checks passed",
         );
         assert!(verdict(&boot, &skipped, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         let checked = out.replace(
-            "boot: ok",
-            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok"),
+            "init: all checks passed",
+            &format!("{NON_RAM_UNMAPPED}\n{USABLE_MAPPED}\nbootimg: 1 file, init 10256 bytes\ntime: utc 1796722784\nframes: 61000 free of 61000\ndma: 16 MiB at 0x1000000\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\napic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed"),
         );
         assert!(verdict(&boot, &checked, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
     }
@@ -4052,7 +4159,7 @@ mod tests {
         // Les deux lignes sont aussi des attentes ordinaires.
         assert!(s.expects.contains(&contains(TICK_WALL_START)));
         assert!(s.expects.contains(&contains(&end)));
-        assert!(s.expects.contains(&contains("boot: ok")));
+        assert!(s.expects.contains(&contains("init: all checks passed")));
         // Aucun autre scénario n'est chronométré.
         for other in scenarios("1.2.3") {
             if other.name != "tick-wall" {
@@ -4078,7 +4185,7 @@ mod tests {
         assert_eq!(s.boot_features, ["selftest-acpi-reserved"]);
         assert!(s.kernel_features.is_empty());
         let ok = "silex 1.2.3\nheap: ok\ntraps: ok\nioapic: 24 pins masked (1 IOAPIC, 0 found unmasked)\ntsc: 3687 MHz, measured\n\
-                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: hello\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\npcid: 1 reloads after an inactive unmap, all flushed\nboot: ok\n";
+                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\ndevices: ECAM 0xe0000000-0xf0000000 derivable (1 range), 2 reserved firmware ranges refused\ncaps: ok\ncpu: smep smap umip, xsave 832 bytes\ncpu: kpti off (rdcl_no)\nspec: v2 eibrs, ibpb on, mds verw, ret ok, bhi hw, ssb exposed\nentry: ok\npcid: off\nuser: init entered at 120 ms\ninit: started\npcid: page removed while inactive unreadable after reload\nfault: faulty child killed alone, dead with vector 14 at its address\nsched: alternated 3 times\ntls: ok\nfpu: ok\nclock: utc 1796722784\nwait: deadline never early, waiters woken in order, thread ends notified\nidle: timer interrupts taken while the core rested\nfutex: 2 woken by one wake, refusals and deadline checked\nlazy: 640 pages mapped in one call, taken on demand, protected and unmapped in pieces\nbig: 600-page seal resumed on WouldBlock, its death served in bounded steps\nresched: a lower band woke init, which ran before the caller resumed\ntree: kill took the subtree, granted handles used, a self-kill never resumed\ncalls: handles duplicated, described, destroyed; memory derived; DMA address; endpoint tag; MSI message; each refused\nfault: probe killed (page fault at 0x0)\nfault: probe killed (stack overflow at 0x503ffffff8)\nfault: probe killed (kernel read at 0xffffffff80000000, protection)\nvm: 100 MiB mapped, first and last page touched\nabi: hostile arguments refused\ninit: all checks passed\npcid: 1 reloads after an inactive unmap, all flushed\n";
         assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
         let refused = "silex 1.2.3\nheap: ok\ntraps: ok\n\
                        panic: acpi: table at 0x7fb7e014 not readable\n";

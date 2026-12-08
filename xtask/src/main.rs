@@ -1027,11 +1027,13 @@ mod tests {
     fn a_refusal_followed_by_a_boot_fails_the_scenario() {
         let (end, verdict, elapsed) = simulated(
             "wx-segment",
-            &format!("{REFUSED_THEN_RETURNED}; sleep 0.5; echo 'boot: ok'; exec sleep 60"),
+            &format!(
+                "{REFUSED_THEN_RETURNED}; sleep 0.5; echo 'init: all checks passed'; exec sleep 60"
+            ),
         );
         assert_eq!(end, RunEnd::Stopped);
         let err = verdict.unwrap_err();
-        assert!(err.contains("boot: ok"), "{err}");
+        assert!(err.contains("init: all checks passed"), "{err}");
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
 
@@ -1053,12 +1055,15 @@ mod tests {
     #[test]
     fn a_forbidden_text_fails_at_once_even_when_expectations_are_unmet() {
         // Avant : rien ne s'arrêtait avant le délai (« délai dépassé »).
-        let (end, verdict, elapsed) = simulated("corrupt-kernel", "echo 'boot: ok'; exec sleep 60");
+        let (end, verdict, elapsed) = simulated(
+            "corrupt-kernel",
+            "echo 'init: all checks passed'; exec sleep 60",
+        );
         assert_eq!(end, RunEnd::Stopped);
         assert!(
             verdict
                 .unwrap_err()
-                .contains("texte interdit présent : « boot: ok »")
+                .contains("texte interdit présent : « init: all checks passed »")
         );
         assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
