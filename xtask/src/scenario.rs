@@ -1259,6 +1259,31 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "acpi-reserved",
+            purpose: "tables ACPI hors de la projection physique (régions ACPI données pour réservées) : lues par la fenêtre temporaire du noyau",
+            kernel_features: &[],
+            boot_features: &["selftest-acpi-reserved"],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(TRAPS_OK),
+                contains(APIC_X2APIC),
+                contains(TIMER_OK),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec!["acpi: "],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
             name: "tick-wall",
             purpose: "200 battements de la minuterie durent 2 s à l'horloge de l'hôte (base de temps juste, pas seulement cohérente avec le TSC)",
             kernel_features: &["selftest-tick-wall"],
@@ -1962,7 +1987,7 @@ mod tests {
         let all = variants(&scenarios("1.2.3"));
         let count = |package| all.iter().filter(|v| v.package == package).count();
         assert_eq!(count(Package::Kernel), 9);
-        assert_eq!(count(Package::Boot), 8);
+        assert_eq!(count(Package::Boot), 9);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2004,6 +2029,7 @@ mod tests {
                 "divide-error",
                 "stack-overflow",
                 "no-x2apic",
+                "acpi-reserved",
                 "tick-wall",
                 "big-memory",
                 "watchdog"
@@ -2450,6 +2476,7 @@ mod tests {
                 "truncate" => &["selftest-truncate"],
                 "unmapped" => &["selftest-unmapped"],
                 "outside-physmap" => &["selftest", "selftest-outside-physmap"],
+                "acpi-reserved" => &["selftest-acpi-reserved"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
@@ -3084,5 +3111,18 @@ mod tests {
         assert!(TSC_LINE.matches("tsc: 3687 MHz, measured"));
         assert!(TSC_LINE.matches("tsc: 2400 MHz, cpuid (measured 2400 MHz)"));
         assert!(!TSC_LINE.matches("tsc: implausible"));
+    }
+
+    #[test]
+    fn the_acpi_reserved_scenario_hides_the_acpi_regions_and_expects_a_full_boot() {
+        let s = named("acpi-reserved");
+        assert_eq!(s.boot_features, ["selftest-acpi-reserved"]);
+        assert!(s.kernel_features.is_empty());
+        let ok = "silex 1.2.3\nheap: ok\ntraps: ok\ntsc: 3687 MHz, measured\n\
+                  apic: x2apic, timer 100 Hz\ntimer: 10 ticks\nboot: ok\n";
+        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        let refused = "silex 1.2.3\nheap: ok\ntraps: ok\n\
+                       panic: acpi: table at 0x7fb7e014 not readable\n";
+        assert!(verdict(&s, refused, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
     }
 }

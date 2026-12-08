@@ -380,10 +380,17 @@ pub fn held_pages() -> Option<u64> {
 }
 
 fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
+    let kind = memory_kind_from_uefi(desc.ty.0, KERNEL_MEMORY.0);
+    // Banc de test : tables ACPI laissées hors de la projection physique.
+    #[cfg(feature = "selftest-acpi-reserved")]
+    let kind = match kind {
+        MemoryKind::AcpiReclaimable | MemoryKind::AcpiNvs => MemoryKind::Reserved,
+        other => other,
+    };
     MemoryRegion {
         start: desc.phys_start,
         page_count: desc.page_count,
-        kind: memory_kind_from_uefi(desc.ty.0, KERNEL_MEMORY.0),
+        kind,
     }
 }
 
