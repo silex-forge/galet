@@ -27,10 +27,10 @@ pub fn tcg_forced(no_kvm: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// Mémoire de la machine virtuelle, en Mio : celle de tous les scénarios
-/// (leurs bornes `memory: <n> MiB usable` en dépendent). L'interface du plan
-/// prévoyait un réglage `memory_mib(mib)` ; aucun scénario n'en a besoin, il
-/// a été retiré plutôt que gardé sans appelant.
+/// Mémoire de la machine virtuelle par défaut, en Mio : celle de `run` et
+/// de tous les scénarios sauf `big-memory` (leurs bornes
+/// `memory: <n> MiB usable` en dépendent) ; `QemuCommand::memory_mib` en
+/// choisit une autre.
 pub const MEMORY_MIB: u32 = 256;
 
 /// Commande QEMU ; ne lance rien, produit seulement les arguments.
@@ -41,6 +41,7 @@ pub struct QemuCommand {
     esp_dir: String,
     headless: bool,
     kvm: bool,
+    memory_mib: u32,
 }
 
 impl QemuCommand {
@@ -51,7 +52,14 @@ impl QemuCommand {
             esp_dir: esp_dir.display().to_string(),
             headless: true,
             kvm: false,
+            memory_mib: MEMORY_MIB,
         }
+    }
+
+    /// Mémoire de la machine virtuelle, en Mio.
+    pub fn memory_mib(mut self, mib: u32) -> Self {
+        self.memory_mib = mib;
+        self
     }
 
     pub fn headless(mut self, yes: bool) -> Self {
@@ -87,7 +95,7 @@ impl QemuCommand {
         }
         args.extend([
             "-m".to_string(),
-            format!("{MEMORY_MIB}M"),
+            format!("{}M", self.memory_mib),
             "-drive".to_string(),
             format!("if=pflash,format=raw,readonly=on,file={}", self.ovmf_code),
             "-drive".to_string(),
@@ -117,6 +125,17 @@ mod tests {
 
     fn cmd() -> QemuCommand {
         QemuCommand::new(Path::new("c"), Path::new("v"), Path::new("esp"))
+    }
+
+    #[test]
+    fn the_memory_is_256_mib_unless_asked_otherwise() {
+        let memory = |c: QemuCommand| {
+            let args = c.args();
+            let at = args.iter().position(|a| a == "-m").unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(memory(cmd()), "256M");
+        assert_eq!(memory(cmd().memory_mib(8192)), "8192M");
     }
 
     #[test]

@@ -35,8 +35,8 @@ pub enum Expect {
     AtLeast { text: &'static str, min: u64 },
     /// Une ligne contenant chacun de ces textes.
     AllOf(Vec<String>),
-    /// Une ligne `frames: <n> free of <m>` avec `min <= n <= m`.
-    Frames { min: u64 },
+    /// Une ligne `frames: <n> free of <m>` avec `min <= n <= m <= max`.
+    Frames { min: u64, max: u64 },
 }
 
 impl Expect {
@@ -48,9 +48,8 @@ impl Expect {
             }
             Self::AtLeast { text, min } => number_after(line, text).is_some_and(|n| n >= *min),
             Self::AllOf(texts) => texts.iter().all(|text| line.contains(text)),
-            Self::Frames { min } => {
-                frame_counts(line).is_some_and(|(free, total)| *min <= free && free <= total)
-            }
+            Self::Frames { min, max } => frame_counts(line)
+                .is_some_and(|(free, total)| *min <= free && free <= total && total <= *max),
         }
     }
 
@@ -65,8 +64,8 @@ impl Expect {
                 let texts: Vec<String> = texts.iter().map(|t| format!("« {t} »")).collect();
                 format!("une ligne avec {}", texts.join(" et "))
             }
-            Self::Frames { min } => {
-                format!("« {FRAMES}<n> free of <m> » avec {min} <= n <= m")
+            Self::Frames { min, max } => {
+                format!("« {FRAMES}<n> free of <m> » avec {min} <= n <= m <= {max}")
             }
         }
     }
@@ -136,6 +135,9 @@ pub struct Scenario {
     pub input: Vec<Input>,
     /// (texte, n) : le scénario échoue si `texte` apparaît plus de `n` fois.
     pub max_count: &'static [(&'static str, usize)],
+    /// Mémoire de la machine virtuelle, en Mio (`-m`) : [`MEMORY_MIB`]
+    /// partout, sauf `big-memory`.
+    pub memory_mib: u32,
     /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
     pub slow: bool,
     /// Scénario sensible au temps (sa vérification dépend de la vitesse de
@@ -345,6 +347,26 @@ pub const MIN_BOOT_FRAMES: u64 = 128 * 1024 * 1024 / silex_arch::PAGE_SIZE * 99 
 /// les premières pages de la région tenant les blocs des classes.
 pub const HEAP_GUARD_MIN_MIB: u64 = 15;
 
+/// Trames de 4 Kio dans `mib` Mio : le plus de trames que l'allocateur
+/// d'une machine virtuelle de cette taille puisse compter.
+pub const fn frames_of(mib: u32) -> u64 {
+    mib as u64 * 1024 * 1024 / silex_arch::PAGE_SIZE
+}
+
+/// Mémoire du scénario `big-memory`, en Mio : 8 Gio, 32 fois celle des
+/// autres scénarios. Avec KVM, QEMU n'alloue la mémoire de l'invité qu'à
+/// la première écriture.
+pub const BIG_MEMORY_MIB: u32 = 8192;
+
+/// Mémoire utilisable au moins dans `big-memory` : 8 Gio moins 256 Mio
+/// (relevé : 8185 Mio ; le micrologiciel en garde quelques Mio).
+pub const BIG_MEMORY_MIN_USABLE_MIB: u32 = BIG_MEMORY_MIB - 256;
+
+/// Trames libres au moins dans `big-memory` : celles de sa mémoire
+/// utilisable minimale, moins 1 % pour les métadonnées de l'allocateur
+/// (relevé : 2 087 673).
+pub const BIG_MEMORY_MIN_FRAMES: u64 = frames_of(BIG_MEMORY_MIN_USABLE_MIB) * 99 / 100;
+
 /// Trames libres au moins dans un scénario à mémoire réduite (`truncate`,
 /// `unmapped`, au moins 1 Mio utilisable) : de quoi amorcer le tas.
 pub const MIN_FRAMES: u64 = 64;
@@ -380,6 +402,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 // métadonnées de l'allocateur (12 octets par trame).
                 Expect::Frames {
                     min: MIN_BOOT_FRAMES,
+                    max: frames_of(MEMORY_MIB),
                 },
                 contains(HEAP_OK),
                 contains("boot: ok"),
@@ -390,6 +413,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -407,6 +431,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -427,6 +452,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -452,6 +478,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: Some(TESTOS),
             input: vec![],
             max_count: &[(MENU_TITLE, 1)],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -502,6 +529,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -523,6 +551,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -540,6 +569,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -562,6 +592,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -584,6 +615,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -614,6 +646,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: pick_testos_then_silex_after(&CANNOT_START_TESTOS),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -653,6 +686,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             input: pick_testos_then_silex_after(&TESTOS_RETURNED),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -699,6 +733,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }),
             input: pick_testos(),
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -734,6 +769,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 Input::on(&SELF_ELSEWHERE_SELECTED, "1"),
             ],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -775,6 +811,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             }),
             input: vec![],
             max_count: &[(MENU_TITLE, 1)],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -805,6 +842,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // Le menu n'est dessiné qu'une fois : aucune touche ne l'a
             // touché (pas de compte à rebours arrêté, pas de sélection).
             max_count: &[(MENU_TITLE, 1)],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -829,7 +867,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_SKIPPED_TRUNCATED),
                 contains(USABLE_MAPPED),
-                Expect::Frames { min: MIN_FRAMES },
+                Expect::Frames {
+                    min: MIN_FRAMES,
+                    max: frames_of(MEMORY_MIB),
+                },
                 contains(HEAP_OK),
                 contains("boot: ok"),
             ],
@@ -839,6 +880,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -868,7 +910,10 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 },
                 contains(NON_RAM_UNMAPPED),
                 contains(USABLE_MAPPED),
-                Expect::Frames { min: MIN_FRAMES },
+                Expect::Frames {
+                    min: MIN_FRAMES,
+                    max: frames_of(MEMORY_MIB),
+                },
                 contains(HEAP_OK),
                 contains("boot: ok"),
             ],
@@ -878,6 +923,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -902,6 +948,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -916,6 +963,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
                 contains(&format!("silex {version}")),
                 Expect::Frames {
                     min: MIN_BOOT_FRAMES,
+                    max: frames_of(MEMORY_MIB),
                 },
                 contains(HEAP_OK),
                 // Toutes les trames libres, au moins le minimum du scénario
@@ -933,6 +981,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -959,6 +1008,44 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             testos: None,
             input: vec![],
             max_count: &[],
+            memory_mib: MEMORY_MIB,
+            slow: false,
+            serial: false,
+            timeout: None,
+        },
+        Scenario {
+            name: "big-memory",
+            purpose: "8 Gio de mémoire : métadonnées de l'allocateur de trames et projection physique à cette taille",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                Expect::UsableMib {
+                    min: u64::from(BIG_MEMORY_MIN_USABLE_MIB),
+                    max: u64::from(BIG_MEMORY_MIB),
+                },
+                contains("paging: lower half unmapped"),
+                Expect::AtLeast {
+                    text: ALIASES_CHECKED,
+                    min: MIN_ALIAS_PAGES,
+                },
+                contains(NON_RAM_UNMAPPED),
+                contains(USABLE_MAPPED),
+                Expect::Frames {
+                    min: BIG_MEMORY_MIN_FRAMES,
+                    max: frames_of(BIG_MEMORY_MIB),
+                },
+                contains(HEAP_OK),
+                contains("boot: ok"),
+            ],
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![MENU_TITLE, "memory: map truncated", UNMAPPED_RESERVED],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: BIG_MEMORY_MIB,
             slow: false,
             serial: false,
             timeout: None,
@@ -982,6 +1069,7 @@ pub fn scenarios(version: &str) -> Vec<Scenario> {
             // Un seul démarrage du firmware ; le menu, et son seul
             // réaffichage complet à l'arrêt du compte à rebours.
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
+            memory_mib: MEMORY_MIB,
             slow: true,
             serial: false,
             timeout: Some(Duration::from_secs(
@@ -1137,6 +1225,7 @@ fn testos_started(
         }),
         input: pick_testos(),
         max_count: &[],
+        memory_mib: MEMORY_MIB,
         slow: false,
         serial: false,
         timeout: None,
@@ -1181,6 +1270,7 @@ fn reconnect(
         }),
         input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
         max_count: &[],
+        memory_mib: MEMORY_MIB,
         slow: false,
         serial: false,
         timeout: None,
@@ -1243,8 +1333,62 @@ mod tests {
                           from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Load Error\n";
 
     #[test]
+    fn frames_expectation_bounds_the_total_too() {
+        let e = [Expect::Frames { min: 100, max: 200 }];
+        assert!(check_output("frames: 150 free of 200\n", &e).is_ok());
+        assert!(check_output("frames: 150 free of 201\n", &e).is_err());
+        let err = check_output("rien\n", &e).unwrap_err();
+        assert!(err.contains("m <= 200"), "{err}");
+    }
+
+    #[test]
+    fn every_scenario_but_big_memory_runs_with_the_common_memory() {
+        for s in scenarios("1.2.3") {
+            let expected = if s.name == "big-memory" {
+                8192
+            } else {
+                MEMORY_MIB
+            };
+            assert_eq!(s.memory_mib, expected, "{}", s.name);
+        }
+    }
+
+    #[test]
+    fn big_memory_expects_a_frame_count_of_8_gib_and_a_working_kernel() {
+        let s = scenarios("1.2.3")
+            .into_iter()
+            .find(|s| s.name == "big-memory")
+            .unwrap();
+        const VERSION: &str = "1.2.3";
+        assert_eq!(s.exit_code, Some(EXIT_SUCCESS));
+        assert!(s.kernel_features.is_empty() && s.boot_features.is_empty());
+        // Sortie relevée avec 8 Gio (KVM) : 8185 Mio utilisables,
+        // 2 087 673 trames (métadonnées de l'allocateur déduites).
+        let output = format!(
+            "silex {VERSION}\nmemory: 8185 MiB usable\npaging: lower half unmapped\n\
+             paging: physmap aliases checked (27 pages)\n{NON_RAM_UNMAPPED}\n\
+             {USABLE_MAPPED}\nframes: 2087673 free of 2087673\nheap: ok\nboot: ok\n"
+        );
+        assert!(check_output(&output, &s.expects).is_ok());
+        // La même sortie avec la mémoire des autres scénarios (256 Mio)
+        // ne suffit pas : ni la mémoire utilisable, ni les trames.
+        let small = output
+            .replace("8185 MiB", "253 MiB")
+            .replace("2087673 free of 2087673", "64000 free of 64000");
+        assert!(check_output(&small, &s.expects).is_err());
+        let few_frames = output.replace("2087673 free of 2087673", "64000 free of 64000");
+        assert!(check_output(&few_frames, &s.expects).is_err());
+        // Plus de trames que 8 Gio n'en contiennent : incohérent.
+        let too_many = output.replace("2087673 free of 2087673", "2097153 free of 2097153");
+        assert!(check_output(&too_many, &s.expects).is_err());
+    }
+
+    #[test]
     fn frames_expectation_reads_the_free_and_total_counts() {
-        let e = [Expect::Frames { min: 100 }];
+        let e = [Expect::Frames {
+            min: 100,
+            max: u64::MAX,
+        }];
         assert!(check_output("frames: 150 free of 200\n", &e).is_ok());
         assert!(check_output("frames: 200 free of 200\n", &e).is_ok());
         assert!(check_output("frames: 99 free of 200\n", &e).is_err());
@@ -1563,6 +1707,7 @@ mod tests {
                 "outside-physmap",
                 "oom",
                 "heap-guard",
+                "big-memory",
                 "watchdog"
             ]
         );
