@@ -10,19 +10,30 @@ use std::thread;
 pub const ENV_TEST_JOBS: &str = "SILEX_TEST_JOBS";
 
 /// Nombre de scénarios exécutés en même temps par défaut, pour `cores`
-/// cœurs disponibles : la moitié, au moins un.
+/// cœurs disponibles : deux par cœur ; un seul si le nombre de cœurs est
+/// inconnu (0).
 ///
-/// Mesuré (16 cœurs, 28 scénarios) : une machine virtuelle passe
-/// l'essentiel de son temps à attendre (délais de grâce, compte à rebours,
-/// touches), avec KVM comme en émulation (TCG). Les 28 scénarios
-/// consomment environ 55 s de processeur avec KVM et 61 s sans, pour 96 s
-/// et 78 s d'exécution l'un après l'autre : moins d'un cœur par machine,
-/// et la moitié d'un cœur chacune à quatre tâches sur quatre cœurs (sans
-/// KVM). La même règle vaut donc dans les deux cas ; l'autre moitié des
-/// cœurs reste aux compilations et au reste de la machine. Sur 2 cœurs,
-/// une seule tâche, comme avant ; sur 4 (intégration continue), deux.
+/// Une machine virtuelle passe l'essentiel de son temps à attendre (délais
+/// de grâce, compte à rebours, touches), avec KVM comme en émulation (TCG).
+/// Mesuré en 0.2.17 (suite de 29 scénarios, durée totale, la machine
+/// réduite par `taskset` à 2 puis 4 cœurs, avec KVM / sans KVM) :
+///
+/// | tâches | 2 cœurs        | 4 cœurs        |
+/// |--------|----------------|----------------|
+/// | 1      | 91,1 s / 75,6 s | 90,7 s / 76,4 s |
+/// | 2      | 49,4 s / 38,9 s | 47,4 s / 38,8 s |
+/// | 4      | 27,8 s / 26,8 s | 26,1 s / 21,9 s |
+/// | 6      | 23,6 s / 24,8 s | 20,7 s / 18,3 s |
+/// | 8      | 21,5 s / 25,2 s | 17,5 s / 16,7 s |
+///
+/// Sans KVM, le gain s'arrête vers trois tâches par cœur (sur 2 cœurs,
+/// 8 tâches ne font pas mieux que 6) ; deux par cœur en prennent presque
+/// tout en laissant de la marge aux scénarios sensibles au temps. L'ancienne
+/// règle (la moitié des cœurs) donnait une seule tâche sur 2 cœurs, quatre
+/// fois plus lente. Suite stable à cette règle : 5 exécutions de suite dans
+/// chacune des quatre configurations, toutes vertes.
 pub fn default_jobs(cores: usize) -> usize {
-    (cores / 2).max(1)
+    if cores == 0 { 1 } else { 2 * cores }
 }
 
 /// Nombre de tâches lu dans `raw`, valeur de `source` (`--jobs` ou
@@ -131,18 +142,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn half_the_cores_run_scenarios_with_or_without_kvm() {
-        assert_eq!(default_jobs(16), 8);
-        assert_eq!(default_jobs(8), 4);
-        // Intégration continue : 4 cœurs, 2 tâches ; 2 cœurs, une seule.
-        assert_eq!(default_jobs(4), 2);
-        assert_eq!(default_jobs(3), 1);
-        assert_eq!(default_jobs(2), 1);
+    fn twice_as_many_jobs_as_cores_run_scenarios_with_or_without_kvm() {
+        // Mesuré sur 2 et 4 cœurs (`taskset`), avec et sans KVM : voir la
+        // documentation de `default_jobs`.
+        assert_eq!(default_jobs(2), 4);
+        assert_eq!(default_jobs(4), 8);
+        assert_eq!(default_jobs(3), 6);
+        assert_eq!(default_jobs(16), 32);
     }
 
     #[test]
     fn there_is_always_at_least_one_job() {
-        assert_eq!(default_jobs(1), 1);
+        assert_eq!(default_jobs(1), 2);
+        // Nombre de cœurs inconnu : un seul scénario à la fois.
         assert_eq!(default_jobs(0), 1);
     }
 
