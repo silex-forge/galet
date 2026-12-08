@@ -608,18 +608,32 @@ mod tests {
 
     #[test]
     fn each_line_is_stamped_when_it_is_read() {
+        // La seconde ligne n'est écrite qu'après que la première a été
+        // vue, et 300 ms plus tard : l'écart ne dépend pas de la charge
+        // de la machine, seulement de l'instant de lecture de chaque ligne.
+        let flag = std::env::temp_dir().join(format!("silex-xtask-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_file(&flag);
+        let script = format!(
+            "echo a; while [ ! -e '{}' ]; do sleep 0.01; done; echo bc; exit 0",
+            flag.display()
+        );
         let start = Instant::now();
-        let run = run_with_timeout(
-            sh("echo a; sleep 0.3; echo bc; exit 0"),
-            Duration::from_secs(30),
-            &[],
-            &mut |_| Watch::Continue,
-        )
+        let mut released = None;
+        let run = run_with_timeout(sh(&script), Duration::from_secs(30), &[], &mut |line| {
+            if line.starts_with('a') {
+                thread::sleep(Duration::from_millis(300));
+                std::fs::write(&flag, b"").unwrap();
+                released = Some(Instant::now());
+            }
+            Watch::Continue
+        })
         .unwrap();
+        let _ = std::fs::remove_file(&flag);
         let offsets: Vec<usize> = run.stamps.iter().map(|(at, _)| *at).collect();
         assert_eq!(offsets, [0, 2]);
         let (a, b) = (run.stamps[0].1, run.stamps[1].1);
-        assert!(a >= start && b.duration_since(a) >= Duration::from_millis(300));
-        assert!(b.duration_since(a) < Duration::from_secs(5));
+        let released = released.unwrap();
+        assert!(a >= start && released.duration_since(a) >= Duration::from_millis(300));
+        assert!(b >= released);
     }
 }
