@@ -156,12 +156,37 @@ pub struct MiriAlone {
 
 /// Tests exécutés seuls sous Miri. Mesuré : sous Miri, ce test de
 /// `silex-paging` prend à lui seul 19,2 s et les 97 autres 17,5 s ;
-/// ensemble, 36,6 s, l'étape Miri la plus longue de `check`.
-pub const MIRI_ALONE: &[MiriAlone] = &[MiriAlone {
-    dir: "paging",
-    test: "physmap::tests::the_walk_decides_like_a_walk_over_every_block",
-    label: "walk",
-}];
+/// ensemble, 36,6 s, l'étape Miri la plus longue de `check`. Les quatre de
+/// `silex-cap` (0.4.46) : mesurés seuls et en série, 108, 89, 73 et 56 s
+/// sur environ 830 s pour le paquet ; l'étape `miri-cap` était la plus
+/// longue de `check` (555 à 575 s).
+pub const MIRI_ALONE: &[MiriAlone] = &[
+    MiriAlone {
+        dir: "paging",
+        test: "physmap::tests::the_walk_decides_like_a_walk_over_every_block",
+        label: "walk",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::protect_and_unmap_touch_at_most_512_entries_per_call_and_say_how_far",
+        label: "protect",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::a_deep_chain_of_processes_dies_without_recursion",
+        label: "chain",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::random_handle_operations_keep_every_list_consistent",
+        label: "random",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::a_long_sparse_range_walks_at_most_512_tables_per_call",
+        label: "sparse",
+    },
+];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
 /// dans son propre groupe (`lanes`) ; sans paquet, une seule étape `miri`,
@@ -1384,8 +1409,12 @@ mod tests {
         // l'autre, avec `--skip`, le reprendrait) : il est cherché dans son
         // fichier.
         for alone in MIRI_ALONE {
-            let [module, "tests", name] = alone.test.split("::").collect::<Vec<_>>()[..] else {
-                panic!("{} : <module>::tests::<nom> attendu", alone.test)
+            // `<module>::tests::<nom>`, ou `tests::<nom>` pour un fichier
+            // `tests.rs` à la racine du paquet (`silex-cap`).
+            let (module, name) = match alone.test.split("::").collect::<Vec<_>>()[..] {
+                [module, "tests", name] => (module, name),
+                ["tests", name] => ("tests", name),
+                _ => panic!("{} : <module>::tests::<nom> attendu", alone.test),
             };
             let file = workspace_root()
                 .join("lib")
