@@ -1,0 +1,24 @@
+Silex
+Copyright (c) les auteurs de Silex — MIT OR Apache-2.0
+(voir LICENSE-MIT et LICENSE-APACHE)
+
+Ce dépôt contient des ressources tierces, sous leur propre licence :
+
+- Icônes IconPark (docs/design/desktop/mockups/icons/iconpark/)
+  Copyright 2019-present Bytedance Inc.
+  https://github.com/bytedance/IconPark
+  Apache License 2.0 — voir le fichier LICENSE de ce dossier.
+  Les fichiers SVG sont intacts ; les images affichées par Silex en sont
+  dérivées à la construction (recoloration, retouches déclarées) :
+  voir docs/design/desktop/mockups/icons/NOTICE.
+
+- Police Atkinson Hyperlegible Next (docs/design/desktop/mockups/fonts/)
+  Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors
+  SIL Open Font License 1.1 — voir OFL-AtkinsonHyperlegibleNext.txt.
+
+- Police JetBrains Mono (docs/design/desktop/mockups/fonts/)
+  Copyright 2020 The JetBrains Mono Project Authors
+  SIL Open Font License 1.1 — voir OFL-JetBrainsMono.txt.
+
+Origine, versions et modifications : docs/dependencies.md, section
+« Ressources tierces ».

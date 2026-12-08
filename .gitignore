@@ -1,1 +1,7 @@
 /target/
+# Sorties des outils de conception du bureau (régénérées, non versées)
+/docs/design/desktop/mockups/captures/
+/docs/design/desktop/mockups/*.html
+/docs/design/desktop/mockups/tokens.css
+__pycache__/
+*.pyc
