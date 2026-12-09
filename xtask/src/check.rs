@@ -225,6 +225,11 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::messages::random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent",
         label: "exchange",
     },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::messages::the_fast_path_leaves_every_state_as_the_slow_path_does",
+        label: "fastpath",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
