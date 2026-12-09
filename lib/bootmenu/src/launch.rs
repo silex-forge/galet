@@ -255,7 +255,7 @@ mod tests {
 
     const STARTED: [Call; 3] = [Call::Load, Call::SetOptions(7), Call::Start(7)];
     /// Données optionnelles d'une entrée : les options de chargement.
-    const OPTIONS: &[u8] = b"basalte-testos";
+    const OPTIONS: &[u8] = b"galet-testos";
 
     #[test]
     fn the_first_volume_whose_load_does_not_fail_wins() {

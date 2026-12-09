@@ -1,14 +1,14 @@
-//! `basalte-testos` : application UEFI de test qui joue « l'autre système »
+//! `galet-testos` : application UEFI de test qui joue « l'autre système »
 //! dans les scénarios QEMU du menu de démarrage.
 //!
 //! Sans variable `Boot0100` : l'inscrit en forme courte, comme Windows ou
 //! `efibootmgr` (description `Silex test OS`, chemin = nœud « Hard Drive » de
 //! son volume + `\EFI\testos\testos.efi`, données optionnelles = la chaîne
-//! UTF-16LE `basalte-testos`, ou `basalte-testos-return` avec la fonctionnalité
+//! UTF-16LE `galet-testos`, ou `galet-testos-return` avec la fonctionnalité
 //! `register-return`), l'ajoute à la fin de `BootOrder` (lu quelle que soit
 //! sa taille), écrit `testos: registered` et arrête QEMU par
 //! `isa-debug-exit` (code 33). Avec `register-large-bootorder`, 300 entrées
-//! inactives `Boot2000`… (`testos::PADDING_IDS` de `basalte-bootmenu`) sont
+//! inactives `Boot2000`… (`testos::PADDING_IDS` de `galet-bootmenu`) sont
 //! d'abord ajoutées à `BootOrder`, et testos
 //! écrit ensuite (inscrit comme lancé) `testos: boot order holds <n> ids`.
 //! Avec `register-self-entries`, deux entrées désignant le fichier de Silex
@@ -25,11 +25,11 @@
 //! seul nœud « fichier » ; avec `register-no-options`, aucune donnée
 //! optionnelle.
 //!
-//! Sinon, selon ses options de chargement : `basalte-testos` → écrit
+//! Sinon, selon ses options de chargement : `galet-testos` → écrit
 //! `testos: started (options ok)` et arrête QEMU (code 33) ;
-//! `basalte-testos-return` → écrit `testos: started (options ok), returning`
+//! `galet-testos-return` → écrit `testos: started (options ok), returning`
 //! et rend la main à l'image qui l'a lancé, console laissée en jaune sur
-//! bleu ; `basalte-testos-disconnect`
+//! bleu ; `galet-testos-disconnect`
 //! (inscrit avec `register-disconnect`) → déconnecte les pilotes de son
 //! volume (sa partition, qui est aussi celle de Silex), vérifie qu'il
 //! n'offre plus de système de fichiers, écrit `testos: started (options
@@ -40,7 +40,7 @@
 //! (`testos: on an MBR partition`, ou GPT).
 //!
 //! Description, identifiants de rembourrage et lignes écrites sont définis
-//! dans `basalte_bootmenu::testos`, que le banc de test lit aussi.
+//! dans `galet_bootmenu::testos`, que le banc de test lit aussi.
 #![no_std]
 #![no_main]
 
@@ -49,13 +49,13 @@ use core::ops::Range;
 use core::panic::PanicInfo;
 
 use basalte_arch::qemu;
-use basalte_bootmenu::testos::{
+use galet_bootmenu::testos::{
     BOOT_ORDER_HOLDS, DESCRIPTION, EXTRA_DESCRIPTION, EXTRA_IDS, FILE_PATH, ON_UNKNOWN_PARTITION,
     PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE, STARTED_DISCONNECTED, STARTED_MISSING,
     STARTED_NO_OPTIONS, STARTED_OK, STARTED_RETURNING, TOO_LARGE_DATA, TOO_LARGE_DESCRIPTION,
     TOO_LARGE_ID, other_partition, partition_line,
 };
-use basalte_bootmenu::{
+use galet_bootmenu::{
     BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
     VariableRead, ascii_to_utf16le, boot_order_ids, boot_variable_name, hard_drive_node,
     read_growing,
@@ -80,11 +80,11 @@ const SELF_ELSEWHERE_ID: u16 = SELF_IDS.start + 1;
 const PARTITION_MAX: usize = 64;
 const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
 /// Options de chargement (UTF-16LE sans zéro final) qui font arrêter QEMU.
-const OPTIONS_EXIT: &str = "basalte-testos";
+const OPTIONS_EXIT: &str = "galet-testos";
 /// Options de chargement qui font rendre la main au lanceur.
-const OPTIONS_RETURN: &str = "basalte-testos-return";
+const OPTIONS_RETURN: &str = "galet-testos-return";
 /// Options de chargement qui font déconnecter son volume puis rendre la main.
-const OPTIONS_DISCONNECT: &str = "basalte-testos-disconnect";
+const OPTIONS_DISCONNECT: &str = "galet-testos-disconnect";
 /// Couleur du texte dans laquelle testos laisse la console quand il rend la
 /// main : pas celle par défaut (gris clair).
 const RETURN_FOREGROUND: Color = Color::Yellow;

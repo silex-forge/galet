@@ -1,4 +1,5 @@
-//! Compilation du noyau et du chargeur, assemblage de l'ESP.
+//! Compilation du chargeur et de testos, noyau de Basalte à la révision
+//! épinglée, assemblage de l'ESP.
 
 use std::fs;
 use std::io;
@@ -6,12 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use basalte_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
-use basalte_bootmenu::{FALLBACK_LOADER_PATH, testos};
+use galet_bootmenu::{FALLBACK_LOADER_PATH, testos};
 
 use crate::check::{root_command, workspace_root};
 use crate::env;
 
-const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const BOOT_TARGET: &str = "x86_64-unknown-uefi";
 
 /// Chemin relatif à la racine de l'ESP (séparateur `/`) d'un chemin UEFI
@@ -37,36 +37,10 @@ fn require_crate(root: &Path, dir: &str) -> io::Result<()> {
 /// Séparateur des arguments de `CARGO_ENCODED_RUSTFLAGS`.
 const ENCODED_SEPARATOR: char = '\x1f';
 
-/// Drapeaux du compilateur pour le noyau, au format de
-/// `CARGO_ENCODED_RUSTFLAGS` : ceux hérités de l'environnement, pris
-/// exactement comme cargo les prend, suivis de `-C relocation-model=static`.
-/// `encoded` est la valeur de `CARGO_ENCODED_RUSTFLAGS`, `plain` celle de
-/// `RUSTFLAGS` (`None` : variable absente). Ordre de cargo : si
-/// `CARGO_ENCODED_RUSTFLAGS` est définie, elle seule compte, même vide
-/// (vide : aucun drapeau ; sinon coupée sur `0x1F`) ; sinon, si `RUSTFLAGS`
-/// est définie, elle est coupée sur l'espace, chaque morceau débarrassé
-/// des blancs à ses extrémités, les morceaux vides écartés ; sinon, aucun.
-///
-/// Pourquoi : le réglage de `.cargo/config.toml`
-/// (`[target.x86_64-unknown-none] rustflags`) est ignoré dès que
-/// `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS` est défini ; le noyau serait
-/// alors lié en exécutable relogeable (`ET_DYN`, sections dynamiques), que
-/// le chargeur refuse et que le script d'édition de liens rejette. Placé en
-/// dernier, notre modèle l'emporte sur un modèle hérité contraire.
-///
-/// Limite : comme `xtask` définit toujours `CARGO_ENCODED_RUSTFLAGS` pour
-/// le noyau, cargo ignore pour lui tout drapeau venu d'un fichier de
-/// configuration (`[target.x86_64-unknown-none] rustflags`,
-/// `[target.<cfg>] rustflags`, `[build] rustflags`), celui du dépôt comme
-/// ceux de l'utilisateur (`~/.cargo/config.toml`, dossiers parents). Pour
-/// passer des drapeaux au noyau construit par `xtask`, il faut passer par
-/// `RUSTFLAGS` ou `CARGO_ENCODED_RUSTFLAGS`.
-fn kernel_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
-    with_inherited_rustflags(encoded, plain, &["-C", "relocation-model=static"])
-}
-
-/// Drapeaux hérités (voir `kernel_rustflags`), suivis de `extra`, au format
-/// de `CARGO_ENCODED_RUSTFLAGS`.
+/// Drapeaux hérités, suivis de `extra`, au format de
+/// `CARGO_ENCODED_RUSTFLAGS`. Comme cargo : `encoded`
+/// (`CARGO_ENCODED_RUSTFLAGS`) s'il est défini, même vide, sinon `plain`
+/// (`RUSTFLAGS`, séparé par des espaces).
 fn with_inherited_rustflags(encoded: Option<&str>, plain: Option<&str>, extra: &[&str]) -> String {
     let mut flags: Vec<&str> = match (encoded, plain) {
         (Some(""), _) => Vec::new(),
@@ -82,11 +56,11 @@ fn with_inherited_rustflags(encoded: Option<&str>, plain: Option<&str>, extra: &
     flags.join(&ENCODED_SEPARATOR.to_string())
 }
 
-/// Drapeaux du compilateur pour le chargeur : ceux hérités (comme pour le
-/// noyau, voir `kernel_rustflags`), puis de quoi rendre le binaire
+/// Drapeaux du compilateur pour le chargeur : ceux hérités (voir
+/// `with_inherited_rustflags`), puis de quoi rendre le binaire
 /// anonyme et reproductible. Les emplacements des paniques de la crate
 /// `uefi` (chemins de sa source, sous `cargo_home`) et ceux de l'espace de
-/// travail (`root`) sont récrits en `/cargo` et `/basalte`
+/// travail (`root`) sont récrits en `/cargo` et `/galet`
 /// (`--remap-path-prefix`) : aucun chemin de la machine qui construit ; et
 /// l'éditeur de liens PE/COFF reçoit `/Brepro`, qui remplace la date de
 /// l'en-tête par une empreinte du contenu, et `/DEBUG:NONE` : ni fichier
@@ -100,7 +74,7 @@ fn loader_rustflags(
     root: &Path,
 ) -> String {
     let remap_cargo = format!("--remap-path-prefix={}=/cargo", cargo_home.display());
-    let remap_root = format!("--remap-path-prefix={}=/basalte", root.display());
+    let remap_root = format!("--remap-path-prefix={}=/galet", root.display());
     with_inherited_rustflags(
         encoded,
         plain,
@@ -159,26 +133,20 @@ pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Début de la marque qu'un noyau compilé avec une fonctionnalité de test
-/// porte dans ses données : toute fonctionnalité du noyau implique
-/// `test-build` (`kernel/src/features.rs`, `TEST_BUILD`) ; les appels de
-/// développement ont en plus la leur (`debug-syscalls` :
-/// `kernel/src/dispatch.rs`, `DEBUG_BUILD`).
-pub const TEST_BUILD_MARKER: &[u8] = b"BASALTE-TEST-BUILD: ";
-
-/// Fonctionnalité des appels de développement (`debug_write`), ajoutée à
-/// chaque noyau sauf celui de `dist`.
-pub const DEBUG_SYSCALLS: &str = "debug-syscalls";
+/// Début de la marque qu'un chargeur compilé avec une fonctionnalité de
+/// test porte dans ses données : toute fonctionnalité du chargeur implique
+/// `test-build` (`boot/Cargo.toml`).
+pub const TEST_BUILD_MARKER: &[u8] = b"GALET-TEST-BUILD: ";
 
 /// Refus d'un binaire qui porte [`TEST_BUILD_MARKER`] : jamais dans
-/// l'archive de `dist`.
+/// le chargeur de `dist`.
 pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
     if binary
         .windows(TEST_BUILD_MARKER.len())
         .any(|w| w == TEST_BUILD_MARKER)
     {
         return Err(io::Error::other(format!(
-            "{name} est compilé avec une fonctionnalité de test (selftest-*, bench, test-kpti-on, test-kpti-off, debug-syscalls) ou contient l'init de test"
+            "{name} est compilé avec une fonctionnalité de test (selftest-*)"
         )));
     }
     Ok(())
@@ -196,20 +164,21 @@ pub fn target_dir() -> PathBuf {
 /// Paquet compilé pour les scénarios.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Package {
-    Kernel,
     Boot,
     Testos,
-    /// Le noyau de `dist` : sans [`DEBUG_SYSCALLS`] (scénario `dist-boot`).
-    DistKernel,
 }
+
+/// Paquet du chargeur.
+pub const BOOT: &str = "galet";
+/// Paquet de l'application de test qui joue « l'autre système ».
+pub const TESTOS: &str = "galet-testos";
 
 impl Package {
     /// Nom du paquet Cargo.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Kernel | Self::DistKernel => crate::changed::KERNEL,
-            Self::Boot => crate::changed::BOOT,
-            Self::Testos => crate::changed::TESTOS,
+            Self::Boot => BOOT,
+            Self::Testos => TESTOS,
         }
     }
 }
@@ -266,13 +235,10 @@ impl Variant {
         Self { package, features }
     }
 
-    /// Nom lisible : `basalte-kernel`, `basalte-kernel (dist)`, ou
-    /// `basalte-boot (selftest, …)`.
+    /// Nom lisible : `galet`, ou `galet (selftest, …)`.
     pub fn describe(&self) -> String {
         let package = self.package.name();
-        if self.package == Package::DistKernel {
-            format!("{package} (dist)")
-        } else if self.features.is_empty() {
+        if self.features.is_empty() {
             package.to_string()
         } else {
             format!("{package} ({})", self.features.join(", "))
@@ -350,7 +316,6 @@ fn cargo_build(
     output: CargoOutput,
 ) -> io::Result<Vec<u8>> {
     let dir = match package {
-        Package::Kernel | Package::DistKernel => "kernel",
         Package::Boot => "boot",
         Package::Testos => "test/testos",
     };
@@ -387,153 +352,7 @@ fn cargo_build(
     fs::read(artifact_path(&target_dir, target, artifact))
 }
 
-/// Compile `basalte-kernel` (avec ses fonctionnalités) et renvoie l'ELF.
-/// `-C relocation-model=static` est passé par `CARGO_ENCODED_RUSTFLAGS`,
-/// qui garde les drapeaux hérités (voir `kernel_rustflags`).
-pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
-    kernel(features, CargoOutput::Shown)
-}
-
-/// Noyau de `dist` : sans aucune fonctionnalité, pas même
-/// [`DEBUG_SYSCALLS`].
-pub fn build_release_kernel() -> io::Result<Vec<u8>> {
-    kernel_with(&[], CargoOutput::Shown)
-}
-
-/// Noyau de `run` et `test` : `features` plus [`DEBUG_SYSCALLS`].
-fn kernel(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
-    let mut all = features.to_vec();
-    all.push(DEBUG_SYSCALLS);
-    kernel_with(&all, output)
-}
-
-fn kernel_with(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
-    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
-    let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
-    let rustflags = kernel_rustflags(encoded.as_deref(), plain.as_deref());
-    cargo_build(
-        Package::Kernel,
-        KERNEL_TARGET,
-        features,
-        &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
-        "basalte-kernel",
-        output,
-    )
-}
-
-/// Programmes de l'image de démarrage : (paquet, binaire), `init` d'abord.
-pub const USER_PROGRAMS: [(&str, &str); 1] = [("basalte-init", "init")];
-
-/// Drapeaux des programmes : exécutables statiques indépendants de la
-/// position (`x86_64-unknown-none` les lie ainsi dès que le modèle de
-/// relogement est `pie`), chaque segment au début d'une page
-/// (`-z separate-loadable-segments` de `ld.lld`) comme l'exige
-/// `basalte_elf::pie`.
-fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
-    with_inherited_rustflags(
-        encoded,
-        plain,
-        &[
-            "-C",
-            "relocation-model=pie",
-            "-C",
-            "link-arg=-zseparate-loadable-segments",
-        ],
-    )
-}
-
-/// `init` de l'archive `dist` : (paquet, binaire), placé dans l'image sous
-/// le nom `init`. Sans appel de développement : il ne fait que vérifier
-/// sans écrire, puis attendre.
-pub const DIST_INIT: (&str, &str) = ("basalte-dist-init", "dist-init");
-
-/// Image de démarrage des scénarios, de `run` et de `build` : les
-/// programmes de test (`USER_PROGRAMS`, chacun sous le nom de son binaire).
-pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
-    let [(package, binary)] = USER_PROGRAMS;
-    build_image(&[(package, binary, binary)], &[], shown)
-}
-
-/// Image de démarrage de `dist` (et du scénario `dist-boot`) : le seul
-/// [`DIST_INIT`], sous le nom `init`.
-pub fn build_dist_boot_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_image(&[(DIST_INIT.0, DIST_INIT.1, "init")], &[], shown)
-}
-
-/// Fonctionnalité de [`DIST_INIT`] qui le fait finir en code 0 juste après
-/// ses vérifications (scénario `dist-checks`) ; elle lui donne la marque de
-/// test ([`TEST_BUILD_MARKER`]).
-pub const DIST_INIT_EXIT: &str = "exit-after-checks";
-
-/// Image de démarrage du scénario `dist-checks` : [`DIST_INIT`] avec
-/// [`DIST_INIT_EXIT`], sous le nom `init`. Jamais dans l'archive.
-pub fn build_dist_checks_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_image(
-        &[(DIST_INIT.0, DIST_INIT.1, "init")],
-        &[DIST_INIT_EXIT],
-        shown,
-    )
-}
-
-/// Compile les programmes `programs` (paquet, binaire, nom dans l'image ;
-/// avec `features` ; dans `target/user` : leurs drapeaux diffèrent de ceux
-/// du noyau), vérifie chacun comme le noyau le fera
-/// (`basalte_elf::pie::Pie::parse`) et rend l'image de démarrage
-/// (`basalte-bootimg`).
-fn build_image(
-    programs: &[(&str, &str, &'static str)],
-    features: &[&str],
-    shown: bool,
-) -> io::Result<Vec<u8>> {
-    let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
-    let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
-    let rustflags = user_rustflags(encoded.as_deref(), plain.as_deref());
-    let target_dir = target_dir().join("user");
-    let mut built = Vec::new();
-    for &(package, binary, name) in programs {
-        let mut cmd = cargo_build_command(
-            package,
-            KERNEL_TARGET,
-            features,
-            &target_dir,
-            &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
-        );
-        let ok = if shown {
-            cmd.status()?.success()
-        } else {
-            let out = cmd.stdin(Stdio::null()).output()?;
-            if !out.status.success() {
-                return Err(io::Error::other(format!(
-                    "la compilation de {package} a échoué\n--- sortie de cargo ---\n{}--- fin ---",
-                    String::from_utf8_lossy(&out.stderr)
-                )));
-            }
-            true
-        };
-        if !ok {
-            return Err(io::Error::other(format!(
-                "la compilation de {package} a échoué"
-            )));
-        }
-        let bytes = fs::read(artifact_path(&target_dir, KERNEL_TARGET, binary))?;
-        basalte_elf::pie::Pie::parse(&bytes)
-            .map_err(|e| io::Error::other(format!("{binary} refusé : {e}")))?;
-        built.push((name, bytes));
-    }
-    boot_image(&built)
-}
-
-/// Image de démarrage des programmes `programs` (nom, octets).
-pub fn boot_image(programs: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
-    let entries: Vec<(&str, &[u8])> = programs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
-    let lens: Vec<usize> = entries.iter().map(|e| e.1.len()).collect();
-    let mut image = vec![0u8; basalte_bootimg::image_len(&lens)];
-    basalte_bootimg::write(&entries, &mut image)
-        .map_err(|e| io::Error::other(format!("image de démarrage : {e}")))?;
-    Ok(image)
-}
-
-/// Compile `basalte-testos` (application UEFI de test, avec ses
+/// Compile `galet-testos` (application UEFI de test, avec ses
 /// fonctionnalités) et la renvoie.
 fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     cargo_build(
@@ -541,12 +360,12 @@ fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
         BOOT_TARGET,
         features,
         &[],
-        "basalte-testos.efi",
+        "galet-testos.efi",
         output,
     )
 }
 
-/// Compile `basalte-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
+/// Compile `galet` (avec ses fonctionnalités) et renvoie l'application EFI.
 pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
     boot(features, CargoOutput::Shown)
 }
@@ -565,7 +384,7 @@ fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
         BOOT_TARGET,
         features,
         &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
-        "basalte-boot.efi",
+        "galet.efi",
         output,
     )
 }
@@ -576,11 +395,141 @@ fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
 pub fn build_variant(variant: &Variant) -> io::Result<Vec<u8>> {
     let output = CargoOutput::Captured;
     match variant.package {
-        Package::Kernel => kernel(&variant.features, output),
-        Package::DistKernel => kernel_with(&variant.features, output),
         Package::Boot => boot(&variant.features, output),
         Package::Testos => testos(&variant.features, output),
     }
+}
+
+/// Noyau et image de démarrage de Basalte, que le chargeur démarre dans
+/// les scénarios.
+pub struct BasalteKernel {
+    pub kernel: Vec<u8>,
+    pub image: Vec<u8>,
+}
+
+/// URL du dépôt de Basalte et révision épinglée, lues dans les
+/// `[workspace.dependencies]` du `Cargo.toml` racine `manifest` : toutes
+/// les dépendances `basalte-*` doivent nommer le même dépôt et la même
+/// révision (une seule version du protocole de démarrage).
+pub fn basalte_pin(manifest: &str) -> Result<(String, String), String> {
+    let mut pins = manifest
+        .lines()
+        .filter(|line| line.starts_with("basalte-"))
+        .map(|line| {
+            let field = |key: &str| {
+                let start = line.find(&format!("{key} = \""))? + key.len() + 4;
+                let len = line[start..].find('"')?;
+                Some(line[start..start + len].to_string())
+            };
+            match (field("git"), field("rev")) {
+                (Some(git), Some(rev)) => Ok((git, rev)),
+                _ => Err(format!("dépendance de Basalte sans git ni rev : {line}")),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    pins.dedup();
+    match pins.as_slice() {
+        [pin] if pin.1.len() == 40 && pin.1.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(pin.clone())
+        }
+        [(_, rev)] => Err(format!(
+            "révision de Basalte « {rev} » : 40 chiffres hexadécimaux attendus"
+        )),
+        [] => Err("aucune dépendance basalte-* dans Cargo.toml".to_string()),
+        _ => Err(format!(
+            "les dépendances basalte-* nomment plusieurs révisions : {pins:?}"
+        )),
+    }
+}
+
+/// Variable d'environnement : dépôt git d'où cloner Basalte, à la place de
+/// l'URL de `Cargo.toml` (par exemple un clone local à jour).
+pub const ENV_BASALTE_SOURCE: &str = "GALET_BASALTE_SOURCE";
+
+/// Source du clone de Basalte : `GALET_BASALTE_SOURCE` si elle est posée,
+/// sinon le dépôt frère `../basalte` s'il existe, sinon l'URL épinglée.
+pub fn basalte_source(env: Option<&str>, sibling: &Path, url: &str) -> String {
+    match env {
+        Some(source) if !source.is_empty() => source.to_string(),
+        _ if sibling.join(".git").exists() => sibling.display().to_string(),
+        _ => url.to_string(),
+    }
+}
+
+/// Noyau et image de démarrage de Basalte à la révision épinglée : clone
+/// en cache dans `target/basalte/<révision>` (fait une fois, voir
+/// [`basalte_source`]), puis `cargo xtask kernel <dossier>` de Basalte,
+/// qui écrit `kernel.elf` et `boot.img` tels que ses propres scénarios
+/// les démarrent. Le clone a sa propre chaîne (`rust-toolchain.toml` de
+/// Basalte) : `RUSTUP_TOOLCHAIN` et les variables de cargo héritées sont
+/// retirées. Sous verrou : des `xtask` lancés en même temps ne clonent ni
+/// ne construisent l'un sur l'autre.
+pub fn basalte_kernel(shown: bool) -> io::Result<BasalteKernel> {
+    let root = workspace_root();
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    let (url, rev) = basalte_pin(&manifest).map_err(io::Error::other)?;
+    let cache = target_dir().join("basalte");
+    fs::create_dir_all(&cache)?;
+    let lock = fs::File::create(cache.join(".lock"))?;
+    lock.lock()?;
+    let checkout = cache.join(&rev);
+    if !checkout.join(".git").exists() {
+        let source = basalte_source(
+            std::env::var(ENV_BASALTE_SOURCE).ok().as_deref(),
+            &root.join("..").join("basalte"),
+            &url,
+        );
+        let partial = cache.join(format!("{rev}.partial"));
+        remove_dir_if_present(&partial)?;
+        let ok = Command::new("git")
+            .args(["clone", "--quiet", "--no-checkout", &source])
+            .arg(&partial)
+            .stdin(Stdio::null())
+            .status()?
+            .success()
+            && Command::new("git")
+                .current_dir(&partial)
+                .args(["checkout", "--quiet", "--detach", &rev])
+                .stdin(Stdio::null())
+                .status()?
+                .success();
+        if !ok {
+            return Err(io::Error::other(format!(
+                "clone de Basalte à la révision {rev} impossible depuis {source}"
+            )));
+        }
+        fs::rename(&partial, &checkout)?;
+    }
+    let out = checkout.join("target").join("galet");
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(&checkout)
+        .args(["xtask", "kernel"])
+        .arg(&out)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("CARGO")
+        .env_remove("CARGO_MANIFEST_DIR")
+        .env_remove("CARGO_TARGET_DIR")
+        .stdin(Stdio::null());
+    let ok = if shown {
+        cmd.status()?.success()
+    } else {
+        let output = cmd.output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "cargo xtask kernel de Basalte a échoué\n--- sortie ---\n{}{}--- fin ---",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        true
+    };
+    if !ok {
+        return Err(io::Error::other("cargo xtask kernel de Basalte a échoué"));
+    }
+    Ok(BasalteKernel {
+        kernel: fs::read(out.join("kernel.elf"))?,
+        image: fs::read(out.join("boot.img"))?,
+    })
 }
 
 /// Supprime le dossier `dir` et son contenu s'il existe ; son absence n'est
@@ -612,31 +561,17 @@ fn write_esp(esp_dir: &Path, files: &[(&str, &[u8])]) -> io::Result<PathBuf> {
 /// `silex/kernel.elf` placé sur l'ESP d'un scénario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelImage {
-    /// Le noyau compilé, tel quel.
+    /// Le noyau de Basalte, tel quel.
     Built,
     /// 64 octets `0xAA` : pas un ELF.
     Garbage,
-    /// Le noyau compilé, dernier segment `PT_LOAD` déplacé à
+    /// Le noyau de Basalte, dernier segment `PT_LOAD` déplacé à
     /// `LOWER_HALF_SEGMENT_ADDR` (moitié basse), pour éprouver le refus du
     /// chargeur.
     LowerHalfSegment,
-    /// Le noyau compilé, dernier segment `PT_LOAD` (données, RW) rendu aussi
+    /// Le noyau de Basalte, dernier segment `PT_LOAD` (données, RW) rendu aussi
     /// exécutable, pour éprouver le refus W+X du chargeur.
     WritableExecutableSegment,
-    /// Le noyau compilé, image de démarrage remplacée par 64 octets `0xAA`,
-    /// pour éprouver le refus du noyau.
-    CorruptBootImage,
-    /// Le noyau compilé, image de démarrage valide dont `init` est 64
-    /// octets `0xAA` (pas un ELF), pour éprouver la vérification d'`init`.
-    InvalidInit,
-    /// Le noyau de `dist` (sans appel de développement), tel quel, avec
-    /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
-    /// démarre l'archive (scénario `dist-boot`).
-    Dist,
-    /// Le noyau de `dist`, avec l'image de `build_dist_checks_image`
-    /// (`init` de `dist` fini après ses vérifications : scénario
-    /// `dist-checks`).
-    DistChecks,
 }
 
 /// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
@@ -691,14 +626,10 @@ pub fn make_last_load_segment_executable(elf: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau compilé.
+/// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau de Basalte.
 fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
     match image {
-        KernelImage::Built
-        | KernelImage::CorruptBootImage
-        | KernelImage::InvalidInit
-        | KernelImage::Dist
-        | KernelImage::DistChecks => Ok(kernel.to_vec()),
+        KernelImage::Built => Ok(kernel.to_vec()),
         KernelImage::Garbage => Ok(vec![0xAA; 64]),
         KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
             .ok_or_else(|| {
@@ -724,15 +655,6 @@ pub fn assemble_esp(
     let kernel = kernel_bytes(image, kernel)?;
     let (boot_path, kernel_path) = (esp_path(FALLBACK_LOADER_PATH), esp_path(KERNEL_PATH));
     let image_path = esp_path(BOOT_IMAGE_PATH);
-    let invalid_init;
-    let boot_image = match image {
-        KernelImage::CorruptBootImage => &[0xAA; 64][..],
-        KernelImage::InvalidInit => {
-            invalid_init = self::boot_image(&[("init", vec![0xAA; 64])])?;
-            invalid_init.as_slice()
-        }
-        _ => boot_image,
-    };
     let testos_path = esp_path(testos::FILE_PATH);
     let mut files = vec![
         (boot_path.as_str(), boot),
@@ -745,220 +667,7 @@ pub fn assemble_esp(
     write_esp(esp_dir, &files)
 }
 
-/// Fichiers (chemins relatifs, séparateur `/`, triés) sous `dir`.
-fn files_under(dir: &Path) -> io::Result<Vec<String>> {
-    let mut found = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        for entry in fs::read_dir(&current)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                let relative = path.strip_prefix(dir).map_err(io::Error::other)?;
-                found.push(relative.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
-}
-
-/// Vérifie que l'ESP `esp_dir` contient exactement le chargeur `boot` et le
-/// noyau `kernel` (ceux que l'appelant vient de construire), et rien
-/// d'autre ; sinon une erreur qui nomme le premier fichier en cause.
-pub fn verify_plain_esp(
-    esp_dir: &Path,
-    boot: &[u8],
-    kernel: &[u8],
-    boot_image: &[u8],
-) -> io::Result<()> {
-    let expected = [
-        (esp_path(FALLBACK_LOADER_PATH), boot),
-        (esp_path(KERNEL_PATH), kernel),
-        (esp_path(BOOT_IMAGE_PATH), boot_image),
-    ];
-    for file in files_under(esp_dir)? {
-        match expected.iter().find(|(path, _)| *path == file) {
-            Some((_, content)) if fs::read(esp_dir.join(&file))? == *content => {}
-            Some(_) => {
-                return Err(io::Error::other(format!(
-                    "{file} n'est pas le binaire construit à l'instant"
-                )));
-            }
-            None => return Err(io::Error::other(format!("{file} n'a rien à faire là"))),
-        }
-    }
-    for (path, _) in &expected {
-        if !esp_dir.join(path).is_file() {
-            return Err(io::Error::other(format!("{path} manque")));
-        }
-    }
-    Ok(())
-}
-
-/// Fichiers du dépôt joints à l'archive de `dist`, à côté de l'ESP : les
-/// licences et le `NOTICE` qui les accompagne (ressources tierces), les
-/// notes et la liste des dépendances.
-pub const DIST_FILES: [&str; 6] = [
-    "LICENSE-MIT",
-    "LICENSE-APACHE",
-    "NOTICE",
-    "README.md",
-    "CHANGELOG.md",
-    "docs/dependencies.md",
-];
-/// Dossiers du dépôt dont l'archive de `dist` reprend les fichiers suivis
-/// par git : le manuel, la conception et les plans, que le README cite.
-/// Un fichier ignoré ou non suivi (pages de maquettes générées, par
-/// exemple) n'entre jamais dans l'archive.
-pub const DIST_DIRS: [&str; 3] = ["docs/manual", "docs/design", "docs/plans"];
-
-/// Chemins de la sortie de `git ls-files -z` : chacun terminé par un octet
-/// nul, sans guillemets ni échappement (`-z`). Un chemin qui n'est pas de
-/// l'UTF-8 est converti avec remplacement : `tar` ne le trouve alors pas,
-/// et l'archive échoue au lieu d'omettre le fichier.
-pub fn parse_ls_files(output: &[u8]) -> Vec<String> {
-    output
-        .split(|&b| b == 0)
-        .filter(|path| !path.is_empty())
-        .map(|path| String::from_utf8_lossy(path).into_owned())
-        .collect()
-}
-
-/// Fichiers suivis par git sous les dossiers [`DIST_DIRS`] du dépôt
-/// `root`, triés ; erreur si `git` échoue (pas un dépôt) ou si un dossier
-/// n'a aucun fichier suivi.
-fn tracked_dist_files(root: &Path) -> io::Result<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z", "--"])
-        .args(DIST_DIRS)
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git ls-files a échoué dans {}",
-            root.display()
-        )));
-    }
-    let mut files = parse_ls_files(&output.stdout);
-    files.sort();
-    for dir in DIST_DIRS {
-        if !files.iter().any(|f| f.starts_with(&format!("{dir}/"))) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("aucun fichier suivi dans {dir}"),
-            ));
-        }
-    }
-    Ok(files)
-}
-
-/// Date (secondes depuis 1970) donnée à chaque entrée de l'archive
-/// d'après `git_output`, sortie de `git log -1 --format=%ct` : la date du
-/// commit `HEAD`, la même pour tous ceux qui construisent ce commit ; hors
-/// de git (ou sortie illisible), l'époque fixe 0.
-pub fn archive_mtime(git_output: Option<&str>) -> u64 {
-    git_output
-        .and_then(|out| out.trim().parse().ok())
-        .unwrap_or(0)
-}
-
-/// Date de l'archive pour le dépôt courant (voir [`archive_mtime`]).
-pub fn head_commit_time() -> u64 {
-    let output = root_command("git")
-        .args(["log", "-1", "--format=%ct"])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok());
-    archive_mtime(output.as_deref())
-}
-
-/// Cibles relatives des liens Markdown de `markdown` (`[texte](cible)`,
-/// images comprises), sans ancre ; les adresses `http(s)://` sont omises.
-/// Sert au test qui vérifie que l'archive contient tout ce que le README
-/// cite.
-#[cfg(test)]
-fn relative_links(markdown: &str) -> Vec<&str> {
-    markdown
-        .split("](")
-        .skip(1)
-        .filter_map(|rest| rest.split(')').next())
-        .map(|target| target.split('#').next().unwrap_or(target))
-        .filter(|target| {
-            !target.is_empty() && !target.starts_with("http://") && !target.starts_with("https://")
-        })
-        .collect()
-}
-
-/// Commande `tar` (GNU) qui crée l'archive de `dist` (voir
-/// `create_archive`), lancée depuis la racine de l'espace de travail, avec
-/// les fichiers suivis `tracked` des dossiers [`DIST_DIRS`] (chemins
-/// relatifs à `root`, sans les dossiers eux-mêmes).
-/// L'archive est reproductible et anonyme : entrées triées par nom,
-/// propriétaire et groupe 0 sans nom, date `mtime` pour toutes, droits
-/// fixés (`u=rwX,go=rX`, sans dépendre du `umask`), et `gzip -n`, qui
-/// n'écrit ni nom ni date dans l'en-tête compressé.
-fn tar_command(archive: &Path, esp: &Path, root: &Path, tracked: &[String], mtime: u64) -> Command {
-    let mut cmd = root_command("tar");
-    cmd.args([
-        "--sort=name",
-        "--owner=0",
-        "--group=0",
-        "--numeric-owner",
-        "--mode=u=rwX,go=rX",
-        "--format=gnu",
-        "--use-compress-program=gzip -n",
-    ])
-    .arg(format!("--mtime=@{mtime}"))
-    .arg("-cf")
-    .arg(archive)
-    .arg("-C")
-    .arg(esp)
-    .arg(".")
-    .arg("-C")
-    .arg(root)
-    .args(DIST_FILES)
-    .args(tracked);
-    cmd
-}
-
-/// Crée l'archive `archive` (tar compressé par gzip, reproductible : voir
-/// `tar_command`, chaque entrée datée `mtime`) : l'arborescence de l'ESP
-/// `esp` à la racine, puis, depuis le dépôt git `root`, les fichiers
-/// [`DIST_FILES`] et les fichiers suivis des dossiers [`DIST_DIRS`], sous
-/// leurs chemins relatifs. Un fichier manquant, un dossier sans fichier
-/// suivi ou un `root` qui n'est pas un dépôt git est une erreur avant
-/// toute écriture.
-pub fn create_archive(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> io::Result<()> {
-    for file in DIST_FILES {
-        if !root.join(file).is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{file} manque dans {}", root.display()),
-            ));
-        }
-    }
-    for dir in DIST_DIRS {
-        if !root.join(dir).is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{dir} manque dans {}", root.display()),
-            ));
-        }
-    }
-    let tracked = tracked_dist_files(root)?;
-    let status = tar_command(archive, esp, root, &tracked, mtime).status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("tar a échoué"))
-    }
-}
-
-/// Assemble l'ESP d'inscription : `basalte-testos` en `EFI/BOOT/BOOTX64.EFI`.
+/// Assemble l'ESP d'inscription : `galet-testos` en `EFI/BOOT/BOOTX64.EFI`.
 pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
     write_esp(esp_dir, &[(&esp_path(FALLBACK_LOADER_PATH), testos)])
 }
@@ -968,12 +677,76 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("basalte-xtask-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("galet-xtask-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }
 
-    const STATIC: &str = "-C\x1frelocation-model=static";
+    const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn manifest(revs: &[&str]) -> String {
+        let mut text = String::from("[workspace.dependencies]\n");
+        for (crate_name, rev) in ["basalte-arch", "basalte-elf"].iter().zip(revs) {
+            text.push_str(&format!(
+                "{crate_name} = {{ git = \"ssh://git@github.com/yrbane/basalte.git\", rev = \"{rev}\" }}\n"
+            ));
+        }
+        text
+    }
+
+    #[test]
+    fn every_basalte_dependency_names_the_same_pinned_revision() {
+        assert_eq!(
+            basalte_pin(&manifest(&[PIN, PIN])),
+            Ok((
+                "ssh://git@github.com/yrbane/basalte.git".to_string(),
+                PIN.to_string()
+            ))
+        );
+        let other = PIN.replace('0', "f");
+        let err = basalte_pin(&manifest(&[PIN, &other])).unwrap_err();
+        assert!(err.contains("plusieurs révisions"), "{err}");
+        let err = basalte_pin(&manifest(&["main", "main"])).unwrap_err();
+        assert!(err.contains("40 chiffres"), "{err}");
+        assert!(basalte_pin("[workspace]\n").is_err());
+        let err = basalte_pin("basalte-arch = { path = \"../basalte/lib/arch\" }\n").unwrap_err();
+        assert!(err.contains("sans git ni rev"), "{err}");
+    }
+
+    #[test]
+    fn the_repository_pins_one_revision_of_basalte() {
+        let manifest = fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+        let (url, _) = basalte_pin(&manifest).unwrap();
+        assert_eq!(url, "ssh://git@github.com/yrbane/basalte.git");
+        // Le verrou suit : chaque paquet basalte-* vient de cette révision.
+        let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).unwrap();
+        let (_, rev) = basalte_pin(&manifest).unwrap();
+        let sources = lock
+            .lines()
+            .filter(|l| l.starts_with("source = \"git+ssh://git@github.com/yrbane/basalte.git"))
+            .collect::<Vec<_>>();
+        assert!(!sources.is_empty());
+        assert!(
+            sources.iter().all(|l| l.ends_with(&format!("#{rev}\""))),
+            "{sources:?}"
+        );
+    }
+
+    #[test]
+    fn basalte_is_cloned_from_the_variable_the_sibling_or_the_url() {
+        let url = "ssh://git@github.com/yrbane/basalte.git";
+        let none = Path::new("/nonexistent/basalte");
+        assert_eq!(basalte_source(Some("/src/b"), none, url), "/src/b");
+        assert_eq!(basalte_source(Some(""), none, url), url);
+        assert_eq!(basalte_source(None, none, url), url);
+        let sibling = temp_dir("sibling");
+        fs::create_dir_all(sibling.join(".git")).unwrap();
+        assert_eq!(
+            basalte_source(None, &sibling, url),
+            sibling.display().to_string()
+        );
+        fs::remove_dir_all(sibling).unwrap();
+    }
 
     #[test]
     fn loader_rustflags_hide_local_paths_and_fix_the_pe_timestamp() {
@@ -981,7 +754,7 @@ mod tests {
             Some("-D\x1fwarnings"),
             None,
             Path::new("/h/.cargo"),
-            Path::new("/w/basalte"),
+            Path::new("/w/galet"),
         );
         assert_eq!(
             flags.split('\x1f').collect::<Vec<_>>(),
@@ -989,7 +762,7 @@ mod tests {
                 "-D",
                 "warnings",
                 "--remap-path-prefix=/h/.cargo=/cargo",
-                "--remap-path-prefix=/w/basalte=/basalte",
+                "--remap-path-prefix=/w/galet=/galet",
                 "-C",
                 "link-arg=/Brepro",
                 "-C",
@@ -1032,80 +805,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn user_programs_are_position_independent_with_page_aligned_segments() {
-        let flags = user_rustflags(Some("-Cdebuginfo=0"), None);
-        let parts: Vec<&str> = flags.split(ENCODED_SEPARATOR).collect();
-        assert_eq!(
-            parts,
-            [
-                "-Cdebuginfo=0",
-                "-C",
-                "relocation-model=pie",
-                "-C",
-                "link-arg=-zseparate-loadable-segments"
-            ]
-        );
-        assert_eq!(USER_PROGRAMS[0].1, "init");
-    }
-
-    #[test]
-    fn kernel_rustflags_add_the_static_relocation_model() {
-        assert_eq!(kernel_rustflags(None, None), STATIC);
-        assert_eq!(kernel_rustflags(None, Some("")), STATIC);
-        assert_eq!(kernel_rustflags(Some(""), None), STATIC);
-    }
-
-    #[test]
-    fn kernel_rustflags_keep_inherited_flags_first() {
-        // `RUSTFLAGS` : séparés par des espaces.
-        assert_eq!(
-            kernel_rustflags(None, Some("  -D warnings  -C opt-level=3 ")),
-            format!("-D\x1fwarnings\x1f-C\x1fopt-level=3\x1f{STATIC}")
-        );
-        // `CARGO_ENCODED_RUSTFLAGS` (séparés par 0x1F) prime sur
-        // `RUSTFLAGS`, comme pour cargo ; un argument peut contenir un blanc.
-        assert_eq!(
-            kernel_rustflags(Some("--cfg\x1ffoo=\"a b\""), Some("-D warnings")),
-            format!("--cfg\x1ffoo=\"a b\"\x1f{STATIC}")
-        );
-        // Un modèle hérité contraire est suivi du nôtre : le dernier gagne.
-        assert!(kernel_rustflags(None, Some("-C relocation-model=pic")).ends_with(STATIC));
-    }
-
-    #[test]
-    fn kernel_rustflags_follow_cargo_precedence_exactly() {
-        // `CARGO_ENCODED_RUSTFLAGS` défini, même vide : cargo ignore alors
-        // `RUSTFLAGS` (vide : aucun drapeau hérité).
-        assert_eq!(kernel_rustflags(Some(""), Some("-D warnings")), STATIC);
-        assert_eq!(kernel_rustflags(Some(""), None), STATIC);
-        // `RUSTFLAGS` défini mais vide, ou fait de blancs : aucun drapeau.
-        assert_eq!(kernel_rustflags(None, Some("")), STATIC);
-        assert_eq!(kernel_rustflags(None, Some("   ")), STATIC);
-        assert_eq!(kernel_rustflags(None, None), STATIC);
-        // Cargo coupe `RUSTFLAGS` sur l'espace seul, puis retire les blancs
-        // aux extrémités de chaque morceau : une tabulation au milieu d'un
-        // morceau y reste.
-        assert_eq!(
-            kernel_rustflags(None, Some("-D\twarnings -C\topt-level=3\t ")),
-            format!("-D\twarnings\x1f-C\topt-level=3\x1f{STATIC}")
-        );
-    }
-
-    /// Dépendance `basalte-bootmenu` déclarée dans le manifeste `manifest`.
+    /// Dépendance `galet-bootmenu` déclarée dans le manifeste `manifest`.
     fn bootmenu_dependency(manifest: &str) -> String {
         let root = crate::check::workspace_root();
         let text = std::fs::read_to_string(root.join(manifest)).unwrap();
         text.lines()
-            .find(|line| line.starts_with("basalte-bootmenu ="))
-            .unwrap_or_else(|| panic!("{manifest} : pas de dépendance basalte-bootmenu"))
+            .find(|line| line.starts_with("galet-bootmenu ="))
+            .unwrap_or_else(|| panic!("{manifest} : pas de dépendance galet-bootmenu"))
             .to_string()
     }
 
     #[test]
     fn only_testos_and_xtask_enable_the_testos_module_of_bootmenu() {
-        // Le chargeur compile `basalte-bootmenu` sans son module `testos`
-        // (aide aux tests) ; seuls `basalte-testos` et le banc de test l'ont.
+        // Le chargeur compile `galet-bootmenu` sans son module `testos`
+        // (aide aux tests) ; seuls `galet-testos` et le banc de test l'ont.
         let root = crate::check::workspace_root();
         let bootmenu = std::fs::read_to_string(root.join("lib/bootmenu/Cargo.toml")).unwrap();
         assert!(bootmenu.contains("\ntestos = []"), "fonctionnalité testos");
@@ -1137,7 +850,7 @@ mod tests {
     #[test]
     fn plain_builds_use_the_target_directory_itself() {
         let target = Path::new("/w/target");
-        for package in [Package::Kernel, Package::Boot, Package::Testos] {
+        for package in [Package::Boot, Package::Testos] {
             assert_eq!(variant_target_dir(target, package, &[]), target);
         }
     }
@@ -1150,29 +863,25 @@ mod tests {
         let target = Path::new("/w/target");
         assert_eq!(
             variant_target_dir(target, Package::Boot, &["selftest"]),
-            Path::new("/w/target/variants/basalte-boot")
+            Path::new("/w/target/variants/galet")
         );
         assert_eq!(
             variant_target_dir(target, Package::Boot, &["selftest-la57"]),
             variant_target_dir(target, Package::Boot, &["selftest", "selftest-no-nx"])
         );
         assert_eq!(
-            variant_target_dir(target, Package::Kernel, &["selftest-oom"]),
-            Path::new("/w/target/variants/basalte-kernel")
-        );
-        assert_eq!(
             variant_target_dir(target, Package::Testos, &["register-return"]),
-            Path::new("/w/target/variants/basalte-testos")
+            Path::new("/w/target/variants/galet-testos")
         );
     }
 
     #[test]
     fn no_scenario_variant_writes_the_plain_artifacts() {
-        // Ce que lisent `build`, `run` et `dist` (et le scénario `boot`) :
+        // Ce que lisent `build`, `run` et `dist` (et le scénario `menu-default`) :
         // le dossier des constructions simples. Aucune construction avec
         // fonctionnalités, celles des scénarios comprises, n'y écrit.
         let target = target_dir();
-        for v in crate::scenario::variants(&crate::scenario::scenarios("1.2.3")) {
+        for v in crate::scenario::variants(&crate::scenario::scenarios()) {
             let dir = variant_target_dir(&target, v.package, &v.features);
             assert_eq!(dir == target, v.features.is_empty(), "{v:?}");
             assert!(dir.starts_with(&target), "{v:?}");
@@ -1183,26 +892,21 @@ mod tests {
     fn variants_sharing_a_directory_are_built_one_after_the_other() {
         let target = Path::new("/w/target");
         let variants = [
-            Variant::new(Package::Kernel, &[]),
-            Variant::new(Package::Kernel, &["selftest-oom"]),
-            Variant::new(Package::Kernel, &["selftest-panic"]),
             Variant::new(Package::Boot, &[]),
             Variant::new(Package::Boot, &["selftest"]),
+            Variant::new(Package::Boot, &["selftest-la57"]),
             Variant::new(Package::Testos, &[]),
+            Variant::new(Package::Testos, &["register-return"]),
         ];
         let chains = build_chains(target, &variants);
         // Un enchaînement par dossier cible, dans l'ordre des variantes :
-        // `target` (constructions simples des trois paquets, compilées
+        // `target` (constructions simples des deux paquets, compilées
         // l'une après l'autre comme cargo le ferait de toute façon),
-        // `variants/basalte-kernel`, `variants/basalte-boot`.
+        // `variants/galet`, `variants/galet-testos`.
         assert_eq!(
             chains,
             [
-                vec![
-                    variants[0].clone(),
-                    variants[3].clone(),
-                    variants[5].clone()
-                ],
+                vec![variants[0].clone(), variants[3].clone()],
                 vec![variants[1].clone(), variants[2].clone()],
                 vec![variants[4].clone()],
             ]
@@ -1211,328 +915,12 @@ mod tests {
     }
 
     #[test]
-    fn nested_cargo_builds_are_locked_and_name_their_target_directory() {
-        let args = cargo_build_args(
-            "basalte-boot",
-            BOOT_TARGET,
-            &["selftest", "selftest-la57"],
-            Path::new("/w/target/variants/x"),
-        );
-        assert_eq!(
-            args.join(" "),
-            "build --release --locked --target-dir /w/target/variants/x -p basalte-boot \
-             --target x86_64-unknown-uefi --features selftest,selftest-la57"
-        );
-        let plain = cargo_build_args("basalte-kernel", KERNEL_TARGET, &[], Path::new("/w/target"));
-        assert_eq!(
-            plain.join(" "),
-            "build --release --locked --target-dir /w/target -p basalte-kernel \
-             --target x86_64-unknown-none"
-        );
-    }
-
-    #[test]
-    fn nested_builds_and_the_archive_run_in_the_workspace_root() {
-        let cargo = cargo_build_command("basalte-boot", BOOT_TARGET, &[], Path::new("/w/t"), &[]);
-        assert_eq!(cargo.get_current_dir(), Some(workspace_root().as_path()));
-        let tar = tar_command(
-            Path::new("/a.tar.gz"),
-            Path::new("/esp"),
-            Path::new("/repo"),
-            &[],
-            0,
-        );
-        assert_eq!(tar.get_current_dir(), Some(workspace_root().as_path()));
-        assert_eq!(tar.get_program(), "tar");
-    }
-
-    #[test]
     fn artifacts_are_read_where_cargo_was_told_to_write_them() {
         assert_eq!(
-            artifact_path(Path::new("/w/target"), BOOT_TARGET, "basalte-boot.efi"),
-            Path::new("/w/target/x86_64-unknown-uefi/release/basalte-boot.efi")
+            artifact_path(Path::new("/w/target"), BOOT_TARGET, "galet.efi"),
+            Path::new("/w/target/x86_64-unknown-uefi/release/galet.efi")
         );
         assert_eq!(target_dir(), workspace_root().join("target"));
-    }
-
-    #[test]
-    fn a_plain_esp_is_exactly_the_built_loader_and_kernel() {
-        let root = temp_dir("verify");
-        let esp =
-            assemble_esp(&root, b"boot", b"kernel", KernelImage::Built, b"img", None).unwrap();
-        assert!(verify_plain_esp(&esp, b"boot", b"kernel", b"img").is_ok());
-        // Un autre chargeur (une variante écrite entre-temps) : refus.
-        let err = verify_plain_esp(&esp, b"other", b"kernel", b"img").unwrap_err();
-        assert!(err.to_string().contains("EFI/BOOT/BOOTX64.EFI"), "{err}");
-        let err = verify_plain_esp(&esp, b"boot", b"other", b"img").unwrap_err();
-        assert!(err.to_string().contains("silex/kernel.elf"), "{err}");
-        // Un fichier de plus (testos d'un scénario) : refus aussi.
-        assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::Built,
-            b"img",
-            Some(b"t"),
-        )
-        .unwrap();
-        let err = verify_plain_esp(&esp, b"boot", b"kernel", b"img").unwrap_err();
-        assert!(err.to_string().contains("EFI/testos/testos.efi"), "{err}");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    /// Fichiers listés par `tar -tzf archive`, sans le `./` initial ni les
-    /// dossiers, triés.
-    fn archived_files(archive: &Path) -> Vec<String> {
-        let out = Command::new("tar")
-            .arg("-tzf")
-            .arg(archive)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let mut files: Vec<String> = String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .map(|l| l.trim_start_matches("./").to_string())
-            .filter(|l| !l.is_empty() && !l.ends_with('/'))
-            .collect();
-        files.sort();
-        files
-    }
-
-    /// Exécute `git` dans `dir` (identité fixée : aucune configuration
-    /// globale requise) et exige sa réussite.
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "user.name=basalte",
-                "-c",
-                "user.email=basalte@localhost",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-
-    /// Page générée, ignorée par git, laissée dans `docs/design` du dépôt
-    /// factice : les outils de conception du bureau en produisent de telles.
-    const STRAY: &str = "docs/design/mockups/stray.html";
-
-    /// Dépôt git factice : chaque fichier de [`DIST_FILES`] et un fichier
-    /// dans chaque dossier de [`DIST_DIRS`], tous suivis et validés ; une
-    /// page ignorée par git ([`STRAY`]) ; et une ESP. Rend (racine, ESP).
-    fn dist_fixture(name: &str) -> (PathBuf, PathBuf) {
-        let root = temp_dir(name);
-        for file in DIST_FILES {
-            let path = root.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, file.as_bytes()).unwrap();
-        }
-        for dir in DIST_DIRS {
-            fs::create_dir_all(root.join(dir)).unwrap();
-            fs::write(root.join(dir).join("page.html"), dir).unwrap();
-        }
-        fs::write(root.join("docs/manual/style.css"), "css").unwrap();
-        fs::write(
-            root.join(".gitignore"),
-            "/esp/\n/*.tar.gz\n/docs/design/mockups/\n",
-        )
-        .unwrap();
-        git(&root, &["init", "--quiet"]);
-        git(&root, &["add", "."]);
-        git(&root, &["commit", "--quiet", "-m", "initial"]);
-        fs::create_dir_all(root.join(STRAY).parent().unwrap()).unwrap();
-        fs::write(root.join(STRAY), "générée").unwrap();
-        let esp = assemble_esp(
-            &root.join("esp"),
-            b"boot",
-            b"kernel",
-            KernelImage::Built,
-            b"img",
-            None,
-        )
-        .unwrap();
-        (root, esp)
-    }
-
-    #[test]
-    fn the_archive_holds_the_esp_the_licences_the_notes_and_the_documents() {
-        let (root, esp) = dist_fixture("dist-root");
-        let archive = root.join("basalte.tar.gz");
-        create_archive(&archive, &esp, &root, 0).unwrap();
-        assert_eq!(
-            archived_files(&archive),
-            [
-                "CHANGELOG.md",
-                "EFI/BOOT/BOOTX64.EFI",
-                "LICENSE-APACHE",
-                "LICENSE-MIT",
-                "NOTICE",
-                "README.md",
-                "docs/dependencies.md",
-                "docs/design/page.html",
-                "docs/manual/page.html",
-                "docs/manual/style.css",
-                "docs/plans/page.html",
-                "silex/boot.img",
-                "silex/kernel.elf",
-            ]
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_tar_command_is_sorted_anonymous_and_dated() {
-        let tar = tar_command(
-            Path::new("/a.tar.gz"),
-            Path::new("/esp"),
-            Path::new("/repo"),
-            &["docs/manual/index.html".to_string()],
-            1234,
-        );
-        let args: Vec<String> = tar
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        for expected in [
-            "--sort=name",
-            "--owner=0",
-            "--group=0",
-            "--numeric-owner",
-            "--mtime=@1234",
-            "--mode=u=rwX,go=rX",
-            "--use-compress-program=gzip -n",
-        ] {
-            assert!(args.iter().any(|a| a == expected), "{expected} : {args:?}");
-        }
-        // Les options précèdent la création et les chemins.
-        let create = args.iter().position(|a| a == "-cf").unwrap();
-        assert!(
-            args[..create].iter().all(|a| a.starts_with("--")),
-            "{args:?}"
-        );
-    }
-
-    #[test]
-    fn the_archive_records_no_owner_and_the_given_time() {
-        let (root, esp) = dist_fixture("dist-anon");
-        let archive = root.join("basalte.tar.gz");
-        create_archive(&archive, &esp, &root, 1_700_000_000).unwrap();
-        let out = Command::new("tar")
-            .args(["--numeric-owner", "--full-time", "-tvzf"])
-            .arg(&archive)
-            .env("TZ", "UTC")
-            .output()
-            .unwrap();
-        let listing = String::from_utf8(out.stdout).unwrap();
-        for line in listing.lines() {
-            assert!(line.contains(" 0/0 "), "{line}");
-            assert!(line.contains("2023-11-14 22:13:20"), "{line}");
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_same_sources_give_the_same_archive_bytes() {
-        let (root, esp) = dist_fixture("dist-repro");
-        let first = root.join("first.tar.gz");
-        create_archive(&first, &esp, &root, 42).unwrap();
-        // Dates de modification changées, fichiers récrits dans un autre
-        // ordre : l'archive ne doit pas changer.
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        for file in DIST_FILES.iter().rev() {
-            fs::write(root.join(file), file.as_bytes()).unwrap();
-        }
-        let second = root.join("second.tar.gz");
-        create_archive(&second, &esp, &root, 42).unwrap();
-        assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn ignored_files_of_the_archived_directories_stay_out_and_change_nothing() {
-        let (root, esp) = dist_fixture("dist-ignored");
-        let with_stray = root.join("with.tar.gz");
-        create_archive(&with_stray, &esp, &root, 42).unwrap();
-        assert!(
-            !archived_files(&with_stray).iter().any(|f| f == STRAY),
-            "{STRAY} archivé"
-        );
-        // Sans la page ignorée : exactement les mêmes octets.
-        fs::remove_file(root.join(STRAY)).unwrap();
-        let without = root.join("without.tar.gz");
-        create_archive(&without, &esp, &root, 42).unwrap();
-        assert_eq!(fs::read(&with_stray).unwrap(), fs::read(&without).unwrap());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn tracked_files_are_read_from_git_ls_files() {
-        assert_eq!(
-            parse_ls_files(b"docs/a.html\0docs/b c.css\0"),
-            ["docs/a.html", "docs/b c.css"]
-        );
-        assert!(parse_ls_files(b"").is_empty());
-    }
-
-    #[test]
-    fn the_archive_date_is_the_commit_time_or_a_fixed_epoch() {
-        assert_eq!(archive_mtime(Some("1765000000\n")), 1_765_000_000);
-        assert_eq!(archive_mtime(Some("abc")), 0);
-        assert_eq!(archive_mtime(Some("")), 0);
-        assert_eq!(archive_mtime(None), 0);
-    }
-
-    #[test]
-    fn every_file_the_archive_needs_exists_in_the_repository() {
-        let root = workspace_root();
-        for file in DIST_FILES {
-            assert!(root.join(file).is_file(), "{file}");
-        }
-        for dir in DIST_DIRS {
-            assert!(root.join(dir).is_dir(), "{dir}");
-        }
-        assert!(root.join("docs/manual/index.html").is_file());
-    }
-
-    #[test]
-    fn every_relative_link_of_the_readme_is_in_the_archive() {
-        let readme = fs::read_to_string(workspace_root().join("README.md")).unwrap();
-        let links = relative_links(&readme);
-        assert!(links.contains(&"docs/manual/index.html"), "{links:?}");
-        for link in links {
-            assert!(
-                DIST_FILES.contains(&link)
-                    || DIST_DIRS.iter().any(|d| link.starts_with(&format!("{d}/"))),
-                "{link} : lien du README absent de l'archive"
-            );
-        }
-        assert_eq!(
-            relative_links("[a](x.md) [b](https://e.org) [c](d/e.html#f) ![g](h.svg)"),
-            ["x.md", "d/e.html", "h.svg"]
-        );
-    }
-
-    #[test]
-    fn an_archive_with_a_missing_file_is_an_error() {
-        let root = temp_dir("dist-missing");
-        let esp = assemble_esp(
-            &root.join("esp"),
-            b"b",
-            b"k",
-            KernelImage::Built,
-            b"img",
-            None,
-        )
-        .unwrap();
-        let archive = root.join("basalte.tar.gz");
-        let err = create_archive(&archive, &esp, &root, 0).unwrap_err();
-        assert!(err.to_string().contains("LICENSE-MIT manque"), "{err}");
-        assert!(!archive.exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1592,36 +980,6 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_boot_image_replaces_only_the_image() {
-        let root = temp_dir("corrupt-image");
-        let esp = assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::CorruptBootImage,
-            b"img",
-            None,
-        )
-        .unwrap();
-        assert_eq!(fs::read(esp.join("silex/kernel.elf")).unwrap(), b"kernel");
-        assert_eq!(fs::read(esp.join("silex/boot.img")).unwrap(), [0xAA; 64]);
-        let esp = assemble_esp(
-            &root,
-            b"boot",
-            b"kernel",
-            KernelImage::InvalidInit,
-            b"img",
-            None,
-        )
-        .unwrap();
-        let image = fs::read(esp.join("silex/boot.img")).unwrap();
-        let image = basalte_bootimg::Image::parse(&image).unwrap();
-        let init = image.entry(0).unwrap();
-        assert_eq!(image.bytes(&init), [0xAA; 64]);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn esp_places_testos_in_its_own_folder() {
         let root = temp_dir("testos");
         let esp = assemble_esp(
@@ -1654,75 +1012,10 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// Relecture du jalon 1.5 (noyau, M2) : chaque `stac` du noyau construit
-    /// (copies utilisateur) est suivi de `lfence`, barrière spéculative
-    /// après le contrôle de plage.
-    #[test]
-    fn every_stac_of_the_kernel_is_followed_by_lfence() {
-        const STAC: [u8; 3] = [0x0F, 0x01, 0xCB];
-        const LFENCE: [u8; 3] = [0x0F, 0xAE, 0xE8];
-        let bytes = build_kernel(&[]).unwrap();
-        let stacs: Vec<usize> = bytes
-            .windows(3)
-            .enumerate()
-            .filter(|(_, w)| *w == STAC)
-            .map(|(i, _)| i)
-            .collect();
-        assert!(!stacs.is_empty(), "aucun stac");
-        for i in stacs {
-            assert_eq!(bytes[i + 3..i + 6], LFENCE, "stac à {i:#x} sans lfence");
-        }
-    }
-
-    /// Re-relecture du jalon 1.5 (noyau, N2) : la boucle de purge de
-    /// l'historique des branches est sur les deux chemins d'entrée depuis
-    /// l'anneau 3, commun et piles de secours (NMI venue de l'anneau 3).
-    #[test]
-    fn the_branch_history_loop_is_on_both_entry_paths() {
-        // `mov eax, 5 ; jmp +1 ; nop ; sub eax, 1` : cœur de la boucle.
-        const LOOP: [u8; 11] = [0xB8, 5, 0, 0, 0, 0xEB, 0x01, 0x90, 0x83, 0xE8, 0x01];
-        let bytes = build_kernel(&[]).unwrap();
-        let count = bytes.windows(LOOP.len()).filter(|w| *w == LOOP).count();
-        assert_eq!(count, 2, "boucle de purge par chemin d'entrée");
-    }
-
-    /// Compile le noyau : lent la première fois.
-    #[test]
-    fn kernel_elf_is_well_formed() {
-        let bytes = build_kernel(&[]).unwrap();
-        // Noyau de `run` et `test` : appels de développement compris, donc
-        // refusé par `dist`.
-        assert!(verify_not_test_build("k", &bytes).is_err());
-        // `parse` n'accepte qu'un ELF64 `ET_EXEC` pour x86_64.
-        let elf = basalte_elf::ElfFile::parse(&bytes).unwrap();
-        assert!(elf.entry() >= basalte_boot_info::KERNEL_BASE);
-        let segs: Vec<_> = elf.segments().collect();
-        assert!(
-            segs.iter()
-                .all(|s| s.virt_addr >= basalte_boot_info::KERNEL_BASE)
-        );
-        // Exactement les trois segments du script d'édition de liens, dans
-        // l'ordre : texte RX, données constantes R (`.data.rel.ro`
-        // comprise), données RW. Une section orpheline ou des données
-        // relogeables à l'exécution n'en ajoutent aucun.
-        let rights: Vec<_> = segs
-            .iter()
-            .map(|s| (s.flags.read, s.flags.write, s.flags.execute))
-            .collect();
-        assert_eq!(
-            rights,
-            [
-                (true, false, true),
-                (true, false, false),
-                (true, true, false)
-            ]
-        );
-    }
-
-    /// Compile le noyau : lent la première fois.
+    /// Clone et compile le noyau de Basalte : lent la première fois.
     #[test]
     fn lower_half_image_moves_only_the_last_load_segment() {
-        let built = build_kernel(&[]).unwrap();
+        let built = basalte_kernel(false).unwrap().kernel;
         let moved = kernel_bytes(KernelImage::LowerHalfSegment, &built).unwrap();
         let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
             .unwrap()
@@ -1737,10 +1030,10 @@ mod tests {
         assert_eq!(others, &before[..before.len() - 1]);
     }
 
-    /// Compile le noyau : lent la première fois.
+    /// Clone et compile le noyau de Basalte : lent la première fois.
     #[test]
     fn writable_executable_image_adds_execute_to_the_last_load_segment_only() {
-        let built = build_kernel(&[]).unwrap();
+        let built = basalte_kernel(false).unwrap().kernel;
         let patched = kernel_bytes(KernelImage::WritableExecutableSegment, &built).unwrap();
         let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
             .unwrap()

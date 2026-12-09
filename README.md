@@ -1,0 +1,127 @@
+# Galet
+
+**État : 0.1.0 — le chargeur de démarrage devient un projet à part.**
+
+Galet est le chargeur de démarrage de [Silex](https://github.com/yrbane/silex),
+une application UEFI x86_64 écrite en Rust qui remplace GRUB : elle
+propose les autres systèmes que le micrologiciel connaît (menu de
+démarrage, compte à rebours, chaînage vers leur chargeur), puis charge
+[Basalte](https://github.com/yrbane/basalte), le noyau de Silex, construit
+ses tables de pages, relève la carte mémoire, quitte les services de
+démarrage et lui passe la main.
+
+Ce que voit l'utilisateur garde le nom du système : le menu s'intitule
+`Silex boot menu`, le noyau est lu dans le répertoire `\silex\` de la
+partition EFI (`\silex\kernel.elf`, `\silex\boot.img`) ; le chargeur est
+installé en `\EFI\BOOT\BOOTX64.EFI`.
+
+Galet vient du dépôt de Basalte, dont il a été extrait avec son historique
+(version 0.5.15 de Basalte) ; l'historique antérieur est décrit dans le
+`CHANGELOG.md` de Basalte.
+
+## Contenu
+
+| Chemin | Crate | Rôle |
+|---|---|---|
+| `boot/` | `galet` | le chargeur UEFI (`BOOTX64.EFI`) |
+| `lib/bootmenu/` | `galet-bootmenu` | logique pure du menu (entrées `Boot####`, machine à états, texte), `no_std`, testée sur l'hôte et sous Miri |
+| `test/testos/` | `galet-testos` | petite application UEFI qui joue « l'autre système » dans les scénarios du menu |
+| `xtask/` | `xtask` | banc de test : lints, tests, Miri, scénarios QEMU, `dist` |
+
+## Dépendance envers Basalte
+
+Le **protocole de démarrage est défini par le noyau** : adresses et
+chemins (`basalte-boot-info`), structures (`basalte-arch`), lecture des
+ELF (`basalte-elf`), tables de pages (`basalte-paging`), horloge
+(`basalte-tsc`). Galet prend ces crates dans le dépôt de Basalte, à une
+**révision épinglée**, dans les `[workspace.dependencies]` du
+`Cargo.toml` racine :
+
+```toml
+basalte-arch = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "<sha>" }
+```
+
+Les cinq dépendances nomment la même révision (un test de `xtask` le
+vérifie). Ses scénarios démarrent le **vrai noyau** de Basalte à cette
+même révision : `xtask` clone Basalte une fois dans
+`target/basalte/<révision>` (depuis `GALET_BASALTE_SOURCE` si elle est
+posée, sinon le dépôt frère `../basalte` s'il existe, sinon l'URL du
+`Cargo.toml`) et y lance `cargo xtask kernel <dossier>`, qui écrit
+`kernel.elf` et `boot.img` tels que Basalte les démarre lui-même.
+
+### Mettre à jour la révision de Basalte
+
+1. Pousser le commit voulu de Basalte (`main` de `yrbane/basalte`).
+2. Remplacer la révision dans les cinq lignes `basalte-*` du `Cargo.toml`.
+3. `cargo update -p basalte-arch -p basalte-boot-info -p basalte-elf
+   -p basalte-paging -p basalte-tsc` (met `Cargo.lock` à jour), puis
+   `cargo xtask check`.
+
+### Développer les deux à la fois
+
+Pour essayer Galet contre l'arbre de travail de Basalte sans rien pousser,
+sans modifier de fichier suivi : passer à cargo un `[patch]` vers le dépôt
+frère, par exemple
+
+```sh
+cargo build -p galet --target x86_64-unknown-uefi \
+  --config 'patch."ssh://git@github.com/yrbane/basalte.git".basalte-arch.path="../basalte/lib/arch"' \
+  …  # une option --config par crate basalte-*
+```
+
+(sans `--locked` : le verrou change). Le sens inverse est automatique :
+le banc de Basalte construit Galet à la révision qu'il épingle avec ses
+propres crates à la place des dépendances git, si bien que Basalte teste
+toujours le protocole de son arbre courant.
+
+### Basalte dépend de Galet
+
+Basalte n'a plus de chargeur : son banc (`cargo xtask check`, `test`,
+`dist`) construit Galet à la révision écrite dans son fichier `galet.rev`
+(source : le dépôt frère `../galet`, sinon l'URL git de Galet), avec les
+fonctionnalités d'autotest dont ses scénarios ont besoin.
+
+## Banc de test
+
+Prérequis : la chaîne de `rust-toolchain.toml` (cibles
+`x86_64-unknown-uefi` et `x86_64-unknown-none`), le nightly de Miri
+(`rustup toolchain install nightly-2026-12-06 --profile minimal
+--component miri,rust-src`), `qemu-system-x86_64`, OVMF, et l'accès SSH au
+dépôt de Basalte.
+
+| Commande | Effet |
+|---|---|
+| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu` (à côté), `clippy-boot`, `clippy-testos`, `qemu-test` ; exigée avant chaque commit |
+| `cargo xtask test [--jobs <n>] [--slow\|--list\|<scénario>…]` | scénarios QEMU |
+| `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU |
+| `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sur un arbre de travail propre |
+| `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
+
+`cargo xtask test` lance 21 scénarios QEMU (22 scénarios en tout, dont
+1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
+17 variantes compilées du chargeur et de testos : menu et compte à rebours,
+flèches, touches frappées trop tôt, chaînage vers testos (formes courte,
+complète et réduite au fichier, sans options, volume déconnecté), retour
+au menu, lancement manqué, `BootOrder` de plus de 128 entrées, entrées de
+Silex cachées, plus de huit systèmes, et les refus du chargeur (noyau
+invalide, segment dans la moitié basse ou inscriptible et exécutable,
+pagination à 5 niveaux, processeur sans NX, table du noyau hors de la
+projection physique), chacun avec la mémoire rendue au micrologiciel.
+
+Variables : `GALET_NO_KVM` (`1` : émulation imposée), `GALET_OVMF_CODE` /
+`GALET_OVMF_VARS`, `GALET_TEST_TIMEOUT` (secondes, défaut 60),
+`GALET_TEST_JOBS`, `GALET_BASALTE_SOURCE` (dépôt d'où cloner Basalte).
+
+## Intégration continue
+
+`.github/workflows/ci.yml` est écrit (les étapes de `check`, mot pour mot,
+plus le scénario lent et `dist`) mais **n'a jamais tourné** : Galet n'a pas
+encore de dépôt distant, et une machine de GitHub ne pourrait pas lire
+Basalte, privé, sans une **clé de déploiement** en lecture seule sur
+`yrbane/basalte` (sa moitié privée en secret de Galet, chargée dans un
+agent SSH avant cargo) ou sans que Basalte devienne public. Rien de cela
+n'est créé à ce jour.
+
+## Licence
+
+MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`).

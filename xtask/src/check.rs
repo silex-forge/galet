@@ -1,4 +1,5 @@
-//! Commande `check` : formatage, lints, tests, puis Miri.
+//! Commande `check` : formatage, lints, tests, Miri, puis les scénarios
+//! QEMU du chargeur.
 
 use std::fs;
 use std::io::{self, Read};
@@ -8,15 +9,14 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::changed::Plan;
 use crate::timing;
 
-/// Nightly figé, utilisé uniquement pour Miri (voir `docs/dependencies.md`).
+/// Nightly figé, utilisé uniquement pour Miri (le même que Basalte).
 pub const MIRI_TOOLCHAIN: &str = "nightly-2026-12-06";
 
-/// Nom du paquet Cargo d'une crate `lib/<dir>` : `basalte-<dir>`.
+/// Nom du paquet Cargo d'une crate `lib/<dir>` : `galet-<dir>`.
 fn package_name(dir: &str) -> String {
-    format!("basalte-{dir}")
+    format!("galet-{dir}")
 }
 
 /// Une étape de vérification : un programme et ses arguments.
@@ -27,8 +27,6 @@ pub struct Step {
     pub args: Vec<String>,
     /// Étape sautée tant qu'il n'existe aucune crate `lib/*`.
     pub needs_libs: bool,
-    /// Étape sautée quand `docs/manual/` n'existe pas.
-    pub needs_manual: bool,
 }
 
 /// Ce qui existe dans le dépôt, dont dépendent certaines étapes.
@@ -36,16 +34,12 @@ pub struct Step {
 pub struct Present {
     /// Au moins une crate `lib/*`.
     pub libs: bool,
-    /// Le dossier `docs/manual/`.
-    pub manual: bool,
 }
 
 /// Raison de sauter `step`, ou `None` pour l'exécuter.
 pub fn skip_reason(step: &Step, present: Present) -> Option<&'static str> {
     if step.needs_libs && !present.libs {
         Some("aucune crate dans lib/")
-    } else if step.needs_manual && !present.manual {
-        Some("pas de docs/manual/")
     } else {
         None
     }
@@ -53,15 +47,6 @@ pub fn skip_reason(step: &Step, present: Present) -> Option<&'static str> {
 
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_string()).collect()
-}
-
-/// Crates binaires présentes dans l'espace de travail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Binaries {
-    /// Les crates `kernel/` et `boot/` existent.
-    pub kernel_and_boot: bool,
-    /// La crate `test/testos/` existe.
-    pub testos: bool,
 }
 
 /// `cargo <command> --locked --target-dir <target_dir>` suivi de `rest` :
@@ -76,25 +61,17 @@ fn cargo_args(command: &[&str], target_dir: &Path, rest: &[&str]) -> Vec<String>
     args
 }
 
-/// `cargo clippy --locked --target-dir <dir> -p <package> [--features
-/// <features>] --target <target> -- -D warnings`.
-fn clippy_target(
-    name: &'static str,
-    packages: &[&str],
-    features: &[&str],
-    target: &str,
-    target_dir: &Path,
-) -> Step {
-    let mut tail: Vec<&str> = packages.iter().flat_map(|p| ["-p", p]).collect();
-    tail.extend(features.iter().flat_map(|f| ["--features", f]));
-    tail.extend(["--target", target, "--", "-D", "warnings"]);
-    Step {
+/// `cargo clippy --locked --target-dir <dir> -p <package> --target <target>
+/// -- -D warnings`.
+fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &Path) -> Step {
+    plain_step(
         name,
-        program: "cargo",
-        args: cargo_args(&["clippy"], target_dir, &tail),
-        needs_libs: false,
-        needs_manual: false,
-    }
+        cargo_args(
+            &["clippy"],
+            target_dir,
+            &["-p", package, "--target", target, "--", "-D", "warnings"],
+        ),
+    )
 }
 
 /// Étape lancée sans condition sur ce qui existe dans le dépôt.
@@ -104,7 +81,6 @@ fn plain_step(name: &'static str, args: Vec<String>) -> Step {
         program: "cargo",
         args,
         needs_libs: false,
-        needs_manual: false,
     }
 }
 
@@ -116,324 +92,75 @@ fn package_args(packages: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn fmt_step() -> Step {
-    plain_step("fmt", strings(&["fmt", "--all", "--check"]))
-}
-
-/// Clippy sur l'hôte : tout l'espace de travail si `packages` est vide,
-/// sinon ces seuls paquets.
-fn clippy_host_step(packages: &[String], target_dir: &Path) -> Step {
-    let mut rest = if packages.is_empty() {
-        strings(&["--workspace"])
-    } else {
-        package_args(packages)
-    };
-    rest.extend(strings(&["--all-targets", "--", "-D", "warnings"]));
-    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-    plain_step("clippy-host", cargo_args(&["clippy"], target_dir, &rest))
-}
-
-/// Tests sur l'hôte : les membres par défaut si `packages` est vide, sinon
-/// ces seuls paquets.
-fn test_host_step(packages: &[String], target_dir: &Path) -> Step {
-    let mut args = cargo_args(&["test"], target_dir, &[]);
-    args.extend(package_args(packages));
-    plain_step("test-host", args)
-}
-
-fn docs_step(target_dir: &Path) -> Step {
-    Step {
-        needs_manual: true,
-        ..plain_step(
-            "docs",
-            cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "docs"]),
-        )
-    }
-}
-
-/// Test assez long sous Miri pour avoir sa propre étape : `dir` est le
-/// dossier de sa bibliothèque dans `lib/`, `test` son chemin complet pour
-/// libtest (`<module>::tests::<nom>`, dans `src/<module>.rs`), `label` le
-/// suffixe de son étape.
-pub struct MiriAlone {
-    pub dir: &'static str,
-    pub test: &'static str,
-    pub label: &'static str,
-}
-
-/// Tests exécutés seuls sous Miri. Mesuré : sous Miri, ce test de
-/// `basalte-paging` prend à lui seul 19,2 s et les 97 autres 17,5 s ;
-/// ensemble, 36,6 s, l'étape Miri la plus longue de `check`. Les quatre de
-/// `basalte-cap` (0.4.46) : mesurés seuls et en série, 108, 89, 73 et 56 s
-/// sur environ 830 s pour le paquet ; l'étape `miri-cap` était la plus
-/// longue de `check` (555 à 575 s). Le test aléatoire de l'attente par
-/// adresse (0.4.50) : 33 s seul ; avec lui, `miri-cap` passait de 287 à
-/// 350 s.
-pub const MIRI_ALONE: &[MiriAlone] = &[
-    MiriAlone {
-        dir: "paging",
-        test: "physmap::tests::the_walk_decides_like_a_walk_over_every_block",
-        label: "walk",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::protect_and_unmap_touch_at_most_512_entries_per_call_and_say_how_far",
-        label: "protect",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::a_deep_chain_of_processes_dies_without_recursion",
-        label: "chain",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::random_handle_operations_keep_every_list_consistent",
-        label: "random",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::a_long_sparse_range_walks_at_most_512_tables_per_call",
-        label: "sparse",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order",
-        label: "futex",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::object_destroy_empties_at_most_a_step_of_handles_and_the_work_list_the_rest",
-        label: "destroy",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::destroying_a_process_with_many_handles_kills_it_at_once_and_revokes_by_steps",
-        label: "revoke",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::random_interleavings_keep_notifications_waits_and_the_wheel_consistent",
-        label: "interleave",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::random_interleavings_with_a_crowd_keep_held_bits_moving_to_live_waiters",
-        label: "crowd",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::messages::random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent",
-        label: "exchange",
-    },
-    MiriAlone {
-        dir: "cap",
-        test: "tests::messages::the_fast_path_leaves_every_state_as_the_slow_path_does",
-        label: "fastpath",
-    },
-];
-
-/// Étapes Miri : une par paquet, `miri-<dossier>` (`basalte-` ôté), chacune
+/// Étapes Miri : une par paquet, `miri-<dossier>` (`galet-` ôté), chacune
 /// dans son propre groupe (`lanes`) ; sans paquet, une seule étape `miri`,
-/// sautée faute de crate dans `lib/`. Miri exécute les tests d'un paquet
-/// sur un seul cœur : un paquet par processus, les paquets en même temps,
-/// et la durée de Miri est celle du paquet le plus long. Un test de
-/// [`MIRI_ALONE`] a en plus sa propre étape, `miri-<dossier>-<label>`
-/// (`-- --exact <test>`), et l'étape du paquet l'écarte
-/// (`-- --exact --skip <test>`) : chaque test tourne une fois.
+/// sautée faute de crate dans `lib/`.
 fn miri_steps(packages: &[String], target_dir: &Path) -> Vec<Step> {
     if packages.is_empty() {
-        return vec![miri_step("miri", &[], &[], target_dir)];
+        return vec![miri_step("miri", &[], target_dir)];
     }
-    // Quelques noms d'étapes, pour la durée de la commande.
-    let leak = |name: String| -> &'static str { name.leak() };
-    let mut steps = Vec::new();
-    for package in packages {
-        let dir = package.strip_prefix("basalte-").unwrap_or(package);
-        let package = std::slice::from_ref(package);
-        let alone: Vec<&MiriAlone> = MIRI_ALONE.iter().filter(|a| a.dir == dir).collect();
-        let mut filter = Vec::new();
-        if !alone.is_empty() {
-            filter.push("--exact");
-            for a in &alone {
-                filter.extend(["--skip", a.test]);
-            }
-        }
-        steps.push(miri_step(
-            leak(format!("miri-{dir}")),
-            package,
-            &filter,
-            target_dir,
-        ));
-        for a in alone {
-            steps.push(miri_step(
-                leak(format!("miri-{dir}-{}", a.label)),
-                package,
-                &["--exact", a.test],
-                target_dir,
-            ));
-        }
-    }
-    steps
+    packages
+        .iter()
+        .map(|package| {
+            let dir = package.strip_prefix("galet-").unwrap_or(package);
+            // Quelques noms d'étapes, pour la durée de la commande.
+            let name: &'static str = format!("miri-{dir}").leak();
+            miri_step(name, std::slice::from_ref(package), target_dir)
+        })
+        .collect()
 }
 
-/// Étape Miri `name` sur `packages`, avec `filter` passé à libtest
-/// (après `--`) s'il n'est pas vide.
-fn miri_step(name: &'static str, packages: &[String], filter: &[&str], target_dir: &Path) -> Step {
+/// Étape Miri `name` sur `packages`.
+fn miri_step(name: &'static str, packages: &[String], target_dir: &Path) -> Step {
     let mut args = cargo_args(
         &[&format!("+{MIRI_TOOLCHAIN}"), "miri", "test"],
         target_dir,
         &[],
     );
     args.extend(package_args(packages));
-    if !filter.is_empty() {
-        args.push("--".to_string());
-        args.extend(strings(filter));
-    }
     Step {
         needs_libs: true,
         ..plain_step(name, args)
     }
 }
 
-fn clippy_kernel_step(target_dir: &Path) -> Step {
-    clippy_target(
-        "clippy-kernel",
-        &[
-            crate::changed::KERNEL,
-            crate::changed::USER_SYS,
-            crate::changed::USER_INIT,
-            crate::changed::USER_DIST_INIT,
-        ],
-        // Le module des mesures n'existe qu'avec `bench`, inerte sinon.
-        &["basalte-kernel/bench"],
-        "x86_64-unknown-none",
-        target_dir,
-    )
-}
-
-fn clippy_boot_step(target_dir: &Path) -> Step {
-    clippy_target(
-        "clippy-boot",
-        &[crate::changed::BOOT],
-        &[],
-        "x86_64-unknown-uefi",
-        target_dir,
-    )
-}
-
-fn clippy_testos_step(target_dir: &Path) -> Step {
-    clippy_target(
-        "clippy-testos",
-        &[crate::changed::TESTOS],
-        &[],
-        "x86_64-unknown-uefi",
-        target_dir,
-    )
-}
-
-fn qemu_step(target_dir: &Path) -> Step {
-    plain_step(
-        "qemu-test",
-        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
-    )
-}
-
-/// Étapes dans l'ordre d'exécution, en fonction des dossiers `lib/<dir>`
-/// existants. Les étapes Miri et `docs` sont toujours présentes ; `run`
-/// saute la première s'il n'y a aucune crate de bibliothèque, la seconde
-/// s'il n'y a pas de manuel (`skip_reason`).
-///
-/// Les étapes `clippy-kernel`, `clippy-boot` et `qemu-test` ne sont présentes
-/// que si les crates `kernel/` et `boot/` existent ; `clippy-testos` que si
-/// `test/testos/` existe. Toutes sauf `fmt` passent `--locked` et
-/// `--target-dir <target_dir>` à cargo.
-pub fn steps(lib_dirs: &[String], binaries: Binaries, target_dir: &Path) -> Vec<Step> {
+/// Étapes dans l'ordre d'exécution : `fmt`, clippy et tests de l'hôte, une
+/// étape Miri par crate `lib/<dir>` (à côté des autres, voir `lanes`),
+/// clippy du chargeur et de testos pour la cible UEFI, puis les scénarios
+/// QEMU. Toutes sauf `fmt` passent `--locked` et `--target-dir
+/// <target_dir>` à cargo.
+pub fn steps(lib_dirs: &[String], target_dir: &Path) -> Vec<Step> {
     let libs: Vec<String> = lib_dirs.iter().map(|d| package_name(d)).collect();
     let mut steps = vec![
-        fmt_step(),
-        clippy_host_step(&[], target_dir),
-        test_host_step(&[], target_dir),
-        docs_step(target_dir),
+        plain_step("fmt", strings(&["fmt", "--all", "--check"])),
+        plain_step(
+            "clippy-host",
+            cargo_args(
+                &["clippy"],
+                target_dir,
+                &["--workspace", "--all-targets", "--", "-D", "warnings"],
+            ),
+        ),
+        plain_step("test-host", cargo_args(&["test"], target_dir, &[])),
     ];
     steps.extend(miri_steps(&libs, target_dir));
-    if binaries.kernel_and_boot {
-        steps.push(clippy_kernel_step(target_dir));
-        steps.push(clippy_boot_step(target_dir));
-    }
-    if binaries.testos {
-        steps.push(clippy_testos_step(target_dir));
-    }
-    if binaries.kernel_and_boot {
-        steps.push(qemu_step(target_dir));
-    }
+    steps.push(clippy_target(
+        "clippy-boot",
+        crate::build::BOOT,
+        "x86_64-unknown-uefi",
+        target_dir,
+    ));
+    steps.push(clippy_target(
+        "clippy-testos",
+        crate::build::TESTOS,
+        "x86_64-unknown-uefi",
+        target_dir,
+    ));
+    steps.push(plain_step(
+        "qemu-test",
+        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
+    ));
     steps
-}
-
-/// Étapes de `check --changed` pour `plan`, dans l'ordre de [`steps`] :
-/// toutes celles de `check` si le plan touche tout ; sinon `fmt`, puis
-/// clippy et les tests de l'hôte et Miri limités aux paquets du plan, la
-/// vérification du manuel, les clippy des cibles et les scénarios QEMU que
-/// le plan demande (et dont les crates existent).
-pub fn changed_steps(
-    plan: &Plan,
-    lib_dirs: &[String],
-    binaries: Binaries,
-    target_dir: &Path,
-) -> Vec<Step> {
-    if plan.everything.is_some() {
-        return steps(lib_dirs, binaries, target_dir);
-    }
-    let mut steps = vec![fmt_step()];
-    if !plan.host.is_empty() {
-        steps.push(clippy_host_step(&plan.host, target_dir));
-        steps.push(test_host_step(&plan.host, target_dir));
-    }
-    if plan.docs {
-        steps.push(docs_step(target_dir));
-    }
-    if !plan.miri.is_empty() {
-        steps.extend(miri_steps(&plan.miri, target_dir));
-    }
-    let kernel_and_boot = binaries.kernel_and_boot;
-    if plan.clippy_kernel && kernel_and_boot {
-        steps.push(clippy_kernel_step(target_dir));
-    }
-    if plan.clippy_boot && kernel_and_boot {
-        steps.push(clippy_boot_step(target_dir));
-    }
-    if plan.clippy_testos && binaries.testos {
-        steps.push(clippy_testos_step(target_dir));
-    }
-    if plan.qemu && kernel_and_boot {
-        steps.push(qemu_step(target_dir));
-    }
-    steps
-}
-
-/// Ce que demande `cargo xtask check` d'après ses arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    /// `check` : toutes les étapes, la porte avant chaque commit.
-    Full,
-    /// `check --changed [<git-ref>]` : les étapes que touchent les fichiers
-    /// modifiés depuis cette référence (`HEAD` par défaut).
-    Changed(String),
-}
-
-/// Mode de `check <args>` ; une référence ne peut pas commencer par `-`
-/// (elle serait prise pour une option de git).
-pub fn mode(args: &[String]) -> Result<Mode, String> {
-    match args {
-        [] => Ok(Mode::Full),
-        [flag] if flag == "--changed" => Ok(Mode::Changed("HEAD".to_string())),
-        [flag, reference] if flag == "--changed" && !reference.starts_with('-') => {
-            Ok(Mode::Changed(reference.clone()))
-        }
-        _ => Err(format!(
-            "arguments de check refusés : {args:?} (usage : cargo xtask check \
-             [--changed [<git-ref>]])"
-        )),
-    }
 }
 
 /// Noms (triés) des sous-dossiers de `dir` contenant un `Cargo.toml`.
@@ -476,61 +203,22 @@ fn step_command(step: &Step) -> Command {
     cmd
 }
 
-/// Dernière ligne de `check --changed`.
-pub const CHANGED_REMINDER: &str =
-    "rappel : --changed est une boucle rapide ; avant chaque commit, `cargo xtask check` complet";
-
-/// `check <args>` : toutes les étapes, ou celles du plan de `--changed`
-/// (affiché d'abord, puis suivi de [`CHANGED_REMINDER`]).
+/// `check` : toutes les étapes, la porte avant chaque commit.
 pub fn run(args: &[String]) -> ExitCode {
-    let mode = match mode(args) {
-        Ok(mode) => mode,
-        Err(err) => {
-            eprintln!("erreur : {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    if !args.is_empty() {
+        eprintln!("erreur : arguments de check refusés : {args:?} (usage : cargo xtask check)");
+        return ExitCode::FAILURE;
+    }
     let root = workspace_root();
     let lib_dirs = lib_crates(&root.join("lib"));
-    let binaries = Binaries {
-        kernel_and_boot: root.join("kernel/Cargo.toml").is_file()
-            && root.join("boot/Cargo.toml").is_file(),
-        testos: root.join("test/testos/Cargo.toml").is_file(),
-    };
     let present = Present {
         libs: !lib_dirs.is_empty(),
-        manual: root.join(crate::docs::MANUAL_DIR).is_dir(),
     };
-    let target_dir = crate::build::target_dir();
-    match mode {
-        Mode::Full => run_steps(&steps(&lib_dirs, binaries, &target_dir), present),
-        Mode::Changed(reference) => {
-            let plan = crate::changed::changed_files(&root, &reference).and_then(|changed| {
-                let members = crate::changed::members(&root, &lib_dirs)?;
-                let plan = crate::changed::plan(&changed, &members);
-                for line in crate::changed::describe(&plan, changed.len()) {
-                    println!("{line}");
-                }
-                Ok(plan)
-            });
-            let code = match plan {
-                Ok(plan) => run_steps(
-                    &changed_steps(&plan, &lib_dirs, binaries, &target_dir),
-                    present,
-                ),
-                Err(err) => {
-                    eprintln!("erreur : {err}");
-                    ExitCode::FAILURE
-                }
-            };
-            println!("{CHANGED_REMINDER}");
-            code
-        }
-    }
+    run_steps(&steps(&lib_dirs, &crate::build::target_dir()), present)
 }
 
 /// Vrai si `steps` lance QEMU (étape `qemu-test`) : les variables
-/// `BASALTE_*` sont alors validées avant la première étape, pas après des
+/// `GALET_*` sont alors validées avant la première étape, pas après des
 /// minutes de compilation.
 pub fn launches_qemu(steps: &[Step]) -> bool {
     steps.iter().any(|step| step.name == "qemu-test")
@@ -799,7 +487,7 @@ fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<C
 
 /// Exécute les étapes par groupes (`lanes`), les groupes en même temps,
 /// chaque groupe arrêté à sa première étape en échec ; si l'une lance
-/// QEMU, les variables `BASALTE_*` sont validées avant toute étape. Le
+/// QEMU, les variables `GALET_*` sont validées avant toute étape. Le
 /// premier groupe s'affiche au fil de l'eau ; la sortie des autres (Miri)
 /// est recueillie et affichée d'un bloc après lui, encadrée de
 /// `==> <étape> : <commande>` et `==> <étape> : <durée>`. Une étape sautée
@@ -877,30 +565,6 @@ fn run_steps(steps: &[Step], present: Present) -> ExitCode {
 mod tests {
     use super::*;
 
-    const NONE: Binaries = Binaries {
-        kernel_and_boot: false,
-        testos: false,
-    };
-    const ALL: Binaries = Binaries {
-        kernel_and_boot: true,
-        testos: true,
-    };
-
-    fn names(binaries: Binaries) -> Vec<&'static str> {
-        steps(&[], binaries, Path::new("/w/target"))
-            .iter()
-            .map(|s| s.name)
-            .collect()
-    }
-
-    #[test]
-    fn only_a_plan_with_the_qemu_step_validates_the_qemu_settings() {
-        let target = Path::new("/w/target");
-        assert!(launches_qemu(&steps(&[], ALL, target)));
-        assert!(!launches_qemu(&steps(&[], NONE, target)));
-        assert!(!launches_qemu(&[fmt_step()]));
-    }
-
     fn lane_names(steps: &[Step]) -> Vec<Vec<&'static str>> {
         lanes(steps)
             .iter()
@@ -911,7 +575,7 @@ mod tests {
     #[test]
     fn each_miri_crate_runs_beside_the_other_steps_which_keep_their_order() {
         let dirs = ["elf".to_string(), "heap".to_string()];
-        let all = steps(&dirs, ALL, Path::new("/w/target"));
+        let all = steps(&dirs, Path::new("/w/target"));
         assert_eq!(
             lane_names(&all),
             [
@@ -919,8 +583,6 @@ mod tests {
                     "fmt",
                     "clippy-host",
                     "test-host",
-                    "docs",
-                    "clippy-kernel",
                     "clippy-boot",
                     "clippy-testos",
                     "qemu-test"
@@ -933,9 +595,9 @@ mod tests {
 
     #[test]
     fn without_miri_there_is_a_single_lane() {
-        assert_eq!(lane_names(&[fmt_step()]), [["fmt"]]);
+        assert_eq!(lane_names(&steps(&[], Path::new("/t"))[..1]), [["fmt"]]);
         assert!(lanes(&[]).is_empty());
-        let only_miri = miri_steps(&["basalte-elf".to_string()], Path::new("/t"));
+        let only_miri = miri_steps(&["galet-elf".to_string()], Path::new("/t"));
         assert_eq!(lane_names(&only_miri), [["miri-elf"]]);
     }
 
@@ -946,14 +608,10 @@ mod tests {
             program: "sh",
             args: vec!["-c".to_string(), script.to_string()],
             needs_libs: false,
-            needs_manual: false,
         }
     }
 
-    const PRESENT: Present = Present {
-        libs: true,
-        manual: true,
-    };
+    const PRESENT: Present = Present { libs: true };
 
     #[test]
     fn a_lane_keeps_each_output_whole_stdout_and_stderr_in_order() {
@@ -1085,24 +743,21 @@ mod tests {
 
     #[test]
     fn a_skipped_step_does_not_stop_its_lane() {
-        let docs = Step {
-            needs_manual: true,
-            ..sh_step("docs", "exit 1")
+        let miri = Step {
+            needs_libs: true,
+            ..sh_step("miri", "exit 1")
         };
         let after = sh_step("after", "true");
-        let none = Present {
-            libs: false,
-            manual: false,
-        };
-        let outcomes = run_lane(&[&docs, &after], none, false, &OnceLock::new());
-        assert_eq!(outcomes[0], Outcome::Skipped("pas de docs/manual/"));
+        let none = Present { libs: false };
+        let outcomes = run_lane(&[&miri, &after], none, false, &OnceLock::new());
+        assert_eq!(outcomes[0], Outcome::Skipped("aucune crate dans lib/"));
         assert!(matches!(&outcomes[1], Outcome::Ran { failure: None, .. }));
     }
 
     #[test]
     fn a_step_that_cannot_start_fails_its_lane() {
         let missing = Step {
-            program: "basalte-programme-absent",
+            program: "galet-programme-absent",
             ..sh_step("absent", "")
         };
         let outcomes = run_lane(&[&missing], PRESENT, false, &OnceLock::new());
@@ -1114,61 +769,27 @@ mod tests {
 
     #[test]
     fn check_runs_fmt_clippy_tests_then_miri_in_order() {
-        let names = names(NONE);
-        assert_eq!(names, ["fmt", "clippy-host", "test-host", "docs", "miri"]);
-    }
-
-    #[test]
-    fn check_adds_kernel_boot_and_qemu_steps_when_both_crates_exist() {
-        let only_kernel_and_boot = Binaries {
-            kernel_and_boot: true,
-            testos: false,
-        };
+        let names: Vec<_> = steps(&[], Path::new("/w/target"))
+            .iter()
+            .map(|s| s.name)
+            .collect();
         assert_eq!(
-            names(only_kernel_and_boot),
+            names,
             [
                 "fmt",
                 "clippy-host",
                 "test-host",
-                "docs",
                 "miri",
-                "clippy-kernel",
-                "clippy-boot",
-                "qemu-test"
-            ]
-        );
-    }
-
-    #[test]
-    fn check_adds_clippy_testos_after_clippy_boot_when_testos_exists() {
-        assert_eq!(
-            names(ALL),
-            [
-                "fmt",
-                "clippy-host",
-                "test-host",
-                "docs",
-                "miri",
-                "clippy-kernel",
                 "clippy-boot",
                 "clippy-testos",
                 "qemu-test"
             ]
         );
-        let clippy = steps(&[], ALL, Path::new("/w/target"))
-            .into_iter()
-            .find(|s| s.name == "clippy-testos")
-            .unwrap();
-        assert_eq!(
-            clippy.args.join(" "),
-            "clippy --locked --target-dir /w/target -p basalte-testos --target x86_64-unknown-uefi \
-             -- -D warnings"
-        );
     }
 
     #[test]
     fn every_cargo_step_but_fmt_is_locked_and_names_the_target_directory() {
-        for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
+        for s in steps(&["elf".to_string()], Path::new("/w/target")) {
             let args = s.args.join(" ");
             if s.name == "fmt" {
                 // `cargo fmt` ne compile rien : ni l'un ni l'autre n'existe.
@@ -1187,48 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn the_docs_step_runs_the_xtask_docs_command_and_needs_the_manual() {
-        let docs = steps(&[], NONE, Path::new("/w/target"))
-            .into_iter()
-            .find(|s| s.name == "docs")
-            .unwrap();
-        assert_eq!(
-            docs.args.join(" "),
-            "run --locked --target-dir /w/target -p xtask -- docs"
-        );
-        assert!(docs.needs_manual && !docs.needs_libs);
-        let others = steps(&[], ALL, Path::new("/w/target"));
-        assert!(others.iter().filter(|s| s.needs_manual).count() == 1);
-    }
-
-    #[test]
-    fn a_step_is_skipped_only_when_what_it_needs_is_missing() {
-        let all = steps(&[], ALL, Path::new("/w/target"));
-        let by_name = |name: &str| all.iter().find(|s| s.name == name).unwrap().clone();
-        let present = Present {
-            libs: true,
-            manual: true,
-        };
-        assert_eq!(skip_reason(&by_name("docs"), present), None);
-        assert_eq!(skip_reason(&by_name("miri"), present), None);
-        let none = Present {
-            libs: false,
-            manual: false,
-        };
-        assert!(
-            skip_reason(&by_name("docs"), none)
-                .unwrap()
-                .contains("docs/manual")
-        );
-        assert!(
-            skip_reason(&by_name("miri"), none)
-                .unwrap()
-                .contains("lib/")
-        );
-        assert_eq!(skip_reason(&by_name("fmt"), none), None);
-    }
-
-    #[test]
     fn a_root_command_runs_in_the_workspace_root() {
         let cmd = root_command("cargo");
         assert_eq!(cmd.get_current_dir(), Some(workspace_root().as_path()));
@@ -1238,7 +817,7 @@ mod tests {
     #[test]
     fn every_step_runs_in_the_workspace_root() {
         // Lancé depuis un sous-dossier, `cargo test` ne viserait que son paquet.
-        for step in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
+        for step in steps(&["elf".to_string()], Path::new("/w/target")) {
             let cmd = step_command(&step);
             assert_eq!(
                 cmd.get_current_dir(),
@@ -1284,7 +863,7 @@ mod tests {
         let root = workspace_root();
         let workflow = fs::read_to_string(root.join(CI_WORKFLOW)).unwrap();
         let lib_dirs = lib_crates(&root.join("lib"));
-        let all = steps(&lib_dirs, ALL, Path::new("target"));
+        let all = steps(&lib_dirs, Path::new("target"));
         assert!(all.iter().any(|s| s.name == "qemu-test"));
         for step in all {
             let command = format!("{} {}", step.program, step.args.join(" "))
@@ -1299,202 +878,9 @@ mod tests {
 
     #[test]
     fn miri_is_the_only_step_using_nightly() {
-        for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
+        for s in steps(&["elf".to_string()], Path::new("/w/target")) {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
             assert_eq!(nightly, s.name.starts_with("miri"), "{}", s.name);
-        }
-    }
-
-    fn strings_of(args: &[&str]) -> Vec<String> {
-        strings(args)
-    }
-
-    #[test]
-    fn check_arguments_choose_the_full_check_or_the_changed_files() {
-        assert_eq!(mode(&[]), Ok(Mode::Full));
-        assert_eq!(
-            mode(&strings_of(&["--changed"])),
-            Ok(Mode::Changed("HEAD".to_string()))
-        );
-        assert_eq!(
-            mode(&strings_of(&["--changed", "main"])),
-            Ok(Mode::Changed("main".to_string()))
-        );
-        for bad in [
-            &["--fast"][..],
-            &["main"],
-            &["--changed", "--cached"],
-            &["--changed", "main", "x"],
-        ] {
-            let err = mode(&strings_of(bad)).unwrap_err();
-            assert!(err.contains("--changed"), "{err}");
-        }
-    }
-
-    fn step_names(plan: &Plan) -> Vec<&'static str> {
-        let libs = vec!["arch".to_string(), "uart16550".to_string()];
-        changed_steps(plan, &libs, ALL, Path::new("/w/target"))
-            .iter()
-            .map(|s| s.name)
-            .collect()
-    }
-
-    #[test]
-    fn an_empty_plan_runs_fmt_only() {
-        assert_eq!(step_names(&Plan::default()), ["fmt"]);
-    }
-
-    #[test]
-    fn a_plan_touching_everything_is_the_full_check() {
-        let plan = Plan {
-            everything: Some("Cargo.lock".to_string()),
-            ..Plan::default()
-        };
-        let libs = vec!["arch".to_string()];
-        assert_eq!(
-            changed_steps(&plan, &libs, ALL, Path::new("/w/target")),
-            steps(&libs, ALL, Path::new("/w/target"))
-        );
-    }
-
-    #[test]
-    fn a_lib_plan_runs_its_packages_only_then_its_targets_and_qemu() {
-        let plan = Plan {
-            host: vec!["basalte-uart16550".to_string(), "xtask".to_string()],
-            miri: vec!["basalte-uart16550".to_string()],
-            clippy_kernel: true,
-            qemu: true,
-            ..Plan::default()
-        };
-        assert_eq!(
-            step_names(&plan),
-            [
-                "fmt",
-                "clippy-host",
-                "test-host",
-                "miri-uart16550",
-                "clippy-kernel",
-                "qemu-test"
-            ]
-        );
-        let all = changed_steps(&plan, &[], ALL, Path::new("/w/target"));
-        let args = |name: &str| all.iter().find(|s| s.name == name).unwrap().args.join(" ");
-        assert_eq!(
-            args("clippy-host"),
-            "clippy --locked --target-dir /w/target -p basalte-uart16550 -p xtask \
-             --all-targets -- -D warnings"
-        );
-        assert_eq!(
-            args("test-host"),
-            "test --locked --target-dir /w/target -p basalte-uart16550 -p xtask"
-        );
-        assert!(
-            args("miri-uart16550")
-                .ends_with("test --locked --target-dir /w/target -p basalte-uart16550")
-        );
-        assert_eq!(
-            args("qemu-test"),
-            "run --locked --target-dir /w/target -p xtask -- test"
-        );
-    }
-
-    #[test]
-    fn a_manual_plan_runs_fmt_and_docs() {
-        let plan = Plan {
-            docs: true,
-            ..Plan::default()
-        };
-        assert_eq!(step_names(&plan), ["fmt", "docs"]);
-    }
-
-    #[test]
-    fn target_lints_follow_the_plan_and_the_existing_crates() {
-        let plan = Plan {
-            clippy_boot: true,
-            clippy_testos: true,
-            qemu: true,
-            ..Plan::default()
-        };
-        assert_eq!(
-            step_names(&plan),
-            ["fmt", "clippy-boot", "clippy-testos", "qemu-test"]
-        );
-        let none = changed_steps(&plan, &[], NONE, Path::new("/w/target"));
-        assert_eq!(none.iter().map(|s| s.name).collect::<Vec<_>>(), ["fmt"]);
-    }
-
-    #[test]
-    fn miri_runs_one_step_per_basalte_prefixed_package_of_each_lib_dir() {
-        let dirs = vec!["elf".to_string(), "heap".to_string()];
-        let miri: Vec<(&str, Vec<String>)> = steps(&dirs, NONE, Path::new("/w/target"))
-            .into_iter()
-            .filter(|s| s.name.starts_with("miri"))
-            .map(|s| {
-                let first = s.args.iter().position(|a| a == "-p").unwrap();
-                (s.name, s.args[first..].to_vec())
-            })
-            .collect();
-        assert_eq!(
-            miri,
-            [
-                ("miri-elf", strings_of(&["-p", "basalte-elf"])),
-                ("miri-heap", strings_of(&["-p", "basalte-heap"])),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_test_too_long_under_miri_runs_in_its_own_step() {
-        let miri = miri_steps(&["basalte-paging".to_string()], Path::new("/w/target"));
-        let tails: Vec<(&str, String)> = miri
-            .iter()
-            .map(|s| {
-                let first = s.args.iter().position(|a| a == "-p").unwrap();
-                (s.name, s.args[first..].join(" "))
-            })
-            .collect();
-        let walk = "physmap::tests::the_walk_decides_like_a_walk_over_every_block";
-        assert_eq!(
-            tails,
-            [
-                (
-                    "miri-paging",
-                    format!("-p basalte-paging -- --exact --skip {walk}")
-                ),
-                (
-                    "miri-paging-walk",
-                    format!("-p basalte-paging -- --exact {walk}")
-                ),
-            ]
-        );
-        // Les autres paquets : une étape, tous leurs tests.
-        let elf = miri_steps(&["basalte-elf".to_string()], Path::new("/w/target"));
-        assert_eq!(elf.len(), 1);
-        assert!(elf[0].args.ends_with(&strings_of(&["-p", "basalte-elf"])));
-    }
-
-    #[test]
-    fn each_test_run_alone_under_miri_exists_where_it_is_said_to_be() {
-        // Un test renommé ou déplacé ferait tourner une étape vide (et
-        // l'autre, avec `--skip`, le reprendrait) : il est cherché dans son
-        // fichier.
-        for alone in MIRI_ALONE {
-            // `<module>::tests::<nom>`, `tests::<nom>` pour un fichier
-            // `tests.rs` à la racine du paquet (`basalte-cap`), ou
-            // `tests::<sous-module>::<nom>` pour `tests/<sous-module>.rs`.
-            let (module, name) = match alone.test.split("::").collect::<Vec<_>>()[..] {
-                [module, "tests", name] => (module.to_string(), name),
-                ["tests", name] => ("tests".to_string(), name),
-                ["tests", sub, name] => (format!("tests/{sub}"), name),
-                _ => panic!("{} : <module>::tests::<nom> attendu", alone.test),
-            };
-            let file = workspace_root()
-                .join("lib")
-                .join(alone.dir)
-                .join("src")
-                .join(format!("{module}.rs"));
-            let source = fs::read_to_string(&file).unwrap();
-            assert!(source.contains(&format!("fn {name}()")), "{}", alone.test);
         }
     }
 

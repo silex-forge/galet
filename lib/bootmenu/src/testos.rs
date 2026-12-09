@@ -1,4 +1,4 @@
-//! Conventions de `basalte-testos`, l'application UEFI de test qui joue
+//! Conventions de `galet-testos`, l'application UEFI de test qui joue
 //! « l'autre système » dans les scénarios QEMU, partagées avec le banc de
 //! test `xtask` : ce que l'une inscrit ou écrit, et que l'autre attend, n'a
 //! qu'une définition.
@@ -9,15 +9,15 @@ use crate::device_path::{
     HARD_DRIVE_NODE_SIZE, PARTITION_FORMAT_AT, SIGNATURE_AT, first_node, is_hard_drive,
 };
 
-/// Description de l'entrée `Boot0100` que `basalte-testos` inscrit.
+/// Description de l'entrée `Boot0100` que `galet-testos` inscrit.
 pub const DESCRIPTION: &str = "Silex test OS";
 
-/// Fichier de `basalte-testos` sur l'ESP de l'exécution vérifiée, à la
+/// Fichier de `galet-testos` sur l'ESP de l'exécution vérifiée, à la
 /// manière UEFI (depuis la racine du volume, séparateur `\`) : désigné par
 /// `Boot0100`, placé là par `xtask`.
 pub const FILE_PATH: &str = "\\EFI\\testos\\testos.efi";
 
-/// Identifiants des entrées inactives que `basalte-testos` ajoute à
+/// Identifiants des entrées inactives que `galet-testos` ajoute à
 /// `BootOrder`, avant `Boot0100`, avec `register-large-bootorder` :
 /// `BootOrder` dépasse alors les 128 identifiants du tampon sur la pile du
 /// chargeur et les 512 octets de l'ancienne lecture de testos. Chacun a une
@@ -41,7 +41,7 @@ pub const SELF_ELSEWHERE: &str = "Silex on another volume";
 /// « Hard Drive » `node` en changeant le premier octet de sa signature
 /// (significatif pour MBR comme pour GPT). Le nœud obtenu désigne une autre
 /// partition ([`crate::same_partition`] faux), aux mêmes numéro, début,
-/// taille et format ; `basalte-testos` s'en sert pour forger l'entrée
+/// taille et format ; `galet-testos` s'en sert pour forger l'entrée
 /// [`SELF_ELSEWHERE`]. Renvoie sa taille ; `None` si `node` n'est pas un
 /// nœud « Hard Drive » complet ou si `out` est trop petit.
 pub fn other_partition(node: &[u8], out: &mut [u8]) -> Option<usize> {
@@ -77,11 +77,11 @@ pub const TOO_LARGE_DESCRIPTION: &str = "Silex too large";
 pub const REGISTERED: &str = "testos: registered";
 /// Début de toute ligne de démarrage de testos.
 pub const STARTED: &str = "testos: started";
-/// Démarré avec les options de chargement `basalte-testos`.
+/// Démarré avec les options de chargement `galet-testos`.
 pub const STARTED_OK: &str = "testos: started (options ok)";
-/// Démarré avec les options `basalte-testos-return` : il rend la main.
+/// Démarré avec les options `galet-testos-return` : il rend la main.
 pub const STARTED_RETURNING: &str = "testos: started (options ok), returning";
-/// Démarré avec les options `basalte-testos-disconnect` : les pilotes de son
+/// Démarré avec les options `galet-testos-disconnect` : les pilotes de son
 /// volume sont déconnectés (plus de système de fichiers), il rend la main.
 pub const STARTED_DISCONNECTED: &str =
     "testos: started (options ok), volume disconnected, returning";

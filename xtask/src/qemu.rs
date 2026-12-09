@@ -5,7 +5,7 @@ use std::path::Path;
 use basalte_arch::qemu;
 
 /// Variable d'environnement qui, à `1`, impose TCG même si KVM est utilisable.
-pub const ENV_NO_KVM: &str = "BASALTE_NO_KVM";
+pub const ENV_NO_KVM: &str = "GALET_NO_KVM";
 
 /// Faut-il accélérer par KVM ? Oui s'il est utilisable (`kvm_usable`) et
 /// que l'émulation n'est pas imposée (`tcg_forced`, voir [`tcg_forced`]).
@@ -13,7 +13,7 @@ pub const fn use_kvm(tcg_forced: bool, kvm_usable: bool) -> bool {
     kvm_usable && !tcg_forced
 }
 
-/// Vrai si `no_kvm`, valeur de `BASALTE_NO_KVM`, impose l'émulation (`1`) ;
+/// Vrai si `no_kvm`, valeur de `GALET_NO_KVM`, impose l'émulation (`1`) ;
 /// faux si elle est absente, vide ou `0` ; toute autre valeur est une
 /// erreur qui la cite (jamais ignorée en silence).
 pub fn tcg_forced(no_kvm: Option<&str>) -> Result<bool, String> {
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn basalte_no_kvm_forces_tcg() {
+    fn galet_no_kvm_forces_tcg() {
         assert_eq!(tcg_forced(None), Ok(false));
         assert_eq!(tcg_forced(Some("0")), Ok(false));
         assert_eq!(tcg_forced(Some("")), Ok(false));
@@ -244,13 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn basalte_no_kvm_rejects_other_values() {
+    fn galet_no_kvm_rejects_other_values() {
         for value in ["yes", "2", " 1"] {
             let err = tcg_forced(Some(value)).unwrap_err();
-            assert!(
-                err.contains("BASALTE_NO_KVM") && err.contains(value),
-                "{err}"
-            );
+            assert!(err.contains("GALET_NO_KVM") && err.contains(value), "{err}");
         }
     }
 }

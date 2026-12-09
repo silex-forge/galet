@@ -1,7 +1,8 @@
-//! Chargeur UEFI de Silex : propose les autres systèmes connus du
-//! micrologiciel (menu de démarrage), puis charge `\silex\kernel.elf`,
-//! construit les tables de pages du noyau, relève la carte mémoire, quitte
-//! les services de démarrage et saute dans le noyau.
+//! Galet, chargeur de démarrage de Silex (application UEFI) : propose les
+//! autres systèmes connus du micrologiciel (menu de démarrage), puis
+//! charge `\silex\kernel.elf`, construit les tables de pages du noyau,
+//! relève la carte mémoire, quitte les services de démarrage et saute dans
+//! le noyau.
 #![no_std]
 #![no_main]
 
@@ -82,7 +83,7 @@ impl From<MapError> for BootError {
 /// implique `test-build`.
 #[cfg(feature = "test-build")]
 #[used]
-static TEST_BUILD: [u8; 31] = *b"BASALTE-TEST-BUILD: test loader";
+static TEST_BUILD: [u8; 29] = *b"GALET-TEST-BUILD: test loader";
 
 #[entry]
 fn main() -> Status {

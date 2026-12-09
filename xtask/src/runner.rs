@@ -658,7 +658,7 @@ mod tests {
         // La seconde ligne n'est écrite qu'après que la première a été
         // vue, et 300 ms plus tard : l'écart ne dépend pas de la charge
         // de la machine, seulement de l'instant de lecture de chaque ligne.
-        let flag = std::env::temp_dir().join(format!("basalte-xtask-stamp-{}", std::process::id()));
+        let flag = std::env::temp_dir().join(format!("galet-xtask-stamp-{}", std::process::id()));
         let _ = std::fs::remove_file(&flag);
         let script = format!(
             "echo a; while [ ! -e '{}' ]; do sleep 0.01; done; echo bc; exit 0",

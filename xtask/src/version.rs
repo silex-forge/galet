@@ -3,7 +3,6 @@
 
 use std::fmt;
 use std::fs;
-use std::io;
 use std::path::Path;
 
 /// Version `X.Y.Z` (trois nombres décimaux, sans suffixe), comparée nombre
@@ -91,30 +90,6 @@ pub fn check_bump(current: Version, new: Version) -> Result<(), String> {
             "version {new} refusée : elle doit être supérieure à la version actuelle {current}"
         ))
     }
-}
-
-/// Élément qui porte la version d'une page du manuel.
-pub const MANUAL_VERSION_OPEN: &str = "<span class=\"version\">";
-const SPAN_CLOSE: &str = "</span>";
-
-/// `html` (page du manuel) dont l'unique `<span class="version">` contient
-/// désormais `version`.
-pub fn set_manual_version(html: &str, version: Version) -> Result<String, String> {
-    let mut found = html.match_indices(MANUAL_VERSION_OPEN);
-    let (Some((at, _)), None) = (found.next(), found.next()) else {
-        return Err(format!(
-            "la page doit contenir exactement un élément {MANUAL_VERSION_OPEN}"
-        ));
-    };
-    let start = at + MANUAL_VERSION_OPEN.len();
-    let len = html[start..]
-        .find(SPAN_CLOSE)
-        .ok_or_else(|| format!("{MANUAL_VERSION_OPEN} sans {SPAN_CLOSE}"))?;
-    Ok(format!(
-        "{}{version}{}",
-        &html[..start],
-        &html[start + len..]
-    ))
 }
 
 /// Début de la ligne d'état du README, suivi de la version.
@@ -263,55 +238,10 @@ pub fn set_lock_versions(lock: &str, members: &[&str], version: Version) -> Resu
     Ok(out)
 }
 
-/// Bannière du noyau (`silex X.Y.Z`), première ligne qu'il écrit.
-const BANNER: &str = "silex ";
-
-/// `readme` dont la sortie réelle citée porte `version` dans la bannière
-/// du noyau : l'unique ligne faite de `silex X.Y.Z` seul.
-pub fn set_readme_banner(readme: &str, version: Version) -> Result<String, String> {
-    let mut offset = 0;
-    let mut found = None;
-    for line in readme.split_inclusive('\n') {
-        let text = line.trim_end_matches('\n');
-        if let Some(number) = text.strip_prefix(BANNER)
-            && Version::parse(number).is_ok()
-        {
-            if found.is_some() {
-                return Err("plusieurs lignes « silex X.Y.Z » dans le README".to_string());
-            }
-            found = Some((offset + BANNER.len(), offset + text.len()));
-        }
-        offset += line.len();
-    }
-    let (start, end) = found
-        .ok_or_else(|| "ligne « silex X.Y.Z » (sortie du noyau) absente du README".to_string())?;
-    Ok(format!("{}{version}{}", &readme[..start], &readme[end..]))
-}
-
-/// Pages du manuel (`*.html`) de `dir`, triées ; aucune si `dir` n'existe pas.
-pub fn manual_pages(dir: &Path) -> io::Result<Vec<std::path::PathBuf>> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    let mut pages = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "html") {
-            pages.push(path);
-        }
-    }
-    pages.sort();
-    Ok(pages)
-}
-
 /// `cargo xtask bump <X.Y.Z>` dans le dépôt `root` : version du
 /// `Cargo.toml` racine, version des paquets de l'espace de travail dans
-/// `Cargo.lock`, `<span class="version">` de chaque page de `docs/manual/`
-/// et ligne d'état du README. Refuse une version qui n'est pas supérieure
-/// à l'actuelle ; dans le README, la ligne d'état et la bannière `silex
-/// X.Y.Z` de la sortie citée. Tout est calculé avant la première écriture :
+/// `Cargo.lock` et ligne d'état du README. Refuse une version qui n'est
+/// pas supérieure à l'actuelle. Tout est calculé avant la première écriture :
 /// une erreur ne laisse aucun fichier à moitié changé. Ne touche pas
 /// `CHANGELOG.md`.
 pub fn bump(root: &Path, new: &str) -> Result<Vec<std::path::PathBuf>, String> {
@@ -331,15 +261,7 @@ pub fn bump(root: &Path, new: &str) -> Result<Vec<std::path::PathBuf>, String> {
         (cargo_lock, lock),
     ];
     let readme = root.join("README.md");
-    let readme_text = set_readme_version(&read(&readme)?, new)?;
-    writes.push((readme.clone(), set_readme_banner(&readme_text, new)?));
-    let pages = manual_pages(&root.join(crate::docs::MANUAL_DIR))
-        .map_err(|e| format!("lecture du manuel : {e}"))?;
-    for page in pages {
-        let html = set_manual_version(&read(&page)?, new)
-            .map_err(|e| format!("{} : {e}", page.display()))?;
-        writes.push((page, html));
-    }
+    writes.push((readme.clone(), set_readme_version(&read(&readme)?, new)?));
     for (path, content) in &writes {
         fs::write(path, content).map_err(|e| format!("écriture de {} : {e}", path.display()))?;
     }
@@ -415,26 +337,6 @@ mod tests {
         assert_eq!(check_bump(v("0.0.56"), v("0.1.0")), Ok(()));
     }
 
-    #[test]
-    fn bumping_a_manual_page_changes_its_version_span() {
-        let page = "<p><span class=\"sub\">Manuel</span>\n<span class=\"version\">0.0.56</span></p>\
-                    <p>version 0.0.56 citée</p>";
-        assert_eq!(
-            set_manual_version(page, v("0.1.0")).unwrap(),
-            page.replace(">0.0.56<", ">0.1.0<")
-        );
-        // Une page en retard est remise à jour aussi.
-        let stale = page.replace(">0.0.56<", ">0.0.40<");
-        assert_eq!(
-            set_manual_version(&stale, v("0.1.0")).unwrap(),
-            page.replace(">0.0.56<", ">0.1.0<")
-        );
-        let err = set_manual_version("<p>rien</p>", v("0.1.0")).unwrap_err();
-        assert!(err.contains("<span class=\"version\">"), "{err}");
-        let twice = format!("{page}{page}");
-        assert!(set_manual_version(&twice, v("0.1.0")).is_err());
-    }
-
     /// `Cargo.lock` : deux paquets de l'espace de travail (`xtask` et
     /// `basalte-arch`), un paquet tiers et un paquet local étranger à
     /// l'espace de travail, tous deux à la même version que lui.
@@ -503,10 +405,8 @@ mod tests {
 
     /// Dépôt minimal dans un dossier temporaire.
     fn repository(name: &str) -> std::path::PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("basalte-xtask-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("galet-xtask-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("docs/manual")).unwrap();
         fs::create_dir_all(root.join("xtask")).unwrap();
         fs::write(root.join("Cargo.toml"), CARGO_TOML).unwrap();
         fs::write(
@@ -521,14 +421,6 @@ mod tests {
         .unwrap();
         fs::write(root.join("CHANGELOG.md"), "## 0.0.56\n").unwrap();
         fs::write(root.join("Cargo.lock"), CARGO_LOCK).unwrap();
-        for page in ["a.html", "b.html"] {
-            fs::write(
-                root.join("docs/manual").join(page),
-                "<span class=\"version\">0.0.56</span>",
-            )
-            .unwrap();
-        }
-        fs::write(root.join("docs/manual/style.css"), "/* 0.0.56 */").unwrap();
         root
     }
 
@@ -536,19 +428,13 @@ mod tests {
     fn bump_changes_every_handwritten_version_and_nothing_else() {
         let root = repository("bump");
         let written = bump(&root, "0.1.0").unwrap();
-        assert_eq!(written.len(), 5);
+        assert_eq!(written.len(), 3);
         let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
         assert_eq!(workspace_version(&read("Cargo.toml")), Ok(v("0.1.0")));
         assert_eq!(
             read("README.md"),
-            "**État : 0.1.0 — jalon.** x\n```text\nsilex 0.1.0\n```\n"
+            "**État : 0.1.0 — jalon.** x\n```text\nsilex 0.0.56\n```\n"
         );
-        for page in ["a.html", "b.html"] {
-            assert_eq!(
-                read(&format!("docs/manual/{page}")),
-                "<span class=\"version\">0.1.0</span>"
-            );
-        }
         assert_eq!(read("CHANGELOG.md"), "## 0.0.56\n");
         // Verrou : seul le paquet de l'espace de travail (`xtask`) change.
         assert_eq!(
@@ -558,7 +444,6 @@ mod tests {
                 "name = \"xtask\"\nversion = \"0.1.0\""
             )
         );
-        assert_eq!(read("docs/manual/style.css"), "/* 0.0.56 */");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -568,10 +453,10 @@ mod tests {
         let err = bump(&root, "0.0.56").unwrap_err();
         assert!(err.contains("supérieure"), "{err}");
         assert!(bump(&root, "x").is_err());
-        // Une page sans version : erreur, et aucun fichier changé.
-        fs::write(root.join("docs/manual/c.html"), "<p></p>").unwrap();
+        // Un README sans ligne d'état : erreur, et aucun fichier changé.
+        fs::write(root.join("README.md"), "# Galet\n").unwrap();
         let err = bump(&root, "0.1.0").unwrap_err();
-        assert!(err.contains("c.html"), "{err}");
+        assert!(err.contains("État"), "{err}");
         let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert_eq!(workspace_version(&cargo), Ok(v("0.0.56")));
         assert_eq!(
@@ -579,36 +464,13 @@ mod tests {
             CARGO_LOCK
         );
         // Un verrou sans le paquet d'un membre : erreur, rien d'écrit.
-        fs::remove_file(root.join("docs/manual/c.html")).unwrap();
+        fs::write(root.join("README.md"), "**État : 0.0.56 — jalon.** x\n").unwrap();
         fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
         let err = bump(&root, "0.1.0").unwrap_err();
         assert!(err.contains("xtask"), "{err}");
         let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert_eq!(workspace_version(&cargo), Ok(v("0.0.56")));
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn bumping_the_readme_changes_the_banner_of_its_sample_output() {
-        let readme = "**État : 0.0.56 — jalon.**\n\n```text\nBdsDxe: starting\nsilex 0.0.40\n\
-                      memory: 249 MiB usable\n```\nsilex 0.0.56 est cité ici.\n";
-        assert_eq!(
-            set_readme_banner(readme, v("0.1.0")).unwrap(),
-            readme.replace("silex 0.0.40\n", "silex 0.1.0\n")
-        );
-        let err = set_readme_banner("**État : 0.0.56 — x.**\n", v("0.1.0")).unwrap_err();
-        assert!(err.contains("silex X.Y.Z"), "{err}");
-        let twice = "silex 0.0.1\nsilex 0.0.2\n";
-        assert!(set_readme_banner(twice, v("0.1.0")).is_err());
-    }
-
-    #[test]
-    fn the_repository_readme_banner_is_the_workspace_version() {
-        let root = crate::check::workspace_root();
-        let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        let readme = fs::read_to_string(root.join("README.md")).unwrap();
-        let version = workspace_version(&cargo).unwrap();
-        assert_eq!(set_readme_banner(&readme, version), Ok(readme));
     }
 
     #[test]
@@ -628,7 +490,7 @@ mod tests {
         let root = crate::check::workspace_root();
         let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert!(
-            cargo.contains("\nrepository = \"https://github.com/yrbane/basalte\"\n"),
+            cargo.contains("\nrepository = \"https://github.com/yrbane/galet\"\n"),
             "{cargo}"
         );
         // La version minimale de Rust est celle de la chaîne figée.

@@ -1,0 +1,138 @@
+# Intégration continue de Galet : les étapes de `cargo xtask check`
+# réparties entre deux travaux — lints, tests de l'hôte et Miri ; scénarios
+# QEMU seuls sur leur machine, puis le scénario lent et le chargeur de
+# `cargo xtask dist`.
+#
+# NON EXÉCUTÉ À CE JOUR. Galet dépend des crates `basalte-*` du dépôt de
+# Basalte (dépendances git épinglées, `Cargo.toml`) et ses scénarios
+# démarrent le noyau de Basalte à la même révision (`cargo xtask kernel`
+# dans un clone). Les deux dépôts étant privés, une machine de GitHub ne
+# peut pas lire Basalte sans une clé de déploiement (clé SSH en lecture
+# seule sur `yrbane/basalte`, sa moitié privée dans un secret de Galet,
+# chargée par `webfactory/ssh-agent` ou `ssh-agent` avant cargo) ou sans
+# que Basalte devienne public. Aucune n'est créée : voir le README,
+# « Intégration continue ».
+#
+# Chaque commande ci-dessous est celle de `check`, mot pour mot, dossier
+# cible `target` : le test `the_ci_workflow_runs_every_step_of_check` de
+# xtask échoue si une étape de `check` manque ici.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Une nouvelle poussée sur la même branche annule l'exécution en cours,
+# devenue sans objet ; l'exécution d'un tag va toujours à son terme.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Cargo lit les dépendances git par le client git (clé SSH de l'agent).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # QEMU émulé (sans KVM) est lent sur une machine hébergée : délai large.
+  GALET_TEST_TIMEOUT: "300"
+  # Nightly figé de Miri : la constante `MIRI_TOOLCHAIN` de
+  # xtask/src/check.rs, qu'un test de xtask compare à cette ligne.
+  MIRI_TOOLCHAIN: nightly-2026-12-06
+
+jobs:
+  lints:
+    name: fmt, clippy, tests de l'hôte, Miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Chaîne Rust de rust-toolchain.toml et nightly de Miri
+        run: |
+          rustup toolchain install
+          rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
+          cargo "+$MIRI_TOOLCHAIN" miri setup
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-lints-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy-host
+        run: cargo clippy --locked --target-dir target --workspace --all-targets -- -D warnings
+      - name: test-host
+        run: cargo test --locked --target-dir target </dev/null
+      - name: miri-bootmenu
+        run: cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p galet-bootmenu </dev/null
+      - name: clippy-boot
+        run: cargo clippy --locked --target-dir target -p galet --target x86_64-unknown-uefi -- -D warnings
+      - name: clippy-testos
+        run: cargo clippy --locked --target-dir target -p galet-testos --target x86_64-unknown-uefi -- -D warnings
+
+  qemu:
+    name: scénarios QEMU, scénario lent, cargo xtask dist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: QEMU et OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          ls -l /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+
+      - name: KVM s'il est offert, émulation sinon
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+              | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+          if [ -w /dev/kvm ]; then
+            echo "KVM utilisable"
+          else
+            echo "KVM absent : émulation (TCG)"
+            echo "GALET_NO_KVM=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Chaîne Rust de rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup show
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-qemu-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: qemu-test
+        run: cargo run --locked --target-dir target -p xtask -- test </dev/null
+
+      # Le seul scénario lent (environ 6 minutes, presque toutes à attendre),
+      # que `check` ne lance pas.
+      - name: scénario lent watchdog
+        run: cargo xtask test watchdog </dev/null
+
+      - name: cargo xtask dist
+        run: cargo xtask dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galet-bootx64
+          path: target/dist/galet-*/BOOTX64.EFI
+          if-no-files-found: error

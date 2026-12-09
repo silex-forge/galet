@@ -1,5 +1,5 @@
 [package]
-name = "basalte-bootmenu"
+name = "galet-bootmenu"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,8 @@ publish = false
 workspace = true
 
 [features]
-# Module `testos` : conventions de l'application de test `basalte-testos`
+# Module `testos` : conventions de l'application de test `galet-testos`
 # partagées avec le banc de test, et leurs aides (`other_partition`).
-# Activé par `basalte-testos` et `xtask` seulement : le chargeur compile la
+# Activé par `galet-testos` et `xtask` seulement : le chargeur compile la
 # crate sans lui.
 testos = []

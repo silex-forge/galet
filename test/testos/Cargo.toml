@@ -1,5 +1,5 @@
 [package]
-name = "basalte-testos"
+name = "galet-testos"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,14 +9,14 @@ description = "Application UEFI de test jouant « l'autre système » pour le me
 publish = false
 
 [[bin]]
-name = "basalte-testos"
+name = "galet-testos"
 path = "src/main.rs"
 # Application UEFI autonome : pas de banc de test de l'hôte.
 test = false
 bench = false
 
 [features]
-# Inscription avec les données optionnelles `basalte-testos-return` : lancé
+# Inscription avec les données optionnelles `galet-testos-return` : lancé
 # par le menu, testos rend alors la main au lieu d'arrêter QEMU, en
 # laissant la console en jaune sur bleu (scénario `returns`).
 register-return = []
@@ -29,7 +29,7 @@ register-large-bootorder = []
 # celle de Silex (le menu doit la cacher), l'autre sur une partition à la
 # signature forgée (le menu doit la proposer) ; scénario `self-entries`.
 register-self-entries = []
-# Inscription avec les données optionnelles `basalte-testos-disconnect` :
+# Inscription avec les données optionnelles `galet-testos-disconnect` :
 # lancé par le menu, testos déconnecte les pilotes de son volume puis rend
 # la main ; relancé, il n'est trouvé qu'après la connexion de tous les
 # contrôleurs par le chargeur (scénario `reconnect`).
@@ -49,8 +49,8 @@ register-file-only = []
 register-no-options = []
 
 [dependencies]
-basalte-arch = { path = "../../lib/arch" }
-basalte-bootmenu = { path = "../../lib/bootmenu", features = ["testos"] }
+basalte-arch = { workspace = true }
+galet-bootmenu = { path = "../../lib/bootmenu", features = ["testos"] }
 uefi = { version = "0.42.0", default-features = false }
 
 [lints]

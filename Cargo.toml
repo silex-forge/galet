@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "xtask",
+    "boot",
+    "lib/bootmenu",
+    "test/testos",
+]
+default-members = ["xtask", "lib/bootmenu"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yrbane/galet"
+rust-version = "1.96"
+
+# Le protocole de démarrage est défini par le noyau : ces crates viennent du
+# dépôt de Basalte, à une révision épinglée. Changer de révision : voir le
+# README (« Mettre à jour la révision de Basalte »).
+[workspace.dependencies]
+basalte-arch = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
+basalte-boot-info = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
+basalte-elf = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
+basalte-paging = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
+basalte-tsc = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# Le chargeur n'a pas de mécanisme de déroulement de pile. `cargo test`
+# ignore ce réglage : les bancs de test de l'hôte déroulent toujours.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

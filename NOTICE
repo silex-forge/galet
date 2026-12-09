@@ -1,10 +1,13 @@
-Basalte
-Copyright (c) les auteurs de Basalte — MIT OR Apache-2.0
+Galet
+Copyright (c) les auteurs de Galet — MIT OR Apache-2.0
 (voir LICENSE-MIT et LICENSE-APACHE)
 
-Basalte est le noyau du système Silex (https://github.com/yrbane/silex).
+Galet est le chargeur de démarrage du système Silex
+(https://github.com/yrbane/silex) ; il démarre Basalte, le noyau de Silex
+(https://github.com/yrbane/basalte), dont il reprend les crates du
+protocole de démarrage. Son code vient du dépôt de Basalte, historique
+compris.
 
-Ce dépôt ne contient aucune ressource tierce. Les ressources tierces de
-la conception du bureau (icônes, polices) sont dans le dépôt Silex, avec
-leurs mentions. Dépendances Rust, origine et versions :
-docs/dependencies.md.
+Ce dépôt ne contient aucune ressource tierce. Dépendances Rust : la crate
+`uefi` (MIT OR Apache-2.0, crates.io) et les crates `basalte-*` du dépôt
+de Basalte (MIT OR Apache-2.0).

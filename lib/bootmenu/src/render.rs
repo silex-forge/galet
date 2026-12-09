@@ -108,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_lists_basalte_then_the_other_entries_with_the_countdown() {
+    fn menu_lists_silex_then_the_other_entries_with_the_countdown() {
         let menu = Menu::new(2, 30);
         assert_eq!(
             rendered(&menu, &["Silex test OS"]),
