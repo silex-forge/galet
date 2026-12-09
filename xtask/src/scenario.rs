@@ -513,6 +513,12 @@ pub const ENTRY_OK: &str = "entry: ok";
 /// Ligne écrite juste avant la première sortie vers `init` (jalon 1.5) :
 /// millisecondes depuis l'entrée du noyau.
 pub const INIT_ENTERED: &str = "user: init entered at ";
+/// Ligne du noyau quand `init` a fini autrement qu'en code 0 (code non
+/// nul ou faute).
+pub const INIT_EXITED: &str = "kernel: init exited";
+/// Ligne du noyau au premier repos sans fil prêt ni échéance : état final
+/// sain de l'archive `dist` (scénario `dist-boot`).
+pub const KERNEL_IDLE: &str = "kernel: idle, every thread waiting without deadline";
 /// Ligne écrite par l'`init` de test par `debug_write` (jalon 1.5) : il
 /// tourne à l'anneau 3 dans son espace, et ses appels système sont servis.
 pub const INIT_HELLO: &str = "init: started";
@@ -2298,6 +2304,34 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "dist-boot",
+            purpose: "l'ESP de cargo xtask dist (noyau sans appel de développement, init de distribution) démarre et finit au repos, sans échec",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::Dist,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                contains(CAPS_OK),
+                contains(ENTRY_OK),
+                contains(INIT_ENTERED),
+                contains(KERNEL_IDLE),
+            ],
+            // Jamais fini : QEMU est tué `GRACE` après le repos annoncé, et
+            // rien ne doit suivre (`init` qui sortirait de son attente).
+            exit_code: None,
+            forbids_before_input: &[],
+            forbids: vec![TEST_KERNEL_LINE, INIT_EXITED, "panic:", "FAILED", "init:"],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
             kernel_features: &[],
@@ -2336,8 +2370,12 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
 pub fn variants(selected: &[Scenario]) -> Vec<Variant> {
     let mut variants: Vec<Variant> = Vec::new();
     for scenario in selected {
-        if scenario.kernel_image != KernelImage::Garbage {
-            variants.push(Variant::new(Package::Kernel, scenario.kernel_features));
+        match scenario.kernel_image {
+            KernelImage::Garbage => {}
+            KernelImage::Dist => {
+                variants.push(Variant::new(Package::DistKernel, scenario.kernel_features));
+            }
+            _ => variants.push(Variant::new(Package::Kernel, scenario.kernel_features)),
         }
         variants.push(Variant::new(Package::Boot, scenario.boot_features));
         if let Some(testos) = scenario.testos {
@@ -2970,6 +3008,39 @@ mod tests {
             .unwrap()
     }
 
+    /// L'archive `dist` ne doit jamais démarrer en échec : son `init` de
+    /// test (`init exited`), une marque de noyau de test, une ligne d'`init`
+    /// ou une panique font échouer `dist-boot` ; le repos annoncé le fait
+    /// réussir.
+    #[test]
+    fn dist_boot_runs_the_dist_kernel_and_ends_resting() {
+        let s = named("dist-boot");
+        assert_eq!(s.kernel_image, KernelImage::Dist);
+        assert!(s.kernel_features.is_empty() && s.boot_features.is_empty());
+        assert!(
+            variants(std::slice::from_ref(&s)).contains(&Variant::new(Package::DistKernel, &[]))
+        );
+        assert!(!variants(std::slice::from_ref(&s)).contains(&Variant::new(Package::Kernel, &[])));
+        let ok = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n\
+                  kernel: idle, every thread waiting without deadline\n";
+        assert!(verdict(&s, ok, &RunEnd::Matched, &[]).is_ok());
+        let test_init = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n\
+                         kernel: init exited (code 0xffffff01)\n";
+        assert!(verdict(&s, test_init, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+        for bad in [
+            "boot: test kernel\n",
+            "init: started\n",
+            "panic: x\n",
+            "kernel: init exited (code 0xd1570005)\n",
+        ] {
+            let out = format!("{bad}{ok}");
+            assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_err(), "{bad}");
+        }
+        // Sans le repos annoncé : échec.
+        let unfinished = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n";
+        assert!(verdict(&s, unfinished, &RunEnd::TimedOut, &[]).is_err());
+    }
+
     #[test]
     fn all_of_needs_every_text_on_one_line() {
         let e = [Expect::AllOf(vec!["a".to_string(), "b".to_string()])];
@@ -3182,6 +3253,7 @@ mod tests {
                 "bench-flat",
                 "budget-flat",
                 "big-memory",
+                "dist-boot",
                 "watchdog"
             ]
         );

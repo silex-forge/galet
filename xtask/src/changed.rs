@@ -15,16 +15,19 @@ pub const TESTOS: &str = "silex-testos";
 pub const USER_SYS: &str = "silex-sys";
 /// `init` de test, dans l'image de démarrage.
 pub const USER_INIT: &str = "silex-init";
+/// `init` de l'archive `dist`, dans son image de démarrage.
+pub const USER_DIST_INIT: &str = "silex-dist-init";
 /// Paquet de l'outillage (le banc de test QEMU compris).
 pub const XTASK: &str = "xtask";
 
 /// Dossiers des crates de l'espace de travail hors `lib/*`.
-const BINARY_DIRS: [&str; 6] = [
+const BINARY_DIRS: [&str; 7] = [
     "kernel",
     "boot",
     "test/testos",
     "user/sys",
     "user/init",
+    "user/dist-init",
     "xtask",
 ];
 
@@ -204,13 +207,23 @@ pub fn plan(changed: &[String], members: &[Member]) -> Plan {
         host,
         miri,
         // Les programmes sont vérifiés avec le noyau (même cible).
-        clippy_kernel: [KERNEL, USER_SYS, USER_INIT].iter().any(|n| is_touched(n)),
+        clippy_kernel: [KERNEL, USER_SYS, USER_INIT, USER_DIST_INIT]
+            .iter()
+            .any(|n| is_touched(n)),
         clippy_boot: is_touched(BOOT),
         clippy_testos: is_touched(TESTOS),
         docs: changed.iter().any(|p| is_under(p, "docs/manual")),
-        qemu: [KERNEL, BOOT, TESTOS, USER_SYS, USER_INIT, XTASK]
-            .iter()
-            .any(|n| is_touched(n)),
+        qemu: [
+            KERNEL,
+            BOOT,
+            TESTOS,
+            USER_SYS,
+            USER_INIT,
+            USER_DIST_INIT,
+            XTASK,
+        ]
+        .iter()
+        .any(|n| is_touched(n)),
     }
 }
 

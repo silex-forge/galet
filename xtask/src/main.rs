@@ -377,8 +377,10 @@ fn list_lines(all: &[Scenario]) -> Vec<String> {
 /// qu'aucun ne démarre (`build_variants`).
 struct Artifacts {
     built: Vec<(Variant, Vec<u8>)>,
-    /// Image de démarrage, la même pour tous les scénarios.
+    /// Image de démarrage, la même pour tous les scénarios sauf `dist-boot`.
     image: Vec<u8>,
+    /// Image de démarrage de `dist` (`KernelImage::Dist`).
+    dist_image: Vec<u8>,
 }
 
 impl Artifacts {
@@ -401,6 +403,8 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
     let start = Instant::now();
     let image =
         build::build_boot_image(false).map_err(|e| vec![format!("image de démarrage : {e}")])?;
+    let dist_image = build::build_dist_boot_image(false)
+        .map_err(|e| vec![format!("image de démarrage de dist : {e}")])?;
     let chains = build::build_chains(&build::target_dir(), variants);
     let flags = vec![(false, false); chains.len()];
     let build_chain = |chain: &Vec<Variant>| {
@@ -434,7 +438,11 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
         variants.len(),
         timing::seconds(start.elapsed())
     );
-    Ok(Artifacts { built, image })
+    Ok(Artifacts {
+        built,
+        image,
+        dist_image,
+    })
 }
 
 /// Exécute un scénario et rend son verdict (avec la sortie en cas d'échec).
@@ -461,18 +469,17 @@ fn run_scenario(
     let kernel = match scenario.kernel_image {
         // Pas un ELF : aucun noyau compilé n'y entre.
         KernelImage::Garbage => &[][..],
+        KernelImage::Dist => artifacts.get(Package::DistKernel, scenario.kernel_features)?,
         _ => artifacts.get(Package::Kernel, scenario.kernel_features)?,
     };
+    let image = if scenario.kernel_image == KernelImage::Dist {
+        &artifacts.dist_image
+    } else {
+        &artifacts.image
+    };
     let esp_dir = scenario_esp_dir(&target, scenario);
-    let esp = build::assemble_esp(
-        &esp_dir,
-        boot,
-        kernel,
-        scenario.kernel_image,
-        &artifacts.image,
-        testos,
-    )
-    .map_err(|e| e.to_string())?;
+    let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, image, testos)
+        .map_err(|e| e.to_string())?;
     let cmd = qemu_command(
         settings,
         &firmware,
@@ -624,7 +631,7 @@ fn dist() -> io::Result<()> {
     refuse_dirty_tree(&root).map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let boot = build::build_boot(&[])?;
     let kernel = build::build_release_kernel()?;
-    let image = build::build_boot_image(true)?;
+    let image = build::build_dist_boot_image(true)?;
     let dist_dir = build::target_dir().join("dist");
     let esp = build::assemble_esp(
         &dist_dir.join("esp"),
@@ -640,6 +647,7 @@ fn dist() -> io::Result<()> {
         .and_then(|()| build::verify_anonymous("silex/boot.img", &image))
         .and_then(|()| build::verify_not_test_build("EFI/BOOT/BOOTX64.EFI", &boot))
         .and_then(|()| build::verify_not_test_build("silex/kernel.elf", &kernel))
+        .and_then(|()| build::verify_not_test_build("silex/boot.img", &image))
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
     build::create_archive(&archive, &esp, &root, build::head_commit_time())?;

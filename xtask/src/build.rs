@@ -178,7 +178,7 @@ pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
         .any(|w| w == TEST_BUILD_MARKER)
     {
         return Err(io::Error::other(format!(
-            "{name} est compilé avec une fonctionnalité de test (selftest-*, bench, test-kpti-on, test-kpti-off, debug-syscalls)"
+            "{name} est compilé avec une fonctionnalité de test (selftest-*, bench, test-kpti-on, test-kpti-off, debug-syscalls) ou contient l'init de test"
         )));
     }
     Ok(())
@@ -199,13 +199,15 @@ pub enum Package {
     Kernel,
     Boot,
     Testos,
+    /// Le noyau de `dist` : sans [`DEBUG_SYSCALLS`] (scénario `dist-boot`).
+    DistKernel,
 }
 
 impl Package {
     /// Nom du paquet Cargo.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Kernel => crate::changed::KERNEL,
+            Self::Kernel | Self::DistKernel => crate::changed::KERNEL,
             Self::Boot => crate::changed::BOOT,
             Self::Testos => crate::changed::TESTOS,
         }
@@ -264,10 +266,13 @@ impl Variant {
         Self { package, features }
     }
 
-    /// Nom lisible : `silex-kernel`, ou `silex-boot (selftest, …)`.
+    /// Nom lisible : `silex-kernel`, `silex-kernel (dist)`, ou
+    /// `silex-boot (selftest, …)`.
     pub fn describe(&self) -> String {
         let package = self.package.name();
-        if self.features.is_empty() {
+        if self.package == Package::DistKernel {
+            format!("{package} (dist)")
+        } else if self.features.is_empty() {
             package.to_string()
         } else {
             format!("{package} ({})", self.features.join(", "))
@@ -345,7 +350,7 @@ fn cargo_build(
     output: CargoOutput,
 ) -> io::Result<Vec<u8>> {
     let dir = match package {
-        Package::Kernel => "kernel",
+        Package::Kernel | Package::DistKernel => "kernel",
         Package::Boot => "boot",
         Package::Testos => "test/testos",
     };
@@ -437,17 +442,35 @@ fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
     )
 }
 
-/// Compile les programmes (`USER_PROGRAMS`, dans `target/user` : leurs
-/// drapeaux diffèrent de ceux du noyau), vérifie chacun comme le noyau le
-/// fera (`silex_elf::pie::Pie::parse`) et rend l'image de démarrage
-/// (`silex-bootimg`).
+/// `init` de l'archive `dist` : (paquet, binaire), placé dans l'image sous
+/// le nom `init`. Sans appel de développement : il ne fait que vérifier
+/// sans écrire, puis attendre.
+pub const DIST_INIT: (&str, &str) = ("silex-dist-init", "dist-init");
+
+/// Image de démarrage des scénarios, de `run` et de `build` : les
+/// programmes de test (`USER_PROGRAMS`, chacun sous le nom de son binaire).
 pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
+    let [(package, binary)] = USER_PROGRAMS;
+    build_image(&[(package, binary, binary)], shown)
+}
+
+/// Image de démarrage de `dist` (et du scénario `dist-boot`) : le seul
+/// [`DIST_INIT`], sous le nom `init`.
+pub fn build_dist_boot_image(shown: bool) -> io::Result<Vec<u8>> {
+    build_image(&[(DIST_INIT.0, DIST_INIT.1, "init")], shown)
+}
+
+/// Compile les programmes `programs` (paquet, binaire, nom dans l'image ;
+/// dans `target/user` : leurs drapeaux diffèrent de ceux du noyau),
+/// vérifie chacun comme le noyau le fera (`silex_elf::pie::Pie::parse`) et
+/// rend l'image de démarrage (`silex-bootimg`).
+fn build_image(programs: &[(&str, &str, &'static str)], shown: bool) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = user_rustflags(encoded.as_deref(), plain.as_deref());
     let target_dir = target_dir().join("user");
-    let mut programs = Vec::new();
-    for (package, binary) in USER_PROGRAMS {
+    let mut built = Vec::new();
+    for &(package, binary, name) in programs {
         let mut cmd = cargo_build_command(
             package,
             KERNEL_TARGET,
@@ -475,9 +498,9 @@ pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
         let bytes = fs::read(artifact_path(&target_dir, KERNEL_TARGET, binary))?;
         silex_elf::pie::Pie::parse(&bytes)
             .map_err(|e| io::Error::other(format!("{binary} refusé : {e}")))?;
-        programs.push((binary, bytes));
+        built.push((name, bytes));
     }
-    boot_image(&programs)
+    boot_image(&built)
 }
 
 /// Image de démarrage des programmes `programs` (nom, octets).
@@ -534,6 +557,7 @@ pub fn build_variant(variant: &Variant) -> io::Result<Vec<u8>> {
     let output = CargoOutput::Captured;
     match variant.package {
         Package::Kernel => kernel(&variant.features, output),
+        Package::DistKernel => kernel_with(&variant.features, output),
         Package::Boot => boot(&variant.features, output),
         Package::Testos => testos(&variant.features, output),
     }
@@ -585,6 +609,10 @@ pub enum KernelImage {
     /// Le noyau compilé, image de démarrage valide dont `init` est 64
     /// octets `0xAA` (pas un ELF), pour éprouver la vérification d'`init`.
     InvalidInit,
+    /// Le noyau de `dist` (sans appel de développement), tel quel, avec
+    /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
+    /// démarre l'archive (scénario `dist-boot`).
+    Dist,
 }
 
 /// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
@@ -642,9 +670,10 @@ pub fn make_last_load_segment_executable(elf: &[u8]) -> Option<Vec<u8>> {
 /// Contenu de `silex/kernel.elf` pour `image`, à partir du noyau compilé.
 fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
     match image {
-        KernelImage::Built | KernelImage::CorruptBootImage | KernelImage::InvalidInit => {
-            Ok(kernel.to_vec())
-        }
+        KernelImage::Built
+        | KernelImage::CorruptBootImage
+        | KernelImage::InvalidInit
+        | KernelImage::Dist => Ok(kernel.to_vec()),
         KernelImage::Garbage => Ok(vec![0xAA; 64]),
         KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
             .ok_or_else(|| {
