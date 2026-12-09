@@ -220,6 +220,11 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::random_interleavings_with_a_crowd_keep_held_bits_moving_to_live_waiters",
         label: "crowd",
     },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::messages::random_exchanges_keep_queues_reply_slots_and_the_wheel_consistent",
+        label: "exchange",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
@@ -1448,11 +1453,13 @@ mod tests {
         // l'autre, avec `--skip`, le reprendrait) : il est cherché dans son
         // fichier.
         for alone in MIRI_ALONE {
-            // `<module>::tests::<nom>`, ou `tests::<nom>` pour un fichier
-            // `tests.rs` à la racine du paquet (`silex-cap`).
+            // `<module>::tests::<nom>`, `tests::<nom>` pour un fichier
+            // `tests.rs` à la racine du paquet (`silex-cap`), ou
+            // `tests::<sous-module>::<nom>` pour `tests/<sous-module>.rs`.
             let (module, name) = match alone.test.split("::").collect::<Vec<_>>()[..] {
-                [module, "tests", name] => (module, name),
-                ["tests", name] => ("tests", name),
+                [module, "tests", name] => (module.to_string(), name),
+                ["tests", name] => ("tests".to_string(), name),
+                ["tests", sub, name] => (format!("tests/{sub}"), name),
                 _ => panic!("{} : <module>::tests::<nom> attendu", alone.test),
             };
             let file = workspace_root()
