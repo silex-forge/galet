@@ -1615,6 +1615,18 @@ mod tests {
         }
     }
 
+    /// Re-relecture du jalon 1.5 (noyau, N2) : la boucle de purge de
+    /// l'historique des branches est sur les deux chemins d'entrée depuis
+    /// l'anneau 3, commun et piles de secours (NMI venue de l'anneau 3).
+    #[test]
+    fn the_branch_history_loop_is_on_both_entry_paths() {
+        // `mov eax, 5 ; jmp +1 ; nop ; sub eax, 1` : cœur de la boucle.
+        const LOOP: [u8; 11] = [0xB8, 5, 0, 0, 0, 0xEB, 0x01, 0x90, 0x83, 0xE8, 0x01];
+        let bytes = build_kernel(&[]).unwrap();
+        let count = bytes.windows(LOOP.len()).filter(|w| *w == LOOP).count();
+        assert_eq!(count, 2, "boucle de purge par chemin d'entrée");
+    }
+
     /// Compile le noyau : lent la première fois.
     #[test]
     fn kernel_elf_is_well_formed() {

@@ -16,50 +16,53 @@ test = false
 bench = false
 
 [features]
+# Marque `SILEX-TEST-BUILD` dans le chargeur, que `cargo xtask dist` refuse :
+# impliquée par chaque fonctionnalité de test (comme pour le noyau).
+test-build = []
 # Bilan des pages après un échec du chargement (scénario `lowhalf-segment`) :
 # `boot: freed` si le chargeur a tout rendu, `boot: LEAKED <n> pages` sinon.
-selftest = []
+selftest = ["test-build"]
 # CR4 vu par la décision du mode de pagination marqué LA57 (pagination à
 # 5 niveaux), pour éprouver le refus `unsupported paging mode` sous QEMU,
 # dont l'OVMF n'active jamais LA57 (scénario `la57`).
-selftest-la57 = []
+selftest-la57 = ["test-build"]
 # EDX de la feuille CPUID 0x8000_0001 vu par la décision « NX disponible »
 # privé du bit NX, pour éprouver le refus `unsupported CPU: no NX` sous
 # QEMU, dont le processeur virtuel offre toujours NX (scénario `no-nx`).
-selftest-no-nx = []
+selftest-no-nx = ["test-build"]
 # Attente de 2 s avant le premier affichage du menu (avant que les
 # touches en attente ne soient jetées) : les touches que le banc de test
 # envoie dès que le micrologiciel lance le chargeur sont arrivées, comme
 # celles frappées pendant le démarrage d'une vraie machine (scénario
 # `early-keys`). Seul le moment change, pas la décision.
-selftest-early-keys = []
+selftest-early-keys = ["test-build"]
 # Capacité du tableau des régions réduite à `SELFTEST_REGION_CAPACITY`, bien
 # moins que les entrées d'une carte OVMF : le noyau reçoit une carte
 # tronquée et l'annonce (`memory: map truncated`, scénario `truncate`).
-selftest-truncate = []
+selftest-truncate = ["test-build"]
 # Première région `Usable` de la carte finale donnée pour non projetée à la
 # décision du déclassement : le noyau la reçoit `Reserved` avec le drapeau
 # `BOOT_INFO_UNMAPPED_RESERVED` et l'annonce (`memory: unmapped regions
 # reserved`, scénario `unmapped`).
-selftest-unmapped = []
+selftest-unmapped = ["test-build"]
 # Table racine du noyau donnée pour hors de la projection physique au
 # contrôle final avant le passage de relais : le chargement est refusé
 # (`kernel memory outside the physical mapping`, scénario
 # `outside-physmap`). Seule l'entrée du contrôle change, pas le refus.
-selftest-outside-physmap = []
+selftest-outside-physmap = ["test-build"]
 # Régions ACPI (récupérables et NVS) de la carte données pour `Reserved` :
 # hors de la projection physique, les tables ACPI ne sont lisibles par le
 # noyau qu'à travers sa fenêtre temporaire, comme sur une machine dont le
 # micrologiciel les laisse en mémoire réservée (scénario `acpi-reserved`).
-selftest-acpi-reserved = []
+selftest-acpi-reserved = ["test-build"]
 # Image de démarrage annoncée sur la page du `BootInfo` (mémoire `Loader`
 # elle aussi) : le noyau la refuse (`boot image: overlaps the boot info`,
 # scénario `bootimg-over-bootinfo`).
-selftest-bootimg-over-bootinfo = []
+selftest-bootimg-over-bootinfo = ["test-build"]
 # Image de démarrage annoncée sur la table racine du noyau : le noyau la
 # refuse (`boot image: overlaps the kernel page tables`, scénario
 # `bootimg-over-tables`).
-selftest-bootimg-over-tables = []
+selftest-bootimg-over-tables = ["test-build"]
 
 [dependencies]
 silex-arch = { path = "../lib/arch" }

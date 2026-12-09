@@ -638,6 +638,7 @@ fn dist() -> io::Result<()> {
         .and_then(|()| build::verify_anonymous("EFI/BOOT/BOOTX64.EFI", &boot))
         .and_then(|()| build::verify_anonymous("silex/kernel.elf", &kernel))
         .and_then(|()| build::verify_anonymous("silex/boot.img", &image))
+        .and_then(|()| build::verify_not_test_build("EFI/BOOT/BOOTX64.EFI", &boot))
         .and_then(|()| build::verify_not_test_build("silex/kernel.elf", &kernel))
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
     let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
@@ -700,7 +701,19 @@ mod tests {
     /// `dist` (`bench` et les `selftest-*` n'en avaient pas).
     #[test]
     fn every_kernel_feature_implies_the_test_build_marker() {
-        let manifest = include_str!("../../kernel/Cargo.toml");
+        every_feature_implies_test_build(include_str!("../../kernel/Cargo.toml"), 20);
+    }
+
+    /// Re-relecture du jalon 1.5 (remarque) : le chargeur a sa marque aussi,
+    /// que chacune de ses fonctionnalités `selftest*` implique.
+    #[test]
+    fn every_loader_feature_implies_the_test_build_marker() {
+        every_feature_implies_test_build(include_str!("../../boot/Cargo.toml"), 9);
+    }
+
+    /// Chaque fonctionnalité du manifeste `manifest` (plus de `min`)
+    /// implique `test-build`.
+    fn every_feature_implies_test_build(manifest: &str, min: usize) {
         let features = manifest
             .split("[features]")
             .nth(1)
@@ -723,7 +736,7 @@ mod tests {
                 name.trim()
             );
         }
-        assert!(seen > 20, "{seen} fonctionnalités lues");
+        assert!(seen > min, "{seen} fonctionnalités lues");
     }
 
     #[test]

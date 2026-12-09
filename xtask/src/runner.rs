@@ -119,13 +119,34 @@ impl Input {
     }
 }
 
+/// Délai laissé à un processus dont l'entrée standard est fermée pour
+/// finir ([`run_with_timeout`]).
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// Le processus `child` finit-il dans `grace` ? Il n'est pas récolté
+/// (`try_wait` garde son statut pour l'appel suivant).
+fn exits_within(child: &mut std::process::Child, grace: Duration) -> io::Result<bool> {
+    let end = Instant::now() + grace;
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(true);
+        }
+        if Instant::now() >= end {
+            return Ok(false);
+        }
+        thread::sleep(POLL);
+    }
+}
+
 /// Lance `cmd` (erreur héritée, sortie capturée ligne à ligne). `watch`
 /// reçoit chaque ligne une seule fois, dans l'ordre (la sortie cumulée n'est
 /// jamais relue) et décide de la suite ([`Watch`]). Les textes de `input`
 /// sont écrits dans l'ordre sur l'entrée standard, chacun une fois, `wait`
 /// après l'apparition de son déclencheur dans une ligne reçue depuis l'envoi
 /// du précédent ; sans `input`, l'entrée standard est nulle. Si une écriture
-/// échoue, le processus est tué et l'erreur contient la sortie recueillie.
+/// échoue alors que le processus finit (dans [`EXIT_GRACE`]), les envois
+/// restants sont abandonnés et sa fin rendue ; sinon il est tué et
+/// l'erreur contient la sortie recueillie.
 /// Renvoie la raison de l'arrêt, la sortie capturée et la place de chaque
 /// envoi dans cette sortie.
 pub fn run_with_timeout(
@@ -249,6 +270,13 @@ pub fn run_with_timeout(
                 pipe.flush()
             });
             if let Err(err) = written {
+                // Processus fini entre-temps (QEMU arrêté par le système
+                // pendant qu'un envoi différé attendait) : plus rien à
+                // envoyer, sa fin est lue comme toute autre.
+                if exits_within(&mut child, EXIT_GRACE)? {
+                    pending_input.by_ref().for_each(drop);
+                    continue;
+                }
                 kill_and_drain(&mut child, &rx, &mut output, &mut stamps)?;
                 return Err(io::Error::new(
                     err.kind(),
@@ -446,6 +474,25 @@ mod tests {
         assert!(message.contains("entrée"), "{message}");
         assert!(message.contains("ready"), "{message}");
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Un envoi différé qui trouve le processus fini (QEMU arrêté par le
+    /// système après la NMI réussie de `nmi-user`) n'est pas une erreur :
+    /// la fin du processus est rendue.
+    #[test]
+    fn an_input_due_after_the_child_exited_is_dropped() {
+        let Run { end, output, .. } = run_with_timeout(
+            sh("exec 0<&-; echo ready; sleep 0.5; exit 3"),
+            Duration::from_secs(30),
+            &[
+                Input::on("ready", "a").after_waiting(Duration::from_millis(300)),
+                Input::on("", "b"),
+            ],
+            &mut |_| Watch::Continue,
+        )
+        .unwrap();
+        assert_eq!(end, RunEnd::Exited(3));
+        assert_eq!(output, "ready\n");
     }
 
     #[test]

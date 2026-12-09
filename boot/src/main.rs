@@ -77,6 +77,13 @@ impl From<MapError> for BootError {
     }
 }
 
+/// Marque d'un chargeur de test (`xtask`, `TEST_BUILD_MARKER`) : `dist`
+/// refuse tout chargeur qui la porte. Chaque fonctionnalité `selftest*`
+/// implique `test-build`.
+#[cfg(feature = "test-build")]
+#[used]
+static TEST_BUILD: [u8; 29] = *b"SILEX-TEST-BUILD: test loader";
+
 #[entry]
 fn main() -> Status {
     menu::run(env!("CARGO_PKG_VERSION"));
@@ -109,6 +116,11 @@ fn boot() -> Result<Infallible, BootError> {
         return Err(BootError::NoExecuteUnsupported);
     }
     let file = load::read_kernel_file()?;
+    // Noyau compilé avec une fonctionnalité de test (autotests, appels de
+    // développement) : annoncé, jamais celui d'une archive de `dist`.
+    if silex_boot_info::is_test_build(file.bytes()) {
+        println!("boot: test kernel");
+    }
     let elf = ElfFile::parse(file.bytes()).map_err(BootError::Elf)?;
 
     // Déclaré avant le `Mapper` : détruit après lui, il rend toutes les
