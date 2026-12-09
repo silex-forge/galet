@@ -698,6 +698,7 @@ pub fn check_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), S
     if !kvm || !scenario.expects.contains(&BENCH_LINE) {
         return Ok(());
     }
+    check_boot_time(output)?;
     let [call, thread, process] = BENCH_BOUNDS_KVM.map(|b| b - 1);
     check_bounds(
         output,
@@ -708,6 +709,29 @@ pub fn check_bench(scenario: &Scenario, output: &str, kvm: bool) -> Result<(), S
             (" ns, process switch ", "changement de processus", process),
         ],
     )
+}
+
+/// Borne du démarrage sous KVM (ms, exclue) : la cible de la conception,
+/// moins de 100 ms de l'entrée du noyau au premier processus. Relevé en
+/// 0.5.2 (5 lancements) : 55 à 56 ms (144 à 145 ms en 0.5.0, dont 100 ms
+/// de contrôle de la minuterie). Vérifiée par les bancs, exécutés seuls ;
+/// sans KVM, elle n'est pas une cible (83 à 84 ms relevés).
+pub const BOOT_BOUND_KVM_MS: u64 = 100;
+
+/// Contrôle de `user: init entered at <n> ms` sous KVM : `n` <
+/// [`BOOT_BOUND_KVM_MS`].
+fn check_boot_time(output: &str) -> Result<(), String> {
+    let line = output
+        .lines()
+        .find(|l| l.contains(INIT_ENTERED))
+        .ok_or_else(|| format!("ligne « {INIT_ENTERED} » absente"))?;
+    match number_after(line, INIT_ENTERED) {
+        Some(ms) if ms < BOOT_BOUND_KVM_MS => Ok(()),
+        Some(ms) => Err(format!(
+            "démarrage : {ms} ms jusqu'au premier processus, au-delà de la cible de {BOOT_BOUND_KVM_MS} ms sous KVM"
+        )),
+        None => Err(format!("temps de démarrage illisible : « {line} »")),
+    }
 }
 
 /// Contrôle de la première ligne de `output` contenant `marker` : chaque
@@ -3307,12 +3331,23 @@ mod tests {
         // changements sous 2 et 3 µs), bornes comprises exclues.
         for name in ["bench", "bench-kpti", "bench-flat"] {
             let s = named(name);
-            let out = |c, t, p| format!("init: started\n{}\n", line(c, t, p));
+            let at = |ms: u64| format!("user: init entered at {ms} ms\ninit: started\n");
+            let out = |c, t, p| format!("{}{}\n", at(55), line(c, t, p));
             assert!(check_bench(&s, &out(999, 1_999, 2_999), true).is_ok());
             for (c, t, p) in [(1_000, 1, 1), (1, 2_000, 1), (1, 1, 3_000)] {
                 assert!(check_bench(&s, &out(c, t, p), true).is_err(), "{c} {t} {p}");
             }
-            assert!(check_bench(&s, "init: started\n", true).is_err());
+            assert!(check_bench(&s, &at(55), true).is_err());
+            // Démarrage sous 100 ms jusqu'au premier processus, sous KVM.
+            let slow = |ms| format!("{}{}\n", at(ms), line(93, 348, 609));
+            assert!(check_bench(&s, &slow(99), true).is_ok());
+            let err = check_bench(&s, &slow(100), true).unwrap_err();
+            assert!(err.contains("100 ms jusqu'au premier processus"), "{err}");
+            assert!(check_bench(&s, &format!("{}\n", line(93, 348, 609)), true).is_err());
+            assert!(
+                check_bench(&s, &slow(144), false).is_ok(),
+                "sans KVM : pas une cible"
+            );
             // Sans KVM : bornes larges seulement.
             assert!(check_bench(&s, &out(50_000, 500_000, 900_000), false).is_ok());
         }
