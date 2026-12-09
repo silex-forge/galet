@@ -451,20 +451,40 @@ pub const DIST_INIT: (&str, &str) = ("silex-dist-init", "dist-init");
 /// programmes de test (`USER_PROGRAMS`, chacun sous le nom de son binaire).
 pub fn build_boot_image(shown: bool) -> io::Result<Vec<u8>> {
     let [(package, binary)] = USER_PROGRAMS;
-    build_image(&[(package, binary, binary)], shown)
+    build_image(&[(package, binary, binary)], &[], shown)
 }
 
 /// Image de démarrage de `dist` (et du scénario `dist-boot`) : le seul
 /// [`DIST_INIT`], sous le nom `init`.
 pub fn build_dist_boot_image(shown: bool) -> io::Result<Vec<u8>> {
-    build_image(&[(DIST_INIT.0, DIST_INIT.1, "init")], shown)
+    build_image(&[(DIST_INIT.0, DIST_INIT.1, "init")], &[], shown)
+}
+
+/// Fonctionnalité de [`DIST_INIT`] qui le fait finir en code 0 juste après
+/// ses vérifications (scénario `dist-checks`) ; elle lui donne la marque de
+/// test ([`TEST_BUILD_MARKER`]).
+pub const DIST_INIT_EXIT: &str = "exit-after-checks";
+
+/// Image de démarrage du scénario `dist-checks` : [`DIST_INIT`] avec
+/// [`DIST_INIT_EXIT`], sous le nom `init`. Jamais dans l'archive.
+pub fn build_dist_checks_image(shown: bool) -> io::Result<Vec<u8>> {
+    build_image(
+        &[(DIST_INIT.0, DIST_INIT.1, "init")],
+        &[DIST_INIT_EXIT],
+        shown,
+    )
 }
 
 /// Compile les programmes `programs` (paquet, binaire, nom dans l'image ;
-/// dans `target/user` : leurs drapeaux diffèrent de ceux du noyau),
-/// vérifie chacun comme le noyau le fera (`silex_elf::pie::Pie::parse`) et
-/// rend l'image de démarrage (`silex-bootimg`).
-fn build_image(programs: &[(&str, &str, &'static str)], shown: bool) -> io::Result<Vec<u8>> {
+/// avec `features` ; dans `target/user` : leurs drapeaux diffèrent de ceux
+/// du noyau), vérifie chacun comme le noyau le fera
+/// (`silex_elf::pie::Pie::parse`) et rend l'image de démarrage
+/// (`silex-bootimg`).
+fn build_image(
+    programs: &[(&str, &str, &'static str)],
+    features: &[&str],
+    shown: bool,
+) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = user_rustflags(encoded.as_deref(), plain.as_deref());
@@ -474,7 +494,7 @@ fn build_image(programs: &[(&str, &str, &'static str)], shown: bool) -> io::Resu
         let mut cmd = cargo_build_command(
             package,
             KERNEL_TARGET,
-            &[],
+            features,
             &target_dir,
             &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
         );
@@ -613,6 +633,10 @@ pub enum KernelImage {
     /// l'image de démarrage de `dist` (`build_dist_boot_image`) : ce que
     /// démarre l'archive (scénario `dist-boot`).
     Dist,
+    /// Le noyau de `dist`, avec l'image de `build_dist_checks_image`
+    /// (`init` de `dist` fini après ses vérifications : scénario
+    /// `dist-checks`).
+    DistChecks,
 }
 
 /// Adresse virtuelle donnée au segment déplacé par `KernelImage::LowerHalfSegment`.
@@ -673,7 +697,8 @@ fn kernel_bytes(image: KernelImage, kernel: &[u8]) -> io::Result<Vec<u8>> {
         KernelImage::Built
         | KernelImage::CorruptBootImage
         | KernelImage::InvalidInit
-        | KernelImage::Dist => Ok(kernel.to_vec()),
+        | KernelImage::Dist
+        | KernelImage::DistChecks => Ok(kernel.to_vec()),
         KernelImage::Garbage => Ok(vec![0xAA; 64]),
         KernelImage::LowerHalfSegment => move_last_load_segment(kernel, LOWER_HALF_SEGMENT_ADDR)
             .ok_or_else(|| {

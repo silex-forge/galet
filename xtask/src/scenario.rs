@@ -2356,6 +2356,40 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             wall: None,
         },
         Scenario {
+            name: "dist-checks",
+            purpose: "noyau de dist, init de dist fini en code 0 après ses vérifications : aucun repos annoncé pendant son attente à échéance",
+            kernel_features: &[],
+            boot_features: &[],
+            kernel_image: KernelImage::DistChecks,
+            expects: vec![
+                contains(&format!("silex {version}")),
+                contains(ENTRY_OK),
+                contains(INIT_ENTERED),
+            ],
+            // Fin en code 0 : la machine s'arrête en succès. Le repos
+            // annoncé pendant l'attente de 20 ms des vérifications (une
+            // échéance inscrite) fait échouer le scénario.
+            exit_code: Some(EXIT_SUCCESS),
+            forbids_before_input: &[],
+            forbids: vec![
+                TEST_KERNEL_LINE,
+                INIT_EXITED,
+                KERNEL_IDLE,
+                "panic:",
+                "FAILED",
+                "init:",
+            ],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            memory_mib: MEMORY_MIB,
+            cpu_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            wall: None,
+        },
+        Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
             kernel_features: &[],
@@ -2396,7 +2430,7 @@ pub fn variants(selected: &[Scenario]) -> Vec<Variant> {
     for scenario in selected {
         match scenario.kernel_image {
             KernelImage::Garbage => {}
-            KernelImage::Dist => {
+            KernelImage::Dist | KernelImage::DistChecks => {
                 variants.push(Variant::new(Package::DistKernel, scenario.kernel_features));
             }
             _ => variants.push(Variant::new(Package::Kernel, scenario.kernel_features)),
@@ -3065,6 +3099,26 @@ mod tests {
         assert!(verdict(&s, unfinished, &RunEnd::TimedOut, &[]).is_err());
     }
 
+    /// `dist-checks` : noyau de `dist`, `init` de `dist` fini en code 0 après
+    /// ses vérifications ; le repos annoncé pendant l'attente à échéance
+    /// des vérifications le fait échouer (la ligne ne vient qu'une fois :
+    /// `dist-boot` ne peut pas voir qu'elle est venue trop tôt).
+    #[test]
+    fn dist_checks_ends_in_success_without_announcing_rest() {
+        let s = named("dist-checks");
+        assert_eq!(s.kernel_image, KernelImage::DistChecks);
+        assert_eq!(
+            variants(std::slice::from_ref(&s)),
+            variants(std::slice::from_ref(&named("dist-boot")))
+        );
+        let ok = "silex 1.2.3\ncaps: ok\nentry: ok\nuser: init entered at 80 ms\n";
+        assert!(verdict(&s, ok, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        let early = format!("{ok}kernel: idle, every thread waiting without deadline\n");
+        assert!(verdict(&s, &early, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
+        let failed = format!("{ok}kernel: init exited (code 0xd1570005)\n");
+        assert!(verdict(&s, &failed, &RunEnd::Exited(EXIT_FAILURE), &[]).is_err());
+    }
+
     #[test]
     fn all_of_needs_every_text_on_one_line() {
         let e = [Expect::AllOf(vec!["a".to_string(), "b".to_string()])];
@@ -3278,6 +3332,7 @@ mod tests {
                 "budget-flat",
                 "big-memory",
                 "dist-boot",
+                "dist-checks",
                 "watchdog"
             ]
         );

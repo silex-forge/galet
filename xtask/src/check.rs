@@ -215,6 +215,11 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::random_interleavings_keep_notifications_waits_and_the_wheel_consistent",
         label: "interleave",
     },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::random_interleavings_with_a_crowd_keep_held_bits_moving_to_live_waiters",
+        label: "crowd",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune

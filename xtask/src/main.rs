@@ -381,6 +381,8 @@ struct Artifacts {
     image: Vec<u8>,
     /// Image de démarrage de `dist` (`KernelImage::Dist`).
     dist_image: Vec<u8>,
+    /// Image de démarrage de `dist-checks` (`KernelImage::DistChecks`).
+    dist_checks_image: Vec<u8>,
 }
 
 impl Artifacts {
@@ -405,6 +407,8 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
         build::build_boot_image(false).map_err(|e| vec![format!("image de démarrage : {e}")])?;
     let dist_image = build::build_dist_boot_image(false)
         .map_err(|e| vec![format!("image de démarrage de dist : {e}")])?;
+    let dist_checks_image = build::build_dist_checks_image(false)
+        .map_err(|e| vec![format!("image de démarrage de dist-checks : {e}")])?;
     let chains = build::build_chains(&build::target_dir(), variants);
     let flags = vec![(false, false); chains.len()];
     let build_chain = |chain: &Vec<Variant>| {
@@ -442,6 +446,7 @@ fn build_variants(variants: &[Variant]) -> Result<Artifacts, Vec<String>> {
         built,
         image,
         dist_image,
+        dist_checks_image,
     })
 }
 
@@ -469,13 +474,15 @@ fn run_scenario(
     let kernel = match scenario.kernel_image {
         // Pas un ELF : aucun noyau compilé n'y entre.
         KernelImage::Garbage => &[][..],
-        KernelImage::Dist => artifacts.get(Package::DistKernel, scenario.kernel_features)?,
+        KernelImage::Dist | KernelImage::DistChecks => {
+            artifacts.get(Package::DistKernel, scenario.kernel_features)?
+        }
         _ => artifacts.get(Package::Kernel, scenario.kernel_features)?,
     };
-    let image = if scenario.kernel_image == KernelImage::Dist {
-        &artifacts.dist_image
-    } else {
-        &artifacts.image
+    let image = match scenario.kernel_image {
+        KernelImage::Dist => &artifacts.dist_image,
+        KernelImage::DistChecks => &artifacts.dist_checks_image,
+        _ => &artifacts.image,
     };
     let esp_dir = scenario_esp_dir(&target, scenario);
     let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, image, testos)
