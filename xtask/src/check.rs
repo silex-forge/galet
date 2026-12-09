@@ -210,6 +210,11 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::destroying_a_process_with_many_handles_kills_it_at_once_and_revokes_by_steps",
         label: "revoke",
     },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::random_interleavings_keep_notifications_waits_and_the_wheel_consistent",
+        label: "interleave",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
