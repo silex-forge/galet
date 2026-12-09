@@ -200,6 +200,16 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
         test: "tests::interleaved_bucket_walks_keep_one_sorted_key_per_address_and_arrival_order",
         label: "futex",
     },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::object_destroy_empties_at_most_a_step_of_handles_and_the_work_list_the_rest",
+        label: "destroy",
+    },
+    MiriAlone {
+        dir: "cap",
+        test: "tests::destroying_a_process_with_many_handles_kills_it_at_once_and_revokes_by_steps",
+        label: "revoke",
+    },
 ];
 
 /// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
