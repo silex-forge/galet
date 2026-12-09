@@ -1,4 +1,4 @@
-//! Lecture des variables d'environnement `SILEX_*`.
+//! Lecture des variables d'environnement `BASALTE_*`.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -35,22 +35,22 @@ pub fn process_qemu_settings(with_timeout: bool) -> Result<QemuSettings, String>
 /// avant toute compilation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QemuSettings {
-    /// Micrologiciel (`SILEX_OVMF_CODE`, `SILEX_OVMF_VARS` ou chemins connus).
+    /// Micrologiciel (`BASALTE_OVMF_CODE`, `BASALTE_OVMF_VARS` ou chemins connus).
     pub ovmf: Ovmf,
-    /// `SILEX_NO_KVM=1` : émulation imposée.
+    /// `BASALTE_NO_KVM=1` : émulation imposée.
     pub tcg_forced: bool,
-    /// `SILEX_TEST_TIMEOUT`, si la commande le lit (`test`).
+    /// `BASALTE_TEST_TIMEOUT`, si la commande le lit (`test`).
     pub timeout: Option<Duration>,
-    /// `SILEX_TEST_JOBS`, si la commande le lit (`test`) et qu'elle est
+    /// `BASALTE_TEST_JOBS`, si la commande le lit (`test`) et qu'elle est
     /// définie et non vide ; `None` : nombre de tâches par défaut.
     pub jobs: Option<usize>,
 }
 
-/// Lit et valide toutes les variables `SILEX_*` d'une commande qui lance
+/// Lit et valide toutes les variables `BASALTE_*` d'une commande qui lance
 /// QEMU (`run`, `test`, et `check` pour son étape `qemu-test`) :
-/// `SILEX_NO_KVM`, `SILEX_OVMF_CODE`/`SILEX_OVMF_VARS` et, si
-/// `with_timeout` (commandes qui lancent les scénarios), `SILEX_TEST_TIMEOUT`
-/// et `SILEX_TEST_JOBS`. Toutes les erreurs sont rendues ensemble, une par
+/// `BASALTE_NO_KVM`, `BASALTE_OVMF_CODE`/`BASALTE_OVMF_VARS` et, si
+/// `with_timeout` (commandes qui lancent les scénarios), `BASALTE_TEST_TIMEOUT`
+/// et `BASALTE_TEST_JOBS`. Toutes les erreurs sont rendues ensemble, une par
 /// ligne.
 pub fn qemu_settings(
     env: &dyn Fn(&str) -> Option<OsString>,
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn valid_settings_are_read_at_once() {
         let s = settings(
-            &[("SILEX_NO_KVM", b"1"), ("SILEX_TEST_TIMEOUT", b"90")],
+            &[("BASALTE_NO_KVM", b"1"), ("BASALTE_TEST_TIMEOUT", b"90")],
             true,
         )
         .unwrap();
@@ -136,21 +136,23 @@ mod tests {
 
     #[test]
     fn the_number_of_jobs_is_read_with_the_timeout() {
-        let s = settings(&[("SILEX_TEST_JOBS", b"3")], true).unwrap();
+        let s = settings(&[("BASALTE_TEST_JOBS", b"3")], true).unwrap();
         assert_eq!(s.jobs, Some(3));
         // Vide : comme absente, le défaut.
         assert_eq!(
-            settings(&[("SILEX_TEST_JOBS", b"")], true).unwrap().jobs,
+            settings(&[("BASALTE_TEST_JOBS", b"")], true).unwrap().jobs,
             None
         );
         // Lue seulement par les commandes qui lancent les scénarios.
         assert_eq!(
-            settings(&[("SILEX_TEST_JOBS", b"x")], false).unwrap().jobs,
+            settings(&[("BASALTE_TEST_JOBS", b"x")], false)
+                .unwrap()
+                .jobs,
             None
         );
         for bad in [&b"0"[..], b"two", b"-1", b" 2", &[0xFF]] {
-            let err = settings(&[("SILEX_TEST_JOBS", bad)], true).unwrap_err();
-            assert!(err.contains("SILEX_TEST_JOBS"), "{err}");
+            let err = settings(&[("BASALTE_TEST_JOBS", bad)], true).unwrap_err();
+            assert!(err.contains("BASALTE_TEST_JOBS"), "{err}");
         }
     }
 
@@ -158,20 +160,20 @@ mod tests {
     fn every_bad_variable_is_reported_together() {
         let err = settings(
             &[
-                ("SILEX_NO_KVM", b"yes"),
-                ("SILEX_TEST_TIMEOUT", b"0"),
-                ("SILEX_TEST_JOBS", b"0"),
-                ("SILEX_OVMF_CODE", b"/x/code.fd"),
+                ("BASALTE_NO_KVM", b"yes"),
+                ("BASALTE_TEST_TIMEOUT", b"0"),
+                ("BASALTE_TEST_JOBS", b"0"),
+                ("BASALTE_OVMF_CODE", b"/x/code.fd"),
             ],
             true,
         )
         .unwrap_err();
         for name in [
-            "SILEX_NO_KVM",
-            "SILEX_TEST_TIMEOUT",
-            "SILEX_TEST_JOBS",
-            "SILEX_OVMF_CODE",
-            "SILEX_OVMF_VARS",
+            "BASALTE_NO_KVM",
+            "BASALTE_TEST_TIMEOUT",
+            "BASALTE_TEST_JOBS",
+            "BASALTE_OVMF_CODE",
+            "BASALTE_OVMF_VARS",
         ] {
             assert!(err.contains(name), "{name} : {err}");
         }
@@ -180,35 +182,35 @@ mod tests {
 
     #[test]
     fn a_non_unicode_setting_is_refused() {
-        let err = settings(&[("SILEX_NO_KVM", &[b'1', 0xFF])], false).unwrap_err();
+        let err = settings(&[("BASALTE_NO_KVM", &[b'1', 0xFF])], false).unwrap_err();
         assert!(
-            err.contains("SILEX_NO_KVM") && err.contains("Unicode"),
+            err.contains("BASALTE_NO_KVM") && err.contains("Unicode"),
             "{err}"
         );
-        let err = settings(&[("SILEX_TEST_TIMEOUT", &[0xFF])], true).unwrap_err();
-        assert!(err.contains("SILEX_TEST_TIMEOUT"), "{err}");
+        let err = settings(&[("BASALTE_TEST_TIMEOUT", &[0xFF])], true).unwrap_err();
+        assert!(err.contains("BASALTE_TEST_TIMEOUT"), "{err}");
     }
 
     #[test]
     fn the_timeout_is_read_only_by_the_commands_that_use_it() {
-        let s = settings(&[("SILEX_TEST_TIMEOUT", b"abc")], false).unwrap();
+        let s = settings(&[("BASALTE_TEST_TIMEOUT", b"abc")], false).unwrap();
         assert_eq!(s.timeout, None);
-        assert!(settings(&[("SILEX_TEST_TIMEOUT", b"abc")], true).is_err());
+        assert!(settings(&[("BASALTE_TEST_TIMEOUT", b"abc")], true).is_err());
     }
 
     #[test]
     fn an_absent_variable_is_none() {
-        assert_eq!(text("SILEX_X", None), Ok(None));
+        assert_eq!(text("BASALTE_X", None), Ok(None));
     }
 
     #[test]
     fn a_unicode_value_is_kept_as_is() {
         assert_eq!(
-            text("SILEX_X", Some(OsString::from("1"))),
+            text("BASALTE_X", Some(OsString::from("1"))),
             Ok(Some("1".to_string()))
         );
         assert_eq!(
-            text("SILEX_X", Some(OsString::new())),
+            text("BASALTE_X", Some(OsString::new())),
             Ok(Some(String::new()))
         );
     }
@@ -216,9 +218,9 @@ mod tests {
     #[test]
     fn a_non_unicode_value_is_an_error_naming_the_variable() {
         let raw = OsString::from_vec(vec![b'1', 0xFF]);
-        let err = text("SILEX_NO_KVM", Some(raw)).unwrap_err();
+        let err = text("BASALTE_NO_KVM", Some(raw)).unwrap_err();
         assert!(
-            err.contains("SILEX_NO_KVM") && err.contains("Unicode"),
+            err.contains("BASALTE_NO_KVM") && err.contains("Unicode"),
             "{err}"
         );
     }

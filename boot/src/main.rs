@@ -15,12 +15,12 @@ use core::convert::Infallible;
 use core::fmt;
 use core::panic::PanicInfo;
 
-use silex_boot_info::{
+use basalte_boot_info::{
     BOOT_INFO_MAGIC, BOOT_INFO_UTC, BOOT_INFO_VERSION, BootInfo, EfiTime, FramebufferInfo,
     PHYS_OFFSET, PixelFormat, boot_flags, efi_time_to_unix, freed_verdict,
 };
-use silex_elf::{ElfError, ElfFile};
-use silex_paging::{KernelRanges, MapError, MapFailure, Mapper};
+use basalte_elf::{ElfError, ElfFile};
+use basalte_paging::{KernelRanges, MapError, MapFailure, Mapper};
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::console::gop::{self, GraphicsOutput};
 use uefi::system;
@@ -38,7 +38,7 @@ pub enum BootError {
     KernelUnreadable,
     /// Lecture de `\silex\boot.img` interrompue.
     BootImageUnreadable,
-    /// ELF refusé par `silex-elf`.
+    /// ELF refusé par `basalte-elf`.
     Elf(ElfError),
     /// Allocation de pages refusée par le firmware.
     OutOfMemory,
@@ -82,7 +82,7 @@ impl From<MapError> for BootError {
 /// implique `test-build`.
 #[cfg(feature = "test-build")]
 #[used]
-static TEST_BUILD: [u8; 29] = *b"SILEX-TEST-BUILD: test loader";
+static TEST_BUILD: [u8; 31] = *b"BASALTE-TEST-BUILD: test loader";
 
 #[entry]
 fn main() -> Status {
@@ -101,10 +101,10 @@ fn main() -> Status {
 }
 
 /// Fonctionnalité `selftest` : compare les pages tenues avant `boot()` et
-/// après son échec (voir `silex_boot_info::held_pages`) ; égalité : tout ce
+/// après son échec (voir `basalte_boot_info::held_pages`) ; égalité : tout ce
 /// que le chargement avait alloué a été rendu (`boot: freed`), sinon
 /// `boot: LEAKED <n> pages` ou `boot: OVERFREED <n> pages` (voir
-/// `silex_boot_info::freed_verdict`).
+/// `basalte_boot_info::freed_verdict`).
 fn report_freed(before: Option<u64>, after: Option<u64>) {
     println!("{}", freed_verdict(before, after));
 }
@@ -118,7 +118,7 @@ fn boot() -> Result<Infallible, BootError> {
     let file = load::read_kernel_file()?;
     // Noyau compilé avec une fonctionnalité de test (autotests, appels de
     // développement) : annoncé, jamais celui d'une archive de `dist`.
-    if silex_boot_info::is_test_build(file.bytes()) {
+    if basalte_boot_info::is_test_build(file.bytes()) {
         println!("boot: test kernel");
     }
     let elf = ElfFile::parse(file.bytes()).map_err(BootError::Elf)?;

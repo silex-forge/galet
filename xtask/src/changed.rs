@@ -6,17 +6,17 @@ use std::fs;
 use std::path::Path;
 
 /// Paquet du noyau.
-pub const KERNEL: &str = "silex-kernel";
+pub const KERNEL: &str = "basalte-kernel";
 /// Paquet du chargeur.
-pub const BOOT: &str = "silex-boot";
+pub const BOOT: &str = "basalte-boot";
 /// Paquet de l'application de test qui joue « l'autre système ».
-pub const TESTOS: &str = "silex-testos";
+pub const TESTOS: &str = "basalte-testos";
 /// Bibliothèque des programmes (jalon 1.5).
-pub const USER_SYS: &str = "silex-sys";
+pub const USER_SYS: &str = "basalte-sys";
 /// `init` de test, dans l'image de démarrage.
-pub const USER_INIT: &str = "silex-init";
+pub const USER_INIT: &str = "basalte-init";
 /// `init` de l'archive `dist`, dans son image de démarrage.
-pub const USER_DIST_INIT: &str = "silex-dist-init";
+pub const USER_DIST_INIT: &str = "basalte-dist-init";
 /// Paquet de l'outillage (le banc de test QEMU compris).
 pub const XTASK: &str = "xtask";
 
@@ -147,9 +147,9 @@ fn touches_everything(path: &str) -> bool {
 ///   de test comprises) ;
 /// - tests et clippy sur l'hôte : les crates `lib/*` touchées, et `xtask`
 ///   s'il est touché ; Miri : les crates `lib/*` touchées ;
-/// - clippy du noyau, du chargeur, de `silex-testos` : s'il est touché ;
+/// - clippy du noyau, du chargeur, de `basalte-testos` : s'il est touché ;
 /// - scénarios QEMU (tous sauf les lents) : si le noyau, le chargeur,
-///   `silex-testos` ou `xtask` est touché ;
+///   `basalte-testos` ou `xtask` est touché ;
 /// - manuel : si un chemin est dans `docs/manual/` ;
 /// - tests et clippy de `xtask` sur l'hôte : aussi si un chemin est dans
 ///   `.github/` (un test compare le workflow à `MIRI_TOOLCHAIN`).
@@ -255,7 +255,7 @@ pub fn describe(plan: &Plan, changed: usize) -> Vec<String> {
     let targets: Vec<String> = [
         (plan.clippy_kernel, "noyau"),
         (plan.clippy_boot, "chargeur"),
-        (plan.clippy_testos, "silex-testos"),
+        (plan.clippy_testos, "basalte-testos"),
     ]
     .iter()
     .filter(|(on, _)| *on)
@@ -324,7 +324,7 @@ pub fn changed_files(root: &Path, reference: &str) -> Result<Vec<String>, String
 }
 
 /// Crates de l'espace de travail de `root` : chaque `lib/*` puis le noyau,
-/// le chargeur, `silex-testos` et `xtask`, d'après leurs manifestes.
+/// le chargeur, `basalte-testos` et `xtask`, d'après leurs manifestes.
 pub fn members(root: &Path, lib_dirs: &[String]) -> Result<Vec<Member>, String> {
     let dirs = lib_dirs
         .iter()
@@ -360,51 +360,51 @@ mod tests {
             },
         };
         vec![
-            member("lib/arch", "silex-arch", &[]),
-            member("lib/boot-info", "silex-boot-info", &["silex-arch"]),
-            member("lib/bootmenu", "silex-bootmenu", &[]),
-            member("lib/elf", "silex-elf", &["silex-arch"]),
+            member("lib/arch", "basalte-arch", &[]),
+            member("lib/boot-info", "basalte-boot-info", &["basalte-arch"]),
+            member("lib/bootmenu", "basalte-bootmenu", &[]),
+            member("lib/elf", "basalte-elf", &["basalte-arch"]),
             member(
                 "lib/paging",
-                "silex-paging",
-                &["silex-arch", "silex-boot-info"],
+                "basalte-paging",
+                &["basalte-arch", "basalte-boot-info"],
             ),
-            member("lib/uart16550", "silex-uart16550", &[]),
+            member("lib/uart16550", "basalte-uart16550", &[]),
             member(
                 "kernel",
                 KERNEL,
                 &[
-                    "silex-arch",
-                    "silex-boot-info",
-                    "silex-paging",
-                    "silex-uart16550",
+                    "basalte-arch",
+                    "basalte-boot-info",
+                    "basalte-paging",
+                    "basalte-uart16550",
                 ],
             ),
             member(
                 "boot",
                 BOOT,
                 &[
-                    "silex-arch",
-                    "silex-boot-info",
-                    "silex-bootmenu",
-                    "silex-elf",
-                    "silex-paging",
+                    "basalte-arch",
+                    "basalte-boot-info",
+                    "basalte-bootmenu",
+                    "basalte-elf",
+                    "basalte-paging",
                     "uefi",
                 ],
             ),
             member(
                 "test/testos",
                 TESTOS,
-                &["silex-arch", "silex-bootmenu", "uefi"],
+                &["basalte-arch", "basalte-bootmenu", "uefi"],
             ),
             member(
                 "xtask",
                 XTASK,
                 &[
-                    "silex-arch",
-                    "silex-boot-info",
-                    "silex-bootmenu",
-                    "silex-elf",
+                    "basalte-arch",
+                    "basalte-boot-info",
+                    "basalte-bootmenu",
+                    "basalte-elf",
                 ],
             ),
         ]
@@ -418,18 +418,18 @@ mod tests {
     #[test]
     fn a_manifest_gives_its_name_and_every_kind_of_dependency() {
         let manifest = parse_manifest(
-            "[package]\nname = \"silex-paging\"\nversion.workspace = true\n\n\
-             [dependencies]\nsilex-arch = { path = \"../arch\" }\n\
+            "[package]\nname = \"basalte-paging\"\nversion.workspace = true\n\n\
+             [dependencies]\nbasalte-arch = { path = \"../arch\" }\n\
              # commentaire = \"x\"\n\n\
-             [dev-dependencies]\nsilex-boot-info = { path = \"../boot-info\" }\n\n\
-             [build-dependencies.silex-elf]\npath = \"../elf\"\n\n\
+             [dev-dependencies]\nbasalte-boot-info = { path = \"../boot-info\" }\n\n\
+             [build-dependencies.basalte-elf]\npath = \"../elf\"\n\n\
              [target.'cfg(unix)'.dependencies]\nuefi.workspace = true\n\n\
              [features]\nselftest = []\n\n[lints]\nworkspace = true\n",
         );
-        assert_eq!(manifest.name, "silex-paging");
+        assert_eq!(manifest.name, "basalte-paging");
         assert_eq!(
             manifest.deps,
-            ["silex-arch", "silex-boot-info", "silex-elf", "uefi"]
+            ["basalte-arch", "basalte-boot-info", "basalte-elf", "uefi"]
         );
     }
 
@@ -471,8 +471,8 @@ mod tests {
         assert_eq!(
             plan,
             Plan {
-                host: vec!["silex-uart16550".to_string()],
-                miri: vec!["silex-uart16550".to_string()],
+                host: vec!["basalte-uart16550".to_string()],
+                miri: vec!["basalte-uart16550".to_string()],
                 clippy_kernel: true,
                 qemu: true,
                 ..Plan::default()
@@ -482,18 +482,23 @@ mod tests {
 
     #[test]
     fn a_lib_crate_with_dependents_tests_them_all_through_the_manifests() {
-        // `silex-boot-info` : `silex-paging` en dépend (pour ses tests),
+        // `basalte-boot-info` : `basalte-paging` en dépend (pour ses tests),
         // le noyau, le chargeur et `xtask` aussi.
         let plan = plan_for(&["lib/boot-info/src/lib.rs"]);
-        assert_eq!(plan.host, ["silex-boot-info", "silex-paging", "xtask"]);
-        assert_eq!(plan.miri, ["silex-boot-info", "silex-paging"]);
+        assert_eq!(plan.host, ["basalte-boot-info", "basalte-paging", "xtask"]);
+        assert_eq!(plan.miri, ["basalte-boot-info", "basalte-paging"]);
         assert!(plan.clippy_kernel && plan.clippy_boot && !plan.clippy_testos);
         assert!(plan.qemu && !plan.docs && plan.everything.is_none());
 
         let arch = plan_for(&["lib/arch/Cargo.toml"]);
         assert_eq!(
             arch.miri,
-            ["silex-arch", "silex-boot-info", "silex-elf", "silex-paging"]
+            [
+                "basalte-arch",
+                "basalte-boot-info",
+                "basalte-elf",
+                "basalte-paging"
+            ]
         );
         assert!(arch.host.contains(&"xtask".to_string()));
         assert!(arch.clippy_kernel && arch.clippy_boot && arch.clippy_testos);
@@ -566,7 +571,7 @@ mod tests {
     #[test]
     fn the_description_names_each_part_of_the_plan() {
         let text = describe(&plan_for(&["lib/uart16550/src/lib.rs"]), 1).join("\n");
-        for part in ["1 fichier", "silex-uart16550", "noyau", "QEMU"] {
+        for part in ["1 fichier", "basalte-uart16550", "noyau", "QEMU"] {
             assert!(text.contains(part), "{part} : {text}");
         }
         let docs = describe(&plan_for(&["docs/manual/dev.html"]), 1).join("\n");
@@ -582,10 +587,10 @@ mod tests {
         let libs = crate::check::lib_crates(&root.join("lib"));
         let members = members(&root, &libs).unwrap();
         let plan = plan(&["lib/arch/src/lib.rs".to_string()], &members);
-        // Toutes les crates `lib/*` qui dépendent de `silex-arch`, lues dans
+        // Toutes les crates `lib/*` qui dépendent de `basalte-arch`, lues dans
         // leurs manifestes.
         for member in &members {
-            let dependent = member.manifest.deps.iter().any(|d| d == "silex-arch");
+            let dependent = member.manifest.deps.iter().any(|d| d == "basalte-arch");
             if member.dir.starts_with("lib/") && dependent {
                 assert!(plan.miri.contains(&member.manifest.name), "{}", member.dir);
             }

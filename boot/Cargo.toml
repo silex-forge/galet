@@ -1,5 +1,5 @@
 [package]
-name = "silex-boot"
+name = "basalte-boot"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,14 +9,14 @@ description = "Chargeur UEFI de Silex"
 publish = false
 
 [[bin]]
-name = "silex-boot"
+name = "basalte-boot"
 path = "src/main.rs"
 # Application UEFI autonome : pas de banc de test de l'hôte.
 test = false
 bench = false
 
 [features]
-# Marque `SILEX-TEST-BUILD` dans le chargeur, que `cargo xtask dist` refuse :
+# Marque `BASALTE-TEST-BUILD` dans le chargeur, que `cargo xtask dist` refuse :
 # impliquée par chaque fonctionnalité de test (comme pour le noyau).
 test-build = []
 # Bilan des pages après un échec du chargement (scénario `lowhalf-segment`) :
@@ -65,12 +65,12 @@ selftest-bootimg-over-bootinfo = ["test-build"]
 selftest-bootimg-over-tables = ["test-build"]
 
 [dependencies]
-silex-arch = { path = "../lib/arch" }
-silex-boot-info = { path = "../lib/boot-info" }
-silex-bootmenu = { path = "../lib/bootmenu" }
-silex-elf = { path = "../lib/elf" }
-silex-paging = { path = "../lib/paging" }
-silex-tsc = { path = "../lib/tsc" }
+basalte-arch = { path = "../lib/arch" }
+basalte-boot-info = { path = "../lib/boot-info" }
+basalte-bootmenu = { path = "../lib/bootmenu" }
+basalte-elf = { path = "../lib/elf" }
+basalte-paging = { path = "../lib/paging" }
+basalte-tsc = { path = "../lib/tsc" }
 uefi = { version = "0.42.0", default-features = false }
 
 [lints]

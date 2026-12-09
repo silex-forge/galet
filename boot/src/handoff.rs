@@ -5,11 +5,11 @@ use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 use core::time::Duration;
 
-use silex_boot_info::KERNEL_STACK_TOP;
-use silex_paging::{
+use basalte_boot_info::KERNEL_STACK_TOP;
+use basalte_paging::{
     CPUID_EXTENDED_FEATURES, CPUID_NX, PhysAddr, root_from_cr3, supports_no_execute,
 };
-use silex_tsc::{STALL_SAMPLES, STALL_US, tsc_hz_from_stall, tsc_hz_with_cpuid};
+use basalte_tsc::{STALL_SAMPLES, STALL_US, tsc_hz_from_stall, tsc_hz_with_cpuid};
 
 /// Compteur d'horodatage, lu après que les instructions précédentes sont
 /// terminées (`lfence`, SDM vol. 2B, `RDTSC`).

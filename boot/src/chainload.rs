@@ -3,7 +3,7 @@
 
 use core::ptr;
 
-use silex_bootmenu::{
+use basalte_bootmenu::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, MAX_ENTRY_BYTES,
     MediaKind, PartitionSearch, expand_file_only, expand_with_first, find_partition,
     in_expansion_order, is_file_only, is_short_form, launch, load_connecting_once, load_from_first,
@@ -35,7 +35,7 @@ pub fn disable_watchdog() {
 /// partition correspondante ; données optionnelles devenant les options de
 /// chargement) et la démarre avec un chien de garde de 5 minutes, désarmé
 /// à son retour. L'enchaînement (et ce qui est déchargé) est décidé par
-/// `silex_bootmenu::launch`.
+/// `basalte_bootmenu::launch`.
 pub fn start(option: &LoadOption<'_>, expanded: &mut [u8]) -> Launch {
     launch(&mut Services { option, expanded }, option.optional_data)
 }

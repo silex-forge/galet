@@ -2,13 +2,13 @@
 //! affichage, clavier et minuterie.
 //!
 //! Toute décision (entrées retenues, touches, compte à rebours, texte) est
-//! prise par `silex-bootmenu` ; ce module ne fait que les entrées-sorties
+//! prise par `basalte-bootmenu` ; ce module ne fait que les entrées-sorties
 //! UEFI. Une entrée illisible est ignorée : le menu ne bloque jamais Silex.
 
 use core::fmt::Write;
 use core::time::Duration;
 
-use silex_bootmenu::{
+use basalte_bootmenu::{
     BOOT_ORDER_MAX_BYTES, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries, Key,
     LaunchOutcome, LoadOption, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
     Outcome, OwnImage, Redraw, TICK_MS, TickSource, VariableRead, Wake, boot_order_ids,
@@ -359,7 +359,7 @@ fn next_event() -> Event {
 }
 
 /// Attend une touche lisible ou l'échéance d'une minuterie de durée `tick`,
-/// selon la boucle de `silex_bootmenu::wait_key_or_tick` (un événement
+/// selon la boucle de `basalte_bootmenu::wait_key_or_tick` (un événement
 /// clavier parasite ne compte pas pour un tick).
 fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event> {
     let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event())?;
@@ -371,7 +371,7 @@ fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event> {
     };
     let [_, timer] = &source.events;
     let waited = boot::set_timer(timer, TimerTrigger::Relative(tick))
-        .and_then(|()| silex_bootmenu::wait_key_or_tick(&mut source));
+        .and_then(|()| basalte_bootmenu::wait_key_or_tick(&mut source));
     let [_, timer] = source.events;
     let _ = boot::close_event(timer);
     waited

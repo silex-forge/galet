@@ -3,13 +3,13 @@
 
 use core::ptr::NonNull;
 
-use silex_arch::PAGE_SIZE;
+use basalte_arch::PAGE_SIZE;
 
-use silex_boot_info::{
+use basalte_boot_info::{
     BOOT_IMAGE_PATH, KERNEL_BASE, KERNEL_PATH, KERNEL_STACK_GUARD, KERNEL_STACK_TOP,
 };
-use silex_elf::Segment;
-use silex_paging::{
+use basalte_elf::Segment;
+use basalte_paging::{
     FrameAllocator, KernelRange, Mapper, PageFlags, PageSize, PhysAddr, TableAccess, plan_segment,
 };
 use uefi::CStr16;
@@ -155,7 +155,7 @@ pub fn load_and_map_segment<A: FrameAllocator, T: TableAccess>(
     segment: &Segment<'_>,
     guard: &mut LoadGuard,
 ) -> Result<(), BootError> {
-    // Contrôles avant toute allocation pour ce segment (`silex-elf` ne
+    // Contrôles avant toute allocation pour ce segment (`basalte-elf` ne
     // vérifie ni sa fin ni ses droits) ; la pile et sa page de garde lui
     // sont interdites.
     let Some(pages) = plan_segment(

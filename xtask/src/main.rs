@@ -1,4 +1,4 @@
-//! Commande `cargo xtask` : automatisation du dépôt Silex.
+//! Commande `cargo xtask` : automatisation du dépôt Basalte.
 #![forbid(unsafe_code)]
 
 mod build;
@@ -176,14 +176,14 @@ fn firmware(settings: &QemuSettings, vars: PathBuf) -> io::Result<Firmware> {
 }
 
 /// Vrai si QEMU sera accéléré par KVM : `/dev/kvm` s'ouvre en écriture et
-/// `SILEX_NO_KVM` (déjà validée dans `settings`) ne l'écarte pas.
+/// `BASALTE_NO_KVM` (déjà validée dans `settings`) ne l'écarte pas.
 fn kvm_enabled(settings: &QemuSettings) -> bool {
     let kvm_usable = fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok();
     qemu::use_kvm(settings.tcg_forced, kvm_usable)
 }
 
 /// Commande QEMU démarrant `esp` avec `firmware`, `memory_mib` Mio de
-/// mémoire et les propriétés `cpu_flags` du processeur ; KVM s'il est utilisable et que `SILEX_NO_KVM` ne l'écarte pas
+/// mémoire et les propriétés `cpu_flags` du processeur ; KVM s'il est utilisable et que `BASALTE_NO_KVM` ne l'écarte pas
 /// (`kvm_enabled`).
 fn qemu_command(
     settings: &QemuSettings,
@@ -227,7 +227,7 @@ fn build_esp() -> io::Result<()> {
 
 /// `run` : scénario `boot` avec fenêtre, sortie série sur le terminal, dans
 /// l'ESP et avec les variables propres à `build` et `run`. Les variables
-/// `SILEX_*` sont validées avant toute compilation.
+/// `BASALTE_*` sont validées avant toute compilation.
 fn run_window() -> io::Result<()> {
     let settings = env::process_qemu_settings(false).map_err(io::Error::other)?;
     let boot = build::build_boot(&[])?;
@@ -249,10 +249,10 @@ fn run_window() -> io::Result<()> {
 }
 
 /// Variable d'environnement du délai de chaque exécution de QEMU.
-pub const ENV_TEST_TIMEOUT: &str = "SILEX_TEST_TIMEOUT";
+pub const ENV_TEST_TIMEOUT: &str = "BASALTE_TEST_TIMEOUT";
 
 /// Délai de chaque exécution de QEMU d'après `raw`, valeur de
-/// `SILEX_TEST_TIMEOUT` : absente ou vide, 60 s ; sinon un nombre entier de
+/// `BASALTE_TEST_TIMEOUT` : absente ou vide, 60 s ; sinon un nombre entier de
 /// secondes supérieur à zéro. Toute autre valeur (`0`, texte, nombre négatif
 /// ou décimal, blancs) est une erreur qui la cite, jamais remplacée en
 /// silence par le défaut.
@@ -273,7 +273,7 @@ pub fn parse_timeout(raw: Option<&str>) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
-/// Exécution d'inscription : `silex-testos` en `BOOTX64.EFI` écrit
+/// Exécution d'inscription : `basalte-testos` en `BOOTX64.EFI` écrit
 /// `Boot0100` dans les variables du scénario.
 fn register_testos(
     settings: &QemuSettings,
@@ -305,7 +305,7 @@ enum TestRequest {
     /// `--list` : afficher chaque scénario, son objet et s'il est lent.
     List,
     /// Exécuter ces scénarios, comptés rendus dans cet ordre, avec `jobs`
-    /// tâches au plus (`--jobs`) ; `None` : `SILEX_TEST_JOBS` ou le défaut.
+    /// tâches au plus (`--jobs`) ; `None` : `BASALTE_TEST_JOBS` ou le défaut.
     Run {
         selected: Vec<Scenario>,
         jobs: Option<usize>,
@@ -541,11 +541,11 @@ fn scenario_line(name: &str, result: &Result<(), String>, elapsed: Duration) -> 
 }
 
 /// Exécute `selected` sans s'arrêter au premier échec, `jobs` scénarios
-/// au plus en même temps (`--jobs`, sinon `SILEX_TEST_JOBS`, sinon
+/// au plus en même temps (`--jobs`, sinon `BASALTE_TEST_JOBS`, sinon
 /// `parallel::default_jobs`), les scénarios `serial` seuls ; une ligne par
 /// scénario, dans l'ordre de `selected`.
 fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
-    // Toutes les variables `SILEX_*` d'abord : une valeur refusée arrête
+    // Toutes les variables `BASALTE_*` d'abord : une valeur refusée arrête
     // tout avant de compiler.
     let settings = match env::process_qemu_settings(true) {
         Ok(settings) => settings,
@@ -656,7 +656,7 @@ fn dist() -> io::Result<()> {
         .and_then(|()| build::verify_not_test_build("silex/kernel.elf", &kernel))
         .and_then(|()| build::verify_not_test_build("silex/boot.img", &image))
         .map_err(|err| io::Error::other(format!("archive refusée : {err}")))?;
-    let archive = dist_dir.join(format!("silex-{VERSION}-esp.tar.gz"));
+    let archive = dist_dir.join(format!("basalte-{VERSION}-esp.tar.gz"));
     build::create_archive(&archive, &esp, &root, build::head_commit_time())?;
     println!("archive : {}", archive.display());
     Ok(())
@@ -706,7 +706,7 @@ mod tests {
         binary.extend_from_slice(build::TEST_BUILD_MARKER);
         let err = build::verify_not_test_build("k", &binary).unwrap_err();
         assert!(err.to_string().contains("test-kpti-on"), "{err}");
-        let debug = b"\x7fELF....SILEX-TEST-BUILD: debug syscalls".to_vec();
+        let debug = b"\x7fELF....BASALTE-TEST-BUILD: debug syscalls".to_vec();
         let err = build::verify_not_test_build("k", &debug).unwrap_err();
         assert!(err.to_string().contains("debug-syscalls"), "{err}");
     }
@@ -775,7 +775,12 @@ mod tests {
     /// globale requise) et exige sa réussite.
     fn git(dir: &Path, args: &[&str]) {
         let status = std::process::Command::new("git")
-            .args(["-c", "user.name=silex", "-c", "user.email=silex@localhost"])
+            .args([
+                "-c",
+                "user.name=basalte",
+                "-c",
+                "user.email=basalte@localhost",
+            ])
             .args(args)
             .current_dir(dir)
             .status()
@@ -785,7 +790,7 @@ mod tests {
 
     #[test]
     fn dist_checks_the_real_working_tree_against_head() {
-        let dir = std::env::temp_dir().join(format!("silex-xtask-dirty-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("basalte-xtask-dirty-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "--quiet"]);
@@ -1067,7 +1072,7 @@ mod tests {
         ] {
             let err = parse_timeout(Some(bad)).unwrap_err();
             assert!(
-                err.contains("SILEX_TEST_TIMEOUT") && err.contains(bad),
+                err.contains("BASALTE_TEST_TIMEOUT") && err.contains(bad),
                 "{bad} : {err}"
             );
         }
@@ -1176,7 +1181,7 @@ mod tests {
 
     #[test]
     fn vars_copy_is_fresh_and_writable_even_from_a_read_only_source() {
-        let dir = std::env::temp_dir().join(format!("silex-xtask-vars-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("basalte-xtask-vars-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("OVMF_VARS.fd");

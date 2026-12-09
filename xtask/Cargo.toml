@@ -9,14 +9,14 @@ publish = false
 
 [dependencies]
 # Bibliothèques de l'espace de travail (pas des dépendances tierces) :
-# constantes partagées avec le chargeur, le noyau et silex-testos.
-silex-apic = { path = "../lib/apic" }
-silex-arch = { path = "../lib/arch" }
-silex-tsc = { path = "../lib/tsc" }
-silex-boot-info = { path = "../lib/boot-info" }
-silex-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
-silex-bootimg = { path = "../lib/bootimg" }
-silex-elf = { path = "../lib/elf" }
+# constantes partagées avec le chargeur, le noyau et basalte-testos.
+basalte-apic = { path = "../lib/apic" }
+basalte-arch = { path = "../lib/arch" }
+basalte-tsc = { path = "../lib/tsc" }
+basalte-boot-info = { path = "../lib/boot-info" }
+basalte-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
+basalte-bootimg = { path = "../lib/bootimg" }
+basalte-elf = { path = "../lib/elf" }
 
 [lints]
 workspace = true

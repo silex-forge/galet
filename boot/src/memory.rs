@@ -4,13 +4,13 @@
 use core::mem::size_of;
 use core::ptr::NonNull;
 
-use silex_arch::{PAGE_SIZE, TABLE_ENTRIES};
-use silex_boot_info::{
+use basalte_arch::{PAGE_SIZE, TABLE_ENTRIES};
+use basalte_boot_info::{
     BootInfo, FilledRegions, KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP,
     LOADER_ALLOCATION_MAX, MemoryKind, MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, clip_usable,
     fill_regions, memory_kind_from_uefi, normalize, region_capacity, reserve_unmapped,
 };
-use silex_paging::{
+use basalte_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
     PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange, TableAccess, VirtAddr,
     check_stack_guard, uses_five_level_paging, visit_tables,
@@ -183,7 +183,7 @@ pub fn check_stack_guard_unmapped<A: FrameAllocator, T: TableAccess>(
 /// plage de `kernel` (segments et pile) sont couvertes par la projection
 /// physique `memory`, que le noyau utilise pour les lire ; sinon
 /// `kernel memory outside the physical mapping` (voir
-/// `silex_paging::check_reachable_by_kernel`).
+/// `basalte_paging::check_reachable_by_kernel`).
 ///
 /// Avec la fonctionnalité `selftest-outside-physmap`, la racine est donnée
 /// pour non couverte : seule cette entrée du contrôle change, le refus et
@@ -196,7 +196,7 @@ pub fn check_reachable_by_kernel(
     kernel: &[KernelRange],
 ) -> Result<(), BootError> {
     let pretend_outside = cfg!(feature = "selftest-outside-physmap").then_some(root.as_u64());
-    silex_paging::check_reachable_by_kernel(tables, root, kernel, &mut |start, len| {
+    basalte_paging::check_reachable_by_kernel(tables, root, kernel, &mut |start, len| {
         Some(start) != pretend_outside && memory.covers(start, len)
     })?;
     Ok(())
@@ -369,12 +369,12 @@ pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
 }
 
 /// Pages tenues d'après la carte UEFI actuelle (voir
-/// `silex_boot_info::held_pages`) ; `None` si la carte est illisible. La
+/// `basalte_boot_info::held_pages`) ; `None` si la carte est illisible. La
 /// carte est lue dans un tampon `BOOT_SERVICES_DATA`, type que le compte
 /// ignore : la mesure ne se compte pas elle-même.
 pub fn held_pages() -> Option<u64> {
     let map = boot::memory_map(MemoryType::BOOT_SERVICES_DATA).ok()?;
-    Some(silex_boot_info::held_pages(
+    Some(basalte_boot_info::held_pages(
         map.entries().map(|d| (d.ty.0, d.page_count)),
     ))
 }
@@ -466,7 +466,7 @@ impl HandoffArea {
     }
 
     /// Convertit la carte UEFI finale et la normalise dans le tableau des
-    /// régions (voir `silex_boot_info::fill_regions`) ; signale les entrées
+    /// régions (voir `basalte_boot_info::fill_regions`) ; signale les entrées
     /// qui n'ont pas trouvé de place.
     pub fn fill_regions(&self, map: &impl MemoryMap) -> FilledRegions {
         let empty = MemoryRegion {
@@ -488,7 +488,7 @@ impl HandoffArea {
     /// Rogne les régions `Usable` des `filled.len` premières (carte finale,
     /// normalisée par `fill_regions`) contre toute région qu'elles
     /// chevauchent, en place dans les `capacity` emplacements (voir
-    /// `silex_boot_info::clip_usable`) ; la carte est dite tronquée si elle
+    /// `basalte_boot_info::clip_usable`) ; la carte est dite tronquée si elle
     /// l'était déjà ou si une coupe n'a pas trouvé de place. Aucun service
     /// de démarrage, aucune allocation : appelé après leur sortie.
     pub fn clip_usable(&self, filled: FilledRegions) -> FilledRegions {
@@ -506,7 +506,7 @@ impl HandoffArea {
     /// Rend `Reserved` les régions de mémoire vive des `len` premières
     /// régions (carte finale, déjà normalisée) que `memory` (la projection
     /// physique) ne couvre pas, puis normalise de nouveau si l'une a changé
-    /// (voir `silex_boot_info::reserve_unmapped`). Renvoie la nouvelle
+    /// (voir `basalte_boot_info::reserve_unmapped`). Renvoie la nouvelle
     /// longueur et vrai si une région a changé. Aucun service de démarrage,
     /// aucune allocation : appelé après leur sortie.
     ///

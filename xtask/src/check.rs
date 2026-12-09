@@ -14,9 +14,9 @@ use crate::timing;
 /// Nightly figé, utilisé uniquement pour Miri (voir `docs/dependencies.md`).
 pub const MIRI_TOOLCHAIN: &str = "nightly-2026-12-06";
 
-/// Nom du paquet Cargo d'une crate `lib/<dir>` : `silex-<dir>`.
+/// Nom du paquet Cargo d'une crate `lib/<dir>` : `basalte-<dir>`.
 fn package_name(dir: &str) -> String {
-    format!("silex-{dir}")
+    format!("basalte-{dir}")
 }
 
 /// Une étape de vérification : un programme et ses arguments.
@@ -162,9 +162,9 @@ pub struct MiriAlone {
 }
 
 /// Tests exécutés seuls sous Miri. Mesuré : sous Miri, ce test de
-/// `silex-paging` prend à lui seul 19,2 s et les 97 autres 17,5 s ;
+/// `basalte-paging` prend à lui seul 19,2 s et les 97 autres 17,5 s ;
 /// ensemble, 36,6 s, l'étape Miri la plus longue de `check`. Les quatre de
-/// `silex-cap` (0.4.46) : mesurés seuls et en série, 108, 89, 73 et 56 s
+/// `basalte-cap` (0.4.46) : mesurés seuls et en série, 108, 89, 73 et 56 s
 /// sur environ 830 s pour le paquet ; l'étape `miri-cap` était la plus
 /// longue de `check` (555 à 575 s). Le test aléatoire de l'attente par
 /// adresse (0.4.50) : 33 s seul ; avec lui, `miri-cap` passait de 287 à
@@ -232,7 +232,7 @@ pub const MIRI_ALONE: &[MiriAlone] = &[
     },
 ];
 
-/// Étapes Miri : une par paquet, `miri-<dossier>` (`silex-` ôté), chacune
+/// Étapes Miri : une par paquet, `miri-<dossier>` (`basalte-` ôté), chacune
 /// dans son propre groupe (`lanes`) ; sans paquet, une seule étape `miri`,
 /// sautée faute de crate dans `lib/`. Miri exécute les tests d'un paquet
 /// sur un seul cœur : un paquet par processus, les paquets en même temps,
@@ -248,7 +248,7 @@ fn miri_steps(packages: &[String], target_dir: &Path) -> Vec<Step> {
     let leak = |name: String| -> &'static str { name.leak() };
     let mut steps = Vec::new();
     for package in packages {
-        let dir = package.strip_prefix("silex-").unwrap_or(package);
+        let dir = package.strip_prefix("basalte-").unwrap_or(package);
         let package = std::slice::from_ref(package);
         let alone: Vec<&MiriAlone> = MIRI_ALONE.iter().filter(|a| a.dir == dir).collect();
         let mut filter = Vec::new();
@@ -305,7 +305,7 @@ fn clippy_kernel_step(target_dir: &Path) -> Step {
             crate::changed::USER_DIST_INIT,
         ],
         // Le module des mesures n'existe qu'avec `bench`, inerte sinon.
-        &["silex-kernel/bench"],
+        &["basalte-kernel/bench"],
         "x86_64-unknown-none",
         target_dir,
     )
@@ -530,7 +530,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 /// Vrai si `steps` lance QEMU (étape `qemu-test`) : les variables
-/// `SILEX_*` sont alors validées avant la première étape, pas après des
+/// `BASALTE_*` sont alors validées avant la première étape, pas après des
 /// minutes de compilation.
 pub fn launches_qemu(steps: &[Step]) -> bool {
     steps.iter().any(|step| step.name == "qemu-test")
@@ -799,7 +799,7 @@ fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<C
 
 /// Exécute les étapes par groupes (`lanes`), les groupes en même temps,
 /// chaque groupe arrêté à sa première étape en échec ; si l'une lance
-/// QEMU, les variables `SILEX_*` sont validées avant toute étape. Le
+/// QEMU, les variables `BASALTE_*` sont validées avant toute étape. Le
 /// premier groupe s'affiche au fil de l'eau ; la sortie des autres (Miri)
 /// est recueillie et affichée d'un bloc après lui, encadrée de
 /// `==> <étape> : <commande>` et `==> <étape> : <durée>`. Une étape sautée
@@ -935,7 +935,7 @@ mod tests {
     fn without_miri_there_is_a_single_lane() {
         assert_eq!(lane_names(&[fmt_step()]), [["fmt"]]);
         assert!(lanes(&[]).is_empty());
-        let only_miri = miri_steps(&["silex-elf".to_string()], Path::new("/t"));
+        let only_miri = miri_steps(&["basalte-elf".to_string()], Path::new("/t"));
         assert_eq!(lane_names(&only_miri), [["miri-elf"]]);
     }
 
@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn a_step_that_cannot_start_fails_its_lane() {
         let missing = Step {
-            program: "silex-programme-absent",
+            program: "basalte-programme-absent",
             ..sh_step("absent", "")
         };
         let outcomes = run_lane(&[&missing], PRESENT, false, &OnceLock::new());
@@ -1161,7 +1161,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             clippy.args.join(" "),
-            "clippy --locked --target-dir /w/target -p silex-testos --target x86_64-unknown-uefi \
+            "clippy --locked --target-dir /w/target -p basalte-testos --target x86_64-unknown-uefi \
              -- -D warnings"
         );
     }
@@ -1277,6 +1277,27 @@ mod tests {
     }
 
     #[test]
+    fn the_ci_workflow_runs_every_step_of_check() {
+        // La CI répartit les étapes de `check` entre plusieurs travaux (les
+        // scénarios QEMU seuls sur leur machine) : chacune doit y figurer
+        // telle quelle, dossier cible `target`, nightly par sa variable.
+        let root = workspace_root();
+        let workflow = fs::read_to_string(root.join(CI_WORKFLOW)).unwrap();
+        let lib_dirs = lib_crates(&root.join("lib"));
+        let all = steps(&lib_dirs, ALL, Path::new("target"));
+        assert!(all.iter().any(|s| s.name == "qemu-test"));
+        for step in all {
+            let command = format!("{} {}", step.program, step.args.join(" "))
+                .replace(&format!("+{MIRI_TOOLCHAIN} "), "+$MIRI_TOOLCHAIN ");
+            assert!(
+                workflow.contains(&command),
+                "{CI_WORKFLOW} : étape {} absente ({command})",
+                step.name
+            );
+        }
+    }
+
+    #[test]
     fn miri_is_the_only_step_using_nightly() {
         for s in steps(&["elf".to_string()], ALL, Path::new("/w/target")) {
             let nightly = s.args.iter().any(|a| a.starts_with("+nightly"));
@@ -1339,8 +1360,8 @@ mod tests {
     #[test]
     fn a_lib_plan_runs_its_packages_only_then_its_targets_and_qemu() {
         let plan = Plan {
-            host: vec!["silex-uart16550".to_string(), "xtask".to_string()],
-            miri: vec!["silex-uart16550".to_string()],
+            host: vec!["basalte-uart16550".to_string(), "xtask".to_string()],
+            miri: vec!["basalte-uart16550".to_string()],
             clippy_kernel: true,
             qemu: true,
             ..Plan::default()
@@ -1360,16 +1381,16 @@ mod tests {
         let args = |name: &str| all.iter().find(|s| s.name == name).unwrap().args.join(" ");
         assert_eq!(
             args("clippy-host"),
-            "clippy --locked --target-dir /w/target -p silex-uart16550 -p xtask \
+            "clippy --locked --target-dir /w/target -p basalte-uart16550 -p xtask \
              --all-targets -- -D warnings"
         );
         assert_eq!(
             args("test-host"),
-            "test --locked --target-dir /w/target -p silex-uart16550 -p xtask"
+            "test --locked --target-dir /w/target -p basalte-uart16550 -p xtask"
         );
         assert!(
             args("miri-uart16550")
-                .ends_with("test --locked --target-dir /w/target -p silex-uart16550")
+                .ends_with("test --locked --target-dir /w/target -p basalte-uart16550")
         );
         assert_eq!(
             args("qemu-test"),
@@ -1403,7 +1424,7 @@ mod tests {
     }
 
     #[test]
-    fn miri_runs_one_step_per_silex_prefixed_package_of_each_lib_dir() {
+    fn miri_runs_one_step_per_basalte_prefixed_package_of_each_lib_dir() {
         let dirs = vec!["elf".to_string(), "heap".to_string()];
         let miri: Vec<(&str, Vec<String>)> = steps(&dirs, NONE, Path::new("/w/target"))
             .into_iter()
@@ -1416,15 +1437,15 @@ mod tests {
         assert_eq!(
             miri,
             [
-                ("miri-elf", strings_of(&["-p", "silex-elf"])),
-                ("miri-heap", strings_of(&["-p", "silex-heap"])),
+                ("miri-elf", strings_of(&["-p", "basalte-elf"])),
+                ("miri-heap", strings_of(&["-p", "basalte-heap"])),
             ]
         );
     }
 
     #[test]
     fn a_test_too_long_under_miri_runs_in_its_own_step() {
-        let miri = miri_steps(&["silex-paging".to_string()], Path::new("/w/target"));
+        let miri = miri_steps(&["basalte-paging".to_string()], Path::new("/w/target"));
         let tails: Vec<(&str, String)> = miri
             .iter()
             .map(|s| {
@@ -1438,18 +1459,18 @@ mod tests {
             [
                 (
                     "miri-paging",
-                    format!("-p silex-paging -- --exact --skip {walk}")
+                    format!("-p basalte-paging -- --exact --skip {walk}")
                 ),
                 (
                     "miri-paging-walk",
-                    format!("-p silex-paging -- --exact {walk}")
+                    format!("-p basalte-paging -- --exact {walk}")
                 ),
             ]
         );
         // Les autres paquets : une étape, tous leurs tests.
-        let elf = miri_steps(&["silex-elf".to_string()], Path::new("/w/target"));
+        let elf = miri_steps(&["basalte-elf".to_string()], Path::new("/w/target"));
         assert_eq!(elf.len(), 1);
-        assert!(elf[0].args.ends_with(&strings_of(&["-p", "silex-elf"])));
+        assert!(elf[0].args.ends_with(&strings_of(&["-p", "basalte-elf"])));
     }
 
     #[test]
@@ -1459,7 +1480,7 @@ mod tests {
         // fichier.
         for alone in MIRI_ALONE {
             // `<module>::tests::<nom>`, `tests::<nom>` pour un fichier
-            // `tests.rs` à la racine du paquet (`silex-cap`), ou
+            // `tests.rs` à la racine du paquet (`basalte-cap`), ou
             // `tests::<sous-module>::<nom>` pour `tests/<sous-module>.rs`.
             let (module, name) = match alone.test.split("::").collect::<Vec<_>>()[..] {
                 [module, "tests", name] => (module.to_string(), name),

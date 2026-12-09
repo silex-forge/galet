@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 
 /// Variable d'environnement du nombre de scénarios exécutés en même temps.
-pub const ENV_TEST_JOBS: &str = "SILEX_TEST_JOBS";
+pub const ENV_TEST_JOBS: &str = "BASALTE_TEST_JOBS";
 
 /// Plafond du nombre de tâches par défaut. Mesuré en 0.3.5 sur 16 cœurs
 /// (suite de 37 scénarios, avec KVM / sans KVM) : 8 tâches 18,0 s /
@@ -85,7 +85,7 @@ pub fn host_default_jobs(memory_mib: u64) -> usize {
 }
 
 /// Nombre de tâches lu dans `raw`, valeur de `source` (`--jobs` ou
-/// `SILEX_TEST_JOBS`) : un nombre entier supérieur à zéro, écrit en
+/// `BASALTE_TEST_JOBS`) : un nombre entier supérieur à zéro, écrit en
 /// chiffres seuls ; toute autre valeur est une erreur qui la cite.
 pub fn parse_jobs(source: &str, raw: &str) -> Result<usize, String> {
     match raw.parse::<usize>() {
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn jobs_are_a_positive_number_of_tasks() {
         assert_eq!(parse_jobs("--jobs", "1"), Ok(1));
-        assert_eq!(parse_jobs("SILEX_TEST_JOBS", "12"), Ok(12));
+        assert_eq!(parse_jobs("BASALTE_TEST_JOBS", "12"), Ok(12));
         for bad in [
             "0",
             "",
@@ -257,9 +257,9 @@ mod tests {
             "x",
             "99999999999999999999999",
         ] {
-            let err = parse_jobs("SILEX_TEST_JOBS", bad).unwrap_err();
+            let err = parse_jobs("BASALTE_TEST_JOBS", bad).unwrap_err();
             assert!(
-                err.contains("SILEX_TEST_JOBS") && err.contains(&format!("« {bad} »")),
+                err.contains("BASALTE_TEST_JOBS") && err.contains(&format!("« {bad} »")),
                 "{bad} : {err}"
             );
         }

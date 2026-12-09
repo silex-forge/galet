@@ -1,7 +1,7 @@
 //! Logique pure du menu de démarrage : lecture des `EFI_LOAD_OPTION` du
 //! micrologiciel, choix des entrées qui sont d'autres systèmes amorçables,
 //! machine à états du menu (sélection, compte à rebours, touches UEFI) et
-//! texte affiché ; conventions de l'application de test `silex-testos`
+//! texte affiché ; conventions de l'application de test `basalte-testos`
 //! partagées avec le banc de test (module `testos`, présent seulement avec
 //! la fonctionnalité `testos` : le chargeur ne le compile pas).
 //!

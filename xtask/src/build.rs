@@ -5,8 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use silex_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
-use silex_bootmenu::{FALLBACK_LOADER_PATH, testos};
+use basalte_boot_info::{BOOT_IMAGE_PATH, KERNEL_PATH};
+use basalte_bootmenu::{FALLBACK_LOADER_PATH, testos};
 
 use crate::check::{root_command, workspace_root};
 use crate::env;
@@ -86,7 +86,7 @@ fn with_inherited_rustflags(encoded: Option<&str>, plain: Option<&str>, extra: &
 /// noyau, voir `kernel_rustflags`), puis de quoi rendre le binaire
 /// anonyme et reproductible. Les emplacements des paniques de la crate
 /// `uefi` (chemins de sa source, sous `cargo_home`) et ceux de l'espace de
-/// travail (`root`) sont récrits en `/cargo` et `/silex`
+/// travail (`root`) sont récrits en `/cargo` et `/basalte`
 /// (`--remap-path-prefix`) : aucun chemin de la machine qui construit ; et
 /// l'éditeur de liens PE/COFF reçoit `/Brepro`, qui remplace la date de
 /// l'en-tête par une empreinte du contenu, et `/DEBUG:NONE` : ni fichier
@@ -100,7 +100,7 @@ fn loader_rustflags(
     root: &Path,
 ) -> String {
     let remap_cargo = format!("--remap-path-prefix={}=/cargo", cargo_home.display());
-    let remap_root = format!("--remap-path-prefix={}=/silex", root.display());
+    let remap_root = format!("--remap-path-prefix={}=/basalte", root.display());
     with_inherited_rustflags(
         encoded,
         plain,
@@ -164,7 +164,7 @@ pub fn verify_anonymous(name: &str, binary: &[u8]) -> io::Result<()> {
 /// `test-build` (`kernel/src/features.rs`, `TEST_BUILD`) ; les appels de
 /// développement ont en plus la leur (`debug-syscalls` :
 /// `kernel/src/dispatch.rs`, `DEBUG_BUILD`).
-pub const TEST_BUILD_MARKER: &[u8] = b"SILEX-TEST-BUILD: ";
+pub const TEST_BUILD_MARKER: &[u8] = b"BASALTE-TEST-BUILD: ";
 
 /// Fonctionnalité des appels de développement (`debug_write`), ajoutée à
 /// chaque noyau sauf celui de `dist`.
@@ -266,8 +266,8 @@ impl Variant {
         Self { package, features }
     }
 
-    /// Nom lisible : `silex-kernel`, `silex-kernel (dist)`, ou
-    /// `silex-boot (selftest, …)`.
+    /// Nom lisible : `basalte-kernel`, `basalte-kernel (dist)`, ou
+    /// `basalte-boot (selftest, …)`.
     pub fn describe(&self) -> String {
         let package = self.package.name();
         if self.package == Package::DistKernel {
@@ -387,7 +387,7 @@ fn cargo_build(
     fs::read(artifact_path(&target_dir, target, artifact))
 }
 
-/// Compile `silex-kernel` (avec ses fonctionnalités) et renvoie l'ELF.
+/// Compile `basalte-kernel` (avec ses fonctionnalités) et renvoie l'ELF.
 /// `-C relocation-model=static` est passé par `CARGO_ENCODED_RUSTFLAGS`,
 /// qui garde les drapeaux hérités (voir `kernel_rustflags`).
 pub fn build_kernel(features: &[&str]) -> io::Result<Vec<u8>> {
@@ -416,19 +416,19 @@ fn kernel_with(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
         KERNEL_TARGET,
         features,
         &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
-        "silex-kernel",
+        "basalte-kernel",
         output,
     )
 }
 
 /// Programmes de l'image de démarrage : (paquet, binaire), `init` d'abord.
-pub const USER_PROGRAMS: [(&str, &str); 1] = [("silex-init", "init")];
+pub const USER_PROGRAMS: [(&str, &str); 1] = [("basalte-init", "init")];
 
 /// Drapeaux des programmes : exécutables statiques indépendants de la
 /// position (`x86_64-unknown-none` les lie ainsi dès que le modèle de
 /// relogement est `pie`), chaque segment au début d'une page
 /// (`-z separate-loadable-segments` de `ld.lld`) comme l'exige
-/// `silex_elf::pie`.
+/// `basalte_elf::pie`.
 fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
     with_inherited_rustflags(
         encoded,
@@ -445,7 +445,7 @@ fn user_rustflags(encoded: Option<&str>, plain: Option<&str>) -> String {
 /// `init` de l'archive `dist` : (paquet, binaire), placé dans l'image sous
 /// le nom `init`. Sans appel de développement : il ne fait que vérifier
 /// sans écrire, puis attendre.
-pub const DIST_INIT: (&str, &str) = ("silex-dist-init", "dist-init");
+pub const DIST_INIT: (&str, &str) = ("basalte-dist-init", "dist-init");
 
 /// Image de démarrage des scénarios, de `run` et de `build` : les
 /// programmes de test (`USER_PROGRAMS`, chacun sous le nom de son binaire).
@@ -478,8 +478,8 @@ pub fn build_dist_checks_image(shown: bool) -> io::Result<Vec<u8>> {
 /// Compile les programmes `programs` (paquet, binaire, nom dans l'image ;
 /// avec `features` ; dans `target/user` : leurs drapeaux diffèrent de ceux
 /// du noyau), vérifie chacun comme le noyau le fera
-/// (`silex_elf::pie::Pie::parse`) et rend l'image de démarrage
-/// (`silex-bootimg`).
+/// (`basalte_elf::pie::Pie::parse`) et rend l'image de démarrage
+/// (`basalte-bootimg`).
 fn build_image(
     programs: &[(&str, &str, &'static str)],
     features: &[&str],
@@ -516,7 +516,7 @@ fn build_image(
             )));
         }
         let bytes = fs::read(artifact_path(&target_dir, KERNEL_TARGET, binary))?;
-        silex_elf::pie::Pie::parse(&bytes)
+        basalte_elf::pie::Pie::parse(&bytes)
             .map_err(|e| io::Error::other(format!("{binary} refusé : {e}")))?;
         built.push((name, bytes));
     }
@@ -527,13 +527,13 @@ fn build_image(
 pub fn boot_image(programs: &[(&str, Vec<u8>)]) -> io::Result<Vec<u8>> {
     let entries: Vec<(&str, &[u8])> = programs.iter().map(|(n, b)| (*n, b.as_slice())).collect();
     let lens: Vec<usize> = entries.iter().map(|e| e.1.len()).collect();
-    let mut image = vec![0u8; silex_bootimg::image_len(&lens)];
-    silex_bootimg::write(&entries, &mut image)
+    let mut image = vec![0u8; basalte_bootimg::image_len(&lens)];
+    basalte_bootimg::write(&entries, &mut image)
         .map_err(|e| io::Error::other(format!("image de démarrage : {e}")))?;
     Ok(image)
 }
 
-/// Compile `silex-testos` (application UEFI de test, avec ses
+/// Compile `basalte-testos` (application UEFI de test, avec ses
 /// fonctionnalités) et la renvoie.
 fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
     cargo_build(
@@ -541,12 +541,12 @@ fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
         BOOT_TARGET,
         features,
         &[],
-        "silex-testos.efi",
+        "basalte-testos.efi",
         output,
     )
 }
 
-/// Compile `silex-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
+/// Compile `basalte-boot` (avec ses fonctionnalités) et renvoie l'application EFI.
 pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
     boot(features, CargoOutput::Shown)
 }
@@ -565,7 +565,7 @@ fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
         BOOT_TARGET,
         features,
         &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
-        "silex-boot.efi",
+        "basalte-boot.efi",
         output,
     )
 }
@@ -958,7 +958,7 @@ pub fn create_archive(archive: &Path, esp: &Path, root: &Path, mtime: u64) -> io
     }
 }
 
-/// Assemble l'ESP d'inscription : `silex-testos` en `EFI/BOOT/BOOTX64.EFI`.
+/// Assemble l'ESP d'inscription : `basalte-testos` en `EFI/BOOT/BOOTX64.EFI`.
 pub fn assemble_testos_esp(esp_dir: &Path, testos: &[u8]) -> io::Result<PathBuf> {
     write_esp(esp_dir, &[(&esp_path(FALLBACK_LOADER_PATH), testos)])
 }
@@ -968,7 +968,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("silex-xtask-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("basalte-xtask-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }
@@ -981,7 +981,7 @@ mod tests {
             Some("-D\x1fwarnings"),
             None,
             Path::new("/h/.cargo"),
-            Path::new("/w/silex"),
+            Path::new("/w/basalte"),
         );
         assert_eq!(
             flags.split('\x1f').collect::<Vec<_>>(),
@@ -989,7 +989,7 @@ mod tests {
                 "-D",
                 "warnings",
                 "--remap-path-prefix=/h/.cargo=/cargo",
-                "--remap-path-prefix=/w/silex=/silex",
+                "--remap-path-prefix=/w/basalte=/basalte",
                 "-C",
                 "link-arg=/Brepro",
                 "-C",
@@ -1020,15 +1020,15 @@ mod tests {
 
     #[test]
     fn a_binary_holding_a_local_path_is_found() {
-        let paths = [Path::new("/home/u/.cargo"), Path::new("/home/u/silex")];
+        let paths = [Path::new("/w/u/.cargo"), Path::new("/w/u/basalte")];
         assert_eq!(local_path_in(b"..../cargo/registry/x.rs..", &paths), None);
         assert_eq!(
-            local_path_in(b"..panic /home/u/.cargo/registry/src/x.rs..", &paths),
-            Some(PathBuf::from("/home/u/.cargo"))
+            local_path_in(b"..panic /w/u/.cargo/registry/src/x.rs..", &paths),
+            Some(PathBuf::from("/w/u/.cargo"))
         );
         assert_eq!(
-            local_path_in(b"/home/u/silex/boot", &paths),
-            Some(PathBuf::from("/home/u/silex"))
+            local_path_in(b"/w/u/basalte/boot", &paths),
+            Some(PathBuf::from("/w/u/basalte"))
         );
     }
 
@@ -1092,20 +1092,20 @@ mod tests {
         );
     }
 
-    /// Dépendance `silex-bootmenu` déclarée dans le manifeste `manifest`.
+    /// Dépendance `basalte-bootmenu` déclarée dans le manifeste `manifest`.
     fn bootmenu_dependency(manifest: &str) -> String {
         let root = crate::check::workspace_root();
         let text = std::fs::read_to_string(root.join(manifest)).unwrap();
         text.lines()
-            .find(|line| line.starts_with("silex-bootmenu ="))
-            .unwrap_or_else(|| panic!("{manifest} : pas de dépendance silex-bootmenu"))
+            .find(|line| line.starts_with("basalte-bootmenu ="))
+            .unwrap_or_else(|| panic!("{manifest} : pas de dépendance basalte-bootmenu"))
             .to_string()
     }
 
     #[test]
     fn only_testos_and_xtask_enable_the_testos_module_of_bootmenu() {
-        // Le chargeur compile `silex-bootmenu` sans son module `testos`
-        // (aide aux tests) ; seuls `silex-testos` et le banc de test l'ont.
+        // Le chargeur compile `basalte-bootmenu` sans son module `testos`
+        // (aide aux tests) ; seuls `basalte-testos` et le banc de test l'ont.
         let root = crate::check::workspace_root();
         let bootmenu = std::fs::read_to_string(root.join("lib/bootmenu/Cargo.toml")).unwrap();
         assert!(bootmenu.contains("\ntestos = []"), "fonctionnalité testos");
@@ -1150,7 +1150,7 @@ mod tests {
         let target = Path::new("/w/target");
         assert_eq!(
             variant_target_dir(target, Package::Boot, &["selftest"]),
-            Path::new("/w/target/variants/silex-boot")
+            Path::new("/w/target/variants/basalte-boot")
         );
         assert_eq!(
             variant_target_dir(target, Package::Boot, &["selftest-la57"]),
@@ -1158,11 +1158,11 @@ mod tests {
         );
         assert_eq!(
             variant_target_dir(target, Package::Kernel, &["selftest-oom"]),
-            Path::new("/w/target/variants/silex-kernel")
+            Path::new("/w/target/variants/basalte-kernel")
         );
         assert_eq!(
             variant_target_dir(target, Package::Testos, &["register-return"]),
-            Path::new("/w/target/variants/silex-testos")
+            Path::new("/w/target/variants/basalte-testos")
         );
     }
 
@@ -1194,7 +1194,7 @@ mod tests {
         // Un enchaînement par dossier cible, dans l'ordre des variantes :
         // `target` (constructions simples des trois paquets, compilées
         // l'une après l'autre comme cargo le ferait de toute façon),
-        // `variants/silex-kernel`, `variants/silex-boot`.
+        // `variants/basalte-kernel`, `variants/basalte-boot`.
         assert_eq!(
             chains,
             [
@@ -1213,27 +1213,27 @@ mod tests {
     #[test]
     fn nested_cargo_builds_are_locked_and_name_their_target_directory() {
         let args = cargo_build_args(
-            "silex-boot",
+            "basalte-boot",
             BOOT_TARGET,
             &["selftest", "selftest-la57"],
             Path::new("/w/target/variants/x"),
         );
         assert_eq!(
             args.join(" "),
-            "build --release --locked --target-dir /w/target/variants/x -p silex-boot \
+            "build --release --locked --target-dir /w/target/variants/x -p basalte-boot \
              --target x86_64-unknown-uefi --features selftest,selftest-la57"
         );
-        let plain = cargo_build_args("silex-kernel", KERNEL_TARGET, &[], Path::new("/w/target"));
+        let plain = cargo_build_args("basalte-kernel", KERNEL_TARGET, &[], Path::new("/w/target"));
         assert_eq!(
             plain.join(" "),
-            "build --release --locked --target-dir /w/target -p silex-kernel \
+            "build --release --locked --target-dir /w/target -p basalte-kernel \
              --target x86_64-unknown-none"
         );
     }
 
     #[test]
     fn nested_builds_and_the_archive_run_in_the_workspace_root() {
-        let cargo = cargo_build_command("silex-boot", BOOT_TARGET, &[], Path::new("/w/t"), &[]);
+        let cargo = cargo_build_command("basalte-boot", BOOT_TARGET, &[], Path::new("/w/t"), &[]);
         assert_eq!(cargo.get_current_dir(), Some(workspace_root().as_path()));
         let tar = tar_command(
             Path::new("/a.tar.gz"),
@@ -1249,8 +1249,8 @@ mod tests {
     #[test]
     fn artifacts_are_read_where_cargo_was_told_to_write_them() {
         assert_eq!(
-            artifact_path(Path::new("/w/target"), BOOT_TARGET, "silex-boot.efi"),
-            Path::new("/w/target/x86_64-unknown-uefi/release/silex-boot.efi")
+            artifact_path(Path::new("/w/target"), BOOT_TARGET, "basalte-boot.efi"),
+            Path::new("/w/target/x86_64-unknown-uefi/release/basalte-boot.efi")
         );
         assert_eq!(target_dir(), workspace_root().join("target"));
     }
@@ -1304,7 +1304,12 @@ mod tests {
     /// globale requise) et exige sa réussite.
     fn git(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
-            .args(["-c", "user.name=silex", "-c", "user.email=silex@localhost"])
+            .args([
+                "-c",
+                "user.name=basalte",
+                "-c",
+                "user.email=basalte@localhost",
+            ])
             .args(args)
             .current_dir(dir)
             .status()
@@ -1356,7 +1361,7 @@ mod tests {
     #[test]
     fn the_archive_holds_the_esp_the_licences_the_notes_and_the_documents() {
         let (root, esp) = dist_fixture("dist-root");
-        let archive = root.join("silex.tar.gz");
+        let archive = root.join("basalte.tar.gz");
         create_archive(&archive, &esp, &root, 0).unwrap();
         assert_eq!(
             archived_files(&archive),
@@ -1414,7 +1419,7 @@ mod tests {
     #[test]
     fn the_archive_records_no_owner_and_the_given_time() {
         let (root, esp) = dist_fixture("dist-anon");
-        let archive = root.join("silex.tar.gz");
+        let archive = root.join("basalte.tar.gz");
         create_archive(&archive, &esp, &root, 1_700_000_000).unwrap();
         let out = Command::new("tar")
             .args(["--numeric-owner", "--full-time", "-tvzf"])
@@ -1523,7 +1528,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let archive = root.join("silex.tar.gz");
+        let archive = root.join("basalte.tar.gz");
         let err = create_archive(&archive, &esp, &root, 0).unwrap_err();
         assert!(err.to_string().contains("LICENSE-MIT manque"), "{err}");
         assert!(!archive.exists());
@@ -1610,7 +1615,7 @@ mod tests {
         )
         .unwrap();
         let image = fs::read(esp.join("silex/boot.img")).unwrap();
-        let image = silex_bootimg::Image::parse(&image).unwrap();
+        let image = basalte_bootimg::Image::parse(&image).unwrap();
         let init = image.entry(0).unwrap();
         assert_eq!(image.bytes(&init), [0xAA; 64]);
         fs::remove_dir_all(root).unwrap();
@@ -1689,12 +1694,12 @@ mod tests {
         // refusé par `dist`.
         assert!(verify_not_test_build("k", &bytes).is_err());
         // `parse` n'accepte qu'un ELF64 `ET_EXEC` pour x86_64.
-        let elf = silex_elf::ElfFile::parse(&bytes).unwrap();
-        assert!(elf.entry() >= silex_boot_info::KERNEL_BASE);
+        let elf = basalte_elf::ElfFile::parse(&bytes).unwrap();
+        assert!(elf.entry() >= basalte_boot_info::KERNEL_BASE);
         let segs: Vec<_> = elf.segments().collect();
         assert!(
             segs.iter()
-                .all(|s| s.virt_addr >= silex_boot_info::KERNEL_BASE)
+                .all(|s| s.virt_addr >= basalte_boot_info::KERNEL_BASE)
         );
         // Exactement les trois segments du script d'édition de liens, dans
         // l'ordre : texte RX, données constantes R (`.data.rel.ro`
@@ -1719,15 +1724,15 @@ mod tests {
     fn lower_half_image_moves_only_the_last_load_segment() {
         let built = build_kernel(&[]).unwrap();
         let moved = kernel_bytes(KernelImage::LowerHalfSegment, &built).unwrap();
-        let before: Vec<_> = silex_elf::ElfFile::parse(&built)
+        let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
             .unwrap()
             .segments()
             .collect();
-        let elf = silex_elf::ElfFile::parse(&moved).unwrap();
+        let elf = basalte_elf::ElfFile::parse(&moved).unwrap();
         let after: Vec<_> = elf.segments().collect();
         let (last, others) = after.split_last().unwrap();
         assert_eq!(last.virt_addr, LOWER_HALF_SEGMENT_ADDR);
-        assert!(last.virt_addr < silex_boot_info::KERNEL_BASE);
+        assert!(last.virt_addr < basalte_boot_info::KERNEL_BASE);
         assert_eq!(last.data, before.last().unwrap().data);
         assert_eq!(others, &before[..before.len() - 1]);
     }
@@ -1737,11 +1742,11 @@ mod tests {
     fn writable_executable_image_adds_execute_to_the_last_load_segment_only() {
         let built = build_kernel(&[]).unwrap();
         let patched = kernel_bytes(KernelImage::WritableExecutableSegment, &built).unwrap();
-        let before: Vec<_> = silex_elf::ElfFile::parse(&built)
+        let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
             .unwrap()
             .segments()
             .collect();
-        let elf = silex_elf::ElfFile::parse(&patched).unwrap();
+        let elf = basalte_elf::ElfFile::parse(&patched).unwrap();
         let after: Vec<_> = elf.segments().collect();
         let (last, others) = after.split_last().unwrap();
         let original = before.last().unwrap();

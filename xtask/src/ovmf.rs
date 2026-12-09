@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-const ENV_CODE: &str = "SILEX_OVMF_CODE";
-const ENV_VARS: &str = "SILEX_OVMF_VARS";
+const ENV_CODE: &str = "BASALTE_OVMF_CODE";
+const ENV_VARS: &str = "BASALTE_OVMF_VARS";
 
 /// Couples (code, variables) connus, essayés dans cet ordre en l'absence
 /// des variables d'environnement : Arch Linux (`edk2-ovmf`), Debian et
@@ -79,7 +79,7 @@ impl fmt::Display for OvmfError {
 
 impl std::error::Error for OvmfError {}
 
-/// Cherche OVMF. Si `SILEX_OVMF_CODE` et `SILEX_OVMF_VARS` sont définies,
+/// Cherche OVMF. Si `BASALTE_OVMF_CODE` et `BASALTE_OVMF_VARS` sont définies,
 /// elles seules comptent : un fichier absent est une erreur qui le nomme,
 /// jamais remplacé en silence par un chemin connu ; une seule des deux
 /// définie est une erreur aussi. Sinon, le premier couple connu dont les
@@ -147,8 +147,8 @@ mod tests {
 
     fn env_with(code: &'static str, vars: &'static str) -> impl Fn(&str) -> Option<OsString> {
         move |k| match k {
-            "SILEX_OVMF_CODE" => Some(code.into()),
-            "SILEX_OVMF_VARS" => Some(vars.into()),
+            "BASALTE_OVMF_CODE" => Some(code.into()),
+            "BASALTE_OVMF_VARS" => Some(vars.into()),
             _ => None,
         }
     }
@@ -158,8 +158,8 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         let code = OsString::from_vec(b"/x/c\xFFode.fd".to_vec());
         let env = |k: &str| match k {
-            "SILEX_OVMF_CODE" => Some(code.clone()),
-            "SILEX_OVMF_VARS" => Some(OsString::from("/x/vars.fd")),
+            "BASALTE_OVMF_CODE" => Some(code.clone()),
+            "BASALTE_OVMF_VARS" => Some(OsString::from("/x/vars.fd")),
             _ => None,
         };
         let ovmf = locate_ovmf(&env, &|_| true).unwrap();
@@ -188,10 +188,10 @@ mod tests {
         let env = env_with("/x/code.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd");
         let err = locate_ovmf(&env, &only_arch).unwrap_err().to_string();
         assert!(
-            err.contains("SILEX_OVMF_CODE") && err.contains("/x/code.fd"),
+            err.contains("BASALTE_OVMF_CODE") && err.contains("/x/code.fd"),
             "{err}"
         );
-        assert!(!err.contains("SILEX_OVMF_VARS"), "{err}");
+        assert!(!err.contains("BASALTE_OVMF_VARS"), "{err}");
         let env = env_with("/x/code.fd", "/x/vars.fd");
         let err = locate_ovmf(&env, &only_arch).unwrap_err().to_string();
         assert!(
@@ -203,8 +203,8 @@ mod tests {
     #[test]
     fn a_single_ovmf_variable_is_an_error() {
         for (set, unset) in [
-            ("SILEX_OVMF_CODE", "SILEX_OVMF_VARS"),
-            ("SILEX_OVMF_VARS", "SILEX_OVMF_CODE"),
+            ("BASALTE_OVMF_CODE", "BASALTE_OVMF_VARS"),
+            ("BASALTE_OVMF_VARS", "BASALTE_OVMF_CODE"),
         ] {
             let env = move |k: &str| {
                 (k == set).then(|| OsString::from("/usr/share/edk2/x64/OVMF_CODE.4m.fd"))
@@ -241,8 +241,11 @@ mod tests {
         let e = locate_ovmf(&|_| None, &|_| false).unwrap_err();
         let msg = e.to_string();
         assert!(
-            msg.contains("/usr/share/edk2/x64/OVMF_CODE.4m.fd") && msg.contains("SILEX_OVMF_CODE")
+            msg.contains("/usr/share/edk2/x64/OVMF_CODE.4m.fd")
+                && msg.contains("BASALTE_OVMF_CODE")
         );
-        assert!(msg.contains("/usr/share/OVMF/OVMF_VARS_4M.fd") && msg.contains("SILEX_OVMF_VARS"));
+        assert!(
+            msg.contains("/usr/share/OVMF/OVMF_VARS_4M.fd") && msg.contains("BASALTE_OVMF_VARS")
+        );
     }
 }

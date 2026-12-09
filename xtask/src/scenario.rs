@@ -3,9 +3,9 @@
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use silex_apic::{TICK_HZ, WALL_CHECK_TICKS};
-use silex_arch::qemu;
-use silex_bootmenu::{
+use basalte_apic::{TICK_HZ, WALL_CHECK_TICKS};
+use basalte_arch::qemu;
+use basalte_bootmenu::{
     COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MAX_ENTRIES,
     MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, MENU_TITLE, Menu, MoreEntries, SkippedEntry, TICK_MS,
     entry_label, render_countdown, testos,
@@ -199,7 +199,7 @@ pub struct Scenario {
     /// de `input[n]` (dans toute la sortie si ce texte n'a jamais été
     /// envoyé) ; il peut apparaître ensuite.
     pub forbids_before_input: &'static [(&'static str, usize)],
-    /// `Some` : exécution préalable de `silex-testos` en `BOOTX64.EFI`, qui
+    /// `Some` : exécution préalable de `basalte-testos` en `BOOTX64.EFI`, qui
     /// inscrit l'entrée `Boot0100` dans les variables partagées avec
     /// l'exécution vérifiée.
     pub testos: Option<Testos>,
@@ -251,10 +251,10 @@ pub struct WallCheck {
     pub max: Duration,
 }
 
-/// Mise en place de `silex-testos` pour un scénario.
+/// Mise en place de `basalte-testos` pour un scénario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Testos {
-    /// Fonctionnalités de compilation de `silex-testos` : choisissent ce que
+    /// Fonctionnalités de compilation de `basalte-testos` : choisissent ce que
     /// l'exécution d'inscription écrit (`register-return` : données
     /// optionnelles qui le font rendre la main au lieu d'arrêter QEMU).
     pub features: &'static [&'static str],
@@ -263,7 +263,7 @@ pub struct Testos {
     pub on_esp: bool,
 }
 
-/// `silex-testos` inscrit par défaut et présent sur l'ESP.
+/// `basalte-testos` inscrit par défaut et présent sur l'ESP.
 pub const TESTOS: Testos = Testos {
     features: &[],
     on_esp: true,
@@ -436,14 +436,14 @@ impl<'a> Monitor<'a> {
     }
 }
 
-/// Verdict de l'exécution d'inscription de `silex-testos` : message
+/// Verdict de l'exécution d'inscription de `basalte-testos` : message
 /// `testos: registered` et sortie de QEMU avec le code de succès.
 pub fn registration_verdict(output: &str, end: &RunEnd) -> Result<(), String> {
     if output.contains(testos::REGISTERED) && *end == RunEnd::Exited(EXIT_SUCCESS) {
         Ok(())
     } else {
         Err(format!(
-            "phase d'inscription de silex-testos en échec (« {} » et code \
+            "phase d'inscription de basalte-testos en échec (« {} » et code \
              {EXIT_SUCCESS} attendus, obtenu {end:?})",
             testos::REGISTERED
         ))
@@ -473,7 +473,7 @@ pub const ALIASES_CHECKED: &str = "paging: physmap aliases checked (";
 
 /// Pages contrôlées au moins : une par segment du noyau (texte, données
 /// constantes, données) et chacune de la pile.
-pub const MIN_ALIAS_PAGES: u64 = 3 + silex_boot_info::KERNEL_STACK_PAGES;
+pub const MIN_ALIAS_PAGES: u64 = 3 + basalte_boot_info::KERNEL_STACK_PAGES;
 
 /// Ligne du noyau : l'autotest du tas a réussi.
 pub const HEAP_OK: &str = "heap: ok";
@@ -631,7 +631,7 @@ pub const DEVICES_MAP_INCOMPLETE: &str = "devices: none, memory map incomplete";
 /// sinon).
 pub const TSC_LINE: Expect = Expect::AtLeast {
     text: "tsc: ",
-    min: silex_tsc::MIN_TSC_HZ / 1_000_000,
+    min: basalte_tsc::MIN_TSC_HZ / 1_000_000,
 };
 /// Première ligne chronométrée du scénario `tick-wall`, écrite juste après
 /// un battement.
@@ -802,7 +802,7 @@ pub fn check_wall(
 /// Trames libres au moins dans le scénario `boot` : les 128 Mio de son
 /// minimum de mémoire utilisable, moins 1 % pour les métadonnées de
 /// l'allocateur (12 octets par trame de 4 Kio, 0,3 %).
-pub const MIN_BOOT_FRAMES: u64 = 128 * 1024 * 1024 / silex_arch::PAGE_SIZE * 99 / 100;
+pub const MIN_BOOT_FRAMES: u64 = 128 * 1024 * 1024 / basalte_arch::PAGE_SIZE * 99 / 100;
 
 /// Blocs de 1 Mio au moins que le tas du noyau (16 Mio, `KERNEL_HEAP_MAX`)
 /// accorde avant de refuser, dans le scénario `heap-guard` : tous sauf un,
@@ -812,7 +812,7 @@ pub const HEAP_GUARD_MIN_MIB: u64 = 15;
 /// Trames de 4 Kio dans `mib` Mio : le plus de trames que l'allocateur
 /// d'une machine virtuelle de cette taille puisse compter.
 pub const fn frames_of(mib: u32) -> u64 {
-    mib as u64 * 1024 * 1024 / silex_arch::PAGE_SIZE
+    mib as u64 * 1024 * 1024 / basalte_arch::PAGE_SIZE
 }
 
 /// Mémoire du scénario `big-memory`, en Mio : 8 Gio, 32 fois celle des
@@ -1091,7 +1091,7 @@ fn budget_scenario(
 }
 
 /// Ligne du chargeur quand le noyau qu'il charge porte la marque d'une
-/// construction de test (`silex_boot_info::is_test_build`).
+/// construction de test (`basalte_boot_info::is_test_build`).
 pub const TEST_KERNEL_LINE: &str = "boot: test kernel";
 
 /// Propriétés du processeur qui retirent `ARCH_CAPABILITIES` et `BHI_CTRL`
@@ -1561,7 +1561,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 features: &[],
                 on_esp: false,
             }),
-            input: pick_testos_then_silex_after(&CANNOT_START_TESTOS),
+            input: pick_testos_then_basalte_after(&CANNOT_START_TESTOS),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             memory_mib: MEMORY_MIB,
@@ -1603,7 +1603,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
                 features: &["register-return"],
                 on_esp: true,
             }),
-            input: pick_testos_then_silex_after(&TESTOS_RETURNED),
+            input: pick_testos_then_basalte_after(&TESTOS_RETURNED),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
             memory_mib: MEMORY_MIB,
@@ -2431,7 +2431,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
             forbids_before_input: &[],
             forbids: vec![testos::STARTED],
             testos: Some(TESTOS),
-            input: stop_then_silex_after_watchdog(),
+            input: stop_then_basalte_after_watchdog(),
             // Un seul démarrage du firmware ; le menu, et son seul
             // réaffichage complet à l'arrêt du compte à rebours.
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
@@ -2450,7 +2450,7 @@ fn listed_scenarios(version: &str) -> Vec<Scenario> {
 /// Constructions qu'exigent les scénarios `selected`, chacune une fois,
 /// dans l'ordre (paquet, fonctionnalités) : le noyau de chaque scénario
 /// (sauf une image `Garbage`, qui n'en a pas besoin), son chargeur, et
-/// `silex-testos` s'il en inscrit un. Une variante qu'aucun scénario choisi
+/// `basalte-testos` s'il en inscrit un. Une variante qu'aucun scénario choisi
 /// n'emploie n'est pas construite.
 pub fn variants(selected: &[Scenario]) -> Vec<Variant> {
     let mut variants: Vec<Variant> = Vec::new();
@@ -2493,7 +2493,7 @@ const WATCHDOG_WAIT: Duration = Duration::from_secs(330);
 const COUNTDOWN: &str = COUNTDOWN_PREFIX;
 /// Ligne du compte à rebours (sans fin de ligne) que le chargeur écrit
 /// quand il reste `seconds` secondes à un menu neuf, Silex sélectionné :
-/// rendue par `silex_bootmenu::render_countdown`, la seule définition de ce
+/// rendue par `basalte_bootmenu::render_countdown`, la seule définition de ce
 /// texte. Panique si le compte à rebours ne passe jamais par `seconds`.
 fn countdown_line(seconds: u32) -> String {
     let mut menu = Menu::new(2, MENU_TIMEOUT_TICKS);
@@ -2521,20 +2521,20 @@ const MANY_NOT_SHOWN: usize =
     1 + (testos::EXTRA_IDS.end - testos::EXTRA_IDS.start) as usize - MAX_OTHER_ENTRIES;
 
 /// Libellé que le menu donne à l'entrée `Boot<id>` sans description
-/// (`silex_bootmenu::entry_label`, la seule définition de ce texte).
+/// (`basalte_bootmenu::entry_label`, la seule définition de ce texte).
 fn unnamed_label(id: u16) -> String {
     let mut label = [0; 16];
     let len = entry_label(&[], id, &mut label);
     String::from_utf8_lossy(&label[..len]).into_owned()
 }
 
-/// Ligne de `silex-testos` dans le menu (deuxième entrée), sans la marque
+/// Ligne de `basalte-testos` dans le menu (deuxième entrée), sans la marque
 /// de sélection.
 static TESTOS_ENTRY: LazyLock<String> = LazyLock::new(|| format!("2. {}", testos::DESCRIPTION));
-/// Ligne de `silex-testos` sélectionnée : le menu réaffiché après son
+/// Ligne de `basalte-testos` sélectionnée : le menu réaffiché après son
 /// lancement, une fois les touches en attente jetées.
 static TESTOS_SELECTED: LazyLock<String> = LazyLock::new(|| format!("> {}", *TESTOS_ENTRY));
-/// Ligne du chargeur quand `silex-testos` n'a pas pu être lancé.
+/// Ligne du chargeur quand `basalte-testos` n'a pas pu être lancé.
 static CANNOT_START_TESTOS: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::NotStarted));
 /// Ligne du chargeur quand l'entrée `Silex on another volume` n'a pas pu
 /// être lancée.
@@ -2549,11 +2549,11 @@ static CANNOT_START_ELSEWHERE: LazyLock<String> = LazyLock::new(|| {
 /// son lancement manqué, une fois les touches en attente jetées.
 static SELF_ELSEWHERE_SELECTED: LazyLock<String> =
     LazyLock::new(|| format!("> 3. {}", testos::SELF_ELSEWHERE));
-/// Ligne du chargeur quand `silex-testos` a rendu la main.
+/// Ligne du chargeur quand `basalte-testos` a rendu la main.
 static TESTOS_RETURNED: LazyLock<String> = LazyLock::new(|| testos_outcome(Launch::Returned));
 
-/// Ligne écrite par le chargeur après le lancement de `silex-testos`
-/// (`silex_bootmenu::LaunchOutcome`, la seule définition de ce texte).
+/// Ligne écrite par le chargeur après le lancement de `basalte-testos`
+/// (`basalte_bootmenu::LaunchOutcome`, la seule définition de ce texte).
 fn testos_outcome(launch: Launch) -> String {
     LaunchOutcome {
         launch,
@@ -2566,7 +2566,7 @@ fn testos_outcome(launch: Launch) -> String {
 /// traduit en touche « bas ») puis Entrée.
 const ARROW_DOWN_THEN_ENTER: &str = "\x1b[B\r";
 
-/// Scénario qui inscrit `silex-testos` avec les fonctionnalités
+/// Scénario qui inscrit `basalte-testos` avec les fonctionnalités
 /// `testos_features`, le choisit dans le menu (touche `2`) et attend la
 /// ligne `started` puis le format de sa partition (MBR : le disque vvfat
 /// de QEMU porte une table MBR) ; Silex ne démarre pas.
@@ -2606,7 +2606,7 @@ fn testos_started(
     }
 }
 
-/// Scénario de reconnexion : `silex-testos`, inscrit avec
+/// Scénario de reconnexion : `basalte-testos`, inscrit avec
 /// `testos_features` (dont `register-disconnect`), est lancé ; il
 /// déconnecte les pilotes de son volume et rend la main ; relancé, il n'est
 /// trouvé qu'après la connexion de tous les contrôleurs par le chargeur.
@@ -2660,7 +2660,7 @@ fn pick_testos() -> Vec<Input> {
 
 /// Choisit `Silex test OS`, puis Silex une fois `after` affiché (échec ou
 /// retour) et le compte à rebours, s'il avait repris, écoulé.
-fn pick_testos_then_silex_after(after: &'static str) -> Vec<Input> {
+fn pick_testos_then_basalte_after(after: &'static str) -> Vec<Input> {
     vec![
         Input::on(MENU_TITLE, "2"),
         Input::on(after, "1").after_waiting(PAST_COUNTDOWN),
@@ -2675,7 +2675,7 @@ fn keys_before_the_menu() -> Vec<Input> {
 
 /// Une touche ignorée arrête le compte à rebours ; `1` (Silex) part après
 /// l'échéance du chien de garde du firmware.
-fn stop_then_silex_after_watchdog() -> Vec<Input> {
+fn stop_then_basalte_after_watchdog() -> Vec<Input> {
     vec![
         Input::on(MENU_TITLE, "x"),
         Input::on("", "1").after_waiting(WATCHDOG_WAIT),
@@ -3589,7 +3589,7 @@ mod tests {
     }
 
     #[test]
-    fn self_entries_scenario_hides_silex_here_and_shows_it_elsewhere() {
+    fn self_entries_scenario_hides_basalte_here_and_shows_it_elsewhere() {
         let s = named("self-entries");
         assert_eq!(
             s.testos,
@@ -3665,7 +3665,7 @@ mod tests {
     }
 
     #[test]
-    fn chainload_fail_scenario_boots_silex_after_the_error() {
+    fn chainload_fail_scenario_boots_basalte_after_the_error() {
         let s = named("chainload-fail");
         let testos = s.testos.unwrap();
         assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
@@ -4415,15 +4415,15 @@ mod tests {
     fn countdown_texts_are_the_loader_rendering() {
         // Chaque seconde attendue par `menu-default` est la ligne que
         // `render_countdown` écrit pour un menu neuf (Silex sélectionné).
-        let mut menu = silex_bootmenu::Menu::new(2, MENU_TIMEOUT_TICKS);
+        let mut menu = basalte_bootmenu::Menu::new(2, MENU_TIMEOUT_TICKS);
         let mut rendered = Vec::new();
         while menu.seconds_left().is_some_and(|s| s > 0) {
             let mut line = String::new();
-            silex_bootmenu::render_countdown(&mut line, &menu).unwrap();
+            basalte_bootmenu::render_countdown(&mut line, &menu).unwrap();
             if rendered.last() != Some(&line) {
                 rendered.push(line);
             }
-            let _ = menu.handle(silex_bootmenu::Event::Tick);
+            let _ = menu.handle(basalte_bootmenu::Event::Tick);
         }
         let expected: Vec<String> = (1..=3)
             .rev()
@@ -4475,7 +4475,7 @@ mod tests {
     fn every_booting_scenario_requires_a_plausible_count_of_checked_alias_pages() {
         // Au moins une page par segment du noyau (texte, constantes,
         // données) et toutes celles de la pile.
-        assert_eq!(MIN_ALIAS_PAGES, 3 + silex_boot_info::KERNEL_STACK_PAGES);
+        assert_eq!(MIN_ALIAS_PAGES, 3 + basalte_boot_info::KERNEL_STACK_PAGES);
         for name in ["boot", "truncate", "unmapped"] {
             let s = named(name);
             let out = match name {
