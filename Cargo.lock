@@ -4,37 +4,37 @@ version = 4
 
 [[package]]
 name = "basalte-arch"
-version = "0.5.14"
-source = "git+ssh://git@github.com/yrbane/basalte.git?rev=2a26228b6e422a7a4d3ea283bfe18b7a021f29f5#2a26228b6e422a7a4d3ea283bfe18b7a021f29f5"
+version = "0.5.16"
+source = "git+ssh://git@github.com/yrbane/basalte.git?rev=f99f31eadde188102794907066ccbd5b52c9e862#f99f31eadde188102794907066ccbd5b52c9e862"
 
 [[package]]
 name = "basalte-boot-info"
-version = "0.5.14"
-source = "git+ssh://git@github.com/yrbane/basalte.git?rev=2a26228b6e422a7a4d3ea283bfe18b7a021f29f5#2a26228b6e422a7a4d3ea283bfe18b7a021f29f5"
+version = "0.5.16"
+source = "git+ssh://git@github.com/yrbane/basalte.git?rev=f99f31eadde188102794907066ccbd5b52c9e862#f99f31eadde188102794907066ccbd5b52c9e862"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-elf"
-version = "0.5.14"
-source = "git+ssh://git@github.com/yrbane/basalte.git?rev=2a26228b6e422a7a4d3ea283bfe18b7a021f29f5#2a26228b6e422a7a4d3ea283bfe18b7a021f29f5"
+version = "0.5.16"
+source = "git+ssh://git@github.com/yrbane/basalte.git?rev=f99f31eadde188102794907066ccbd5b52c9e862#f99f31eadde188102794907066ccbd5b52c9e862"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-paging"
-version = "0.5.14"
-source = "git+ssh://git@github.com/yrbane/basalte.git?rev=2a26228b6e422a7a4d3ea283bfe18b7a021f29f5#2a26228b6e422a7a4d3ea283bfe18b7a021f29f5"
+version = "0.5.16"
+source = "git+ssh://git@github.com/yrbane/basalte.git?rev=f99f31eadde188102794907066ccbd5b52c9e862#f99f31eadde188102794907066ccbd5b52c9e862"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-tsc"
-version = "0.5.14"
-source = "git+ssh://git@github.com/yrbane/basalte.git?rev=2a26228b6e422a7a4d3ea283bfe18b7a021f29f5#2a26228b6e422a7a4d3ea283bfe18b7a021f29f5"
+version = "0.5.16"
+source = "git+ssh://git@github.com/yrbane/basalte.git?rev=f99f31eadde188102794907066ccbd5b52c9e862#f99f31eadde188102794907066ccbd5b52c9e862"
 
 [[package]]
 name = "bit_field"
@@ -50,7 +50,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "galet"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -63,11 +63,11 @@ dependencies = [
 
 [[package]]
 name = "galet-bootmenu"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "galet-testos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "basalte-arch",
  "galet-bootmenu",
@@ -188,7 +188,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",

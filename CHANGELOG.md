@@ -6,6 +6,13 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.1.1 — 2026-12-10 · « Basalte 0.5.16 épinglé »
+
+- Les cinq dépendances `basalte-*` passent de Basalte 0.5.14 (`2a26228`) à Basalte 0.5.16 (`f99f31eadde188102794907066ccbd5b52c9e862`), la première révision où le chargeur ne vit plus dans Basalte, poussée et verte en intégration continue ; `Cargo.lock` mis à jour par `cargo update -p basalte-arch -p basalte-boot-info -p basalte-elf -p basalte-paging -p basalte-tsc`. Les scénarios démarrent désormais le noyau 0.5.16 (correctif `SYSRET` sur AMD de 0.5.15 compris), construit par `cargo xtask kernel` depuis le clone `target/basalte/f99f31e…`.
+- Aucun changement du chargeur : protocole de démarrage identique entre les deux révisions (le banc de Basalte construisait déjà Galet 0.1.0 avec les crates de son arbre 0.5.16).
+- Porte de qualité verte (34,6 s, 21 scénarios), scénario lent `watchdog` vert (334,8 s).
+- README : révision épinglée actuelle.
+
 ## 0.1.0 — 2026-12-09 · « Galet : le chargeur de démarrage devient un projet à part »
 
 - Le chargeur UEFI de Silex quitte le dépôt du noyau et devient Galet, dépôt à part, avec l'historique de ses chemins (`git filter-repo` sur une copie de Basalte : `boot/`, `lib/bootmenu/`, `test/testos/`, `xtask/`, licences, `rust-toolchain.toml`).

@@ -9,7 +9,7 @@ members = [
 default-members = ["xtask", "lib/bootmenu"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yrbane/galet"
@@ -19,11 +19,11 @@ rust-version = "1.96"
 # dépôt de Basalte, à une révision épinglée. Changer de révision : voir le
 # README (« Mettre à jour la révision de Basalte »).
 [workspace.dependencies]
-basalte-arch = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
-basalte-boot-info = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
-basalte-elf = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
-basalte-paging = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
-basalte-tsc = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "2a26228b6e422a7a4d3ea283bfe18b7a021f29f5" }
+basalte-arch = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
+basalte-boot-info = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
+basalte-elf = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
+basalte-paging = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
+basalte-tsc = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
