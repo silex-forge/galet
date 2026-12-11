@@ -2,7 +2,7 @@
 //! épinglée, assemblage de l'ESP.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -159,6 +159,15 @@ pub fn verify_not_test_build(name: &str, binary: &[u8]) -> io::Result<()> {
 /// d'écrire, jamais un binaire périmé laissé ailleurs.
 pub fn target_dir() -> PathBuf {
     workspace_root().join("target")
+}
+
+/// Dossier de travail d'un test, `target/essais/<name>-<pid>` (jamais sous
+/// `/tmp`) ; `target/essais` est créé, pas le dossier rendu.
+#[cfg(test)]
+pub fn scratch_dir(name: &str) -> PathBuf {
+    let essais = target_dir().join("essais");
+    fs::create_dir_all(&essais).expect("target/essais");
+    essais.join(format!("{name}-{}", std::process::id()))
 }
 
 /// Paquet compilé pour les scénarios.
@@ -490,6 +499,87 @@ fn git_pin(manifest: &str, family: &str, project: &str) -> Result<(String, Strin
     }
 }
 
+/// Cibles du contrôle « aucun C » : l'hôte (`None`, xtask et les tests)
+/// et la cible UEFI du chargeur.
+pub const NO_C_TARGETS: [Option<&str>; 2] = [None, Some(BOOT_TARGET)];
+
+/// Début des lignes de `no-c`, une par cible de [`NO_C_TARGETS`] :
+/// résultats attendus de l'étape (`check::Expect::Lines`).
+pub const NO_C_LINES: &[&str] = &["aucun C : hôte", "aucun C : x86_64-unknown-uefi"];
+
+/// Crates qui compilent ou lient du code C : liaisons `-sys` et outils de
+/// construction C.
+const C_BUILD_CRATES: [&str; 4] = ["cc", "cmake", "bindgen", "pkg-config"];
+
+/// Crates sans doublon de l'arbre `tree` (`cargo tree --prefix none
+/// --format {p}` : `nom vX.Y.Z …` par ligne), et celles qui amènent du C.
+pub fn c_crates(tree: &str) -> (Vec<String>, Vec<String>) {
+    let mut all: Vec<String> = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_string)
+        .collect();
+    all.sort();
+    all.dedup();
+    let c = all
+        .iter()
+        .filter(|name| name.ends_with("-sys") || C_BUILD_CRATES.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    (all, c)
+}
+
+/// Ligne de `no-c` pour `target` (`None` : l'hôte) si l'arbre `tree` est
+/// complet (le chargeur et `jaspe-boot` y sont) et sans C, sinon l'erreur.
+pub fn verify_no_c(target: Option<&str>, tree: &str) -> Result<String, String> {
+    let label = target.unwrap_or("hôte");
+    let (all, c) = c_crates(tree);
+    for needed in [BOOT, "jaspe-boot"] {
+        if !all.iter().any(|name| name == needed) {
+            return Err(format!(
+                "arbre des dépendances ({label}) incomplet : {needed} absent"
+            ));
+        }
+    }
+    if c.is_empty() {
+        Ok(format!("aucun C : {label} ({} crates)", all.len()))
+    } else {
+        Err(format!(
+            "code C dans les dépendances ({label}) : {}",
+            c.join(", ")
+        ))
+    }
+}
+
+/// `cargo tree` de tout l'espace de travail, dépendances normales, de
+/// construction et de développement, pour `target` (`None` : l'hôte),
+/// verrou figé.
+pub fn dependency_tree(target: Option<&str>) -> io::Result<String> {
+    let mut cmd = root_command("cargo");
+    cmd.args([
+        "tree",
+        "--locked",
+        "--workspace",
+        "-e",
+        "normal,build,dev",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    ]);
+    if let Some(target) = target {
+        cmd.args(["--target", target]);
+    }
+    let out = cmd.stderr(Stdio::inherit()).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "cargo tree en échec ({})",
+            out.status
+        )));
+    }
+    String::from_utf8(out.stdout).map_err(io::Error::other)
+}
+
 /// Plafond de taille du chargeur : 320 Kio (`galet.efi` de version,
 /// interface de Jaspe comprise). `size` et `dist` échouent au-delà.
 pub const LOADER_MAX_BYTES: usize = 327_680;
@@ -614,6 +704,49 @@ fn remove_dir_if_present(dir: &Path) -> io::Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Vide `dir` puis le recrée, vide : un résultat périmé (capture d'écran
+/// d'une exécution précédente) ne doit jamais être relu comme s'il venait
+/// d'être produit. Un dossier qui ne peut être vidé (lecture seule) est une
+/// erreur, avec son chemin.
+pub fn fresh_dir(dir: &Path) -> io::Result<()> {
+    remove_dir_if_present(dir)?;
+    fs::create_dir_all(dir)?;
+    if fs::read_dir(dir)?.next().is_some() {
+        return Err(io::Error::other(format!(
+            "{} n'est pas vide après effacement",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Contenu du fichier ordinaire `path` (ni lien, ni périphérique, ni
+/// tube), `max` octets au plus : un fichier de travail relu par la porte
+/// ne peut ni la faire lire sans fin ni la faire grossir.
+pub fn read_regular_bounded(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let refuse = |why: &str| {
+        Err(io::Error::other(format!(
+            "{} : {why}, refusé",
+            path.display()
+        )))
+    };
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return refuse("pas un fichier ordinaire");
+    }
+    if meta.len() > max {
+        return refuse(&format!("plus de {max} octets"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(max.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).map_or(true, |n| n > max) {
+        return refuse(&format!("plus de {max} octets"));
+    }
+    Ok(bytes)
 }
 
 /// Vide `esp_dir` puis y écrit `files` (chemin relatif, contenu).
@@ -748,7 +881,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("galet-xtask-{name}-{}", std::process::id()));
+        let d = scratch_dir(name);
         let _ = fs::remove_dir_all(&d);
         d
     }
@@ -883,6 +1016,74 @@ mod tests {
             notice.contains("OFL-AtkinsonHyperlegibleNext.txt"),
             "NOTICE"
         );
+    }
+
+    /// L'icône « autre système » vient d'IconPark (Apache-2.0) : sa licence
+    /// et son avis sont recopiés de Jaspe à la révision épinglée ; le logo
+    /// de Silex vient du fichier canonique de Jaspe, nommé dans `NOTICE`.
+    #[test]
+    fn the_embedded_icon_licenses_are_the_ones_of_the_pinned_jaspe() {
+        let boot = package_dir("jaspe-boot");
+        let upstream = boot.join("../../assets/icons/iconpark");
+        for (ours, theirs) in [
+            ("LICENSE-ICONPARK", "LICENSE"),
+            ("NOTICE-ICONPARK", "NOTICE"),
+        ] {
+            assert_eq!(
+                fs::read(workspace_root().join(ours)).unwrap(),
+                fs::read(upstream.join(theirs)).unwrap(),
+                "{ours}"
+            );
+        }
+        assert!(
+            boot.join("../../design/logo/silex.svg").is_file(),
+            "logo canonique absent de Jaspe"
+        );
+        let notice = fs::read_to_string(workspace_root().join("NOTICE")).unwrap();
+        for needle in [
+            "LICENSE-ICONPARK",
+            "NOTICE-ICONPARK",
+            "design/logo/silex.svg",
+        ] {
+            assert!(notice.contains(needle), "NOTICE : {needle}");
+        }
+    }
+
+    #[test]
+    fn c_crates_are_found_by_name() {
+        let tree = "galet v0.3.0 (/w/boot)\njaspe-boot v0.40.0 (https://x)\nuefi v0.42.0\nuefi v0.42.0 (*)\n";
+        let (all, c) = c_crates(tree);
+        assert_eq!(all, ["galet", "jaspe-boot", "uefi"]);
+        assert!(c.is_empty());
+        assert_eq!(
+            verify_no_c(None, tree).unwrap(),
+            "aucun C : hôte (3 crates)"
+        );
+        assert!(
+            verify_no_c(Some(BOOT_TARGET), tree)
+                .unwrap()
+                .starts_with(NO_C_LINES[1])
+        );
+        for bad in ["cc", "cmake", "bindgen", "pkg-config", "openssl-sys"] {
+            let with = format!("{tree}{bad} v1.0.0\n");
+            let err = verify_no_c(None, &with).unwrap_err();
+            assert!(err.contains(bad), "{err}");
+        }
+        // `ccc` ou `sys` seuls ne sont pas du C.
+        assert!(c_crates("ccc v1\nsys v1\n").1.is_empty());
+        // Arbre vide ou incomplet : aucun résultat, échec.
+        assert!(verify_no_c(None, "").unwrap_err().contains("incomplet"));
+        assert!(
+            verify_no_c(None, "galet v0.3.0\n")
+                .unwrap_err()
+                .contains("jaspe-boot")
+        );
+    }
+
+    #[test]
+    fn the_no_c_lines_name_each_target() {
+        assert_eq!(NO_C_TARGETS.len(), NO_C_LINES.len());
+        assert_eq!(BOOT_TARGET, "x86_64-unknown-uefi");
     }
 
     #[test]
@@ -1105,6 +1306,65 @@ mod tests {
             Path::new("/w/target/x86_64-unknown-uefi/release/galet.efi")
         );
         assert_eq!(target_dir(), workspace_root().join("target"));
+    }
+
+    /// Vrai si l'utilisateur courant ignore les droits (root) : les essais
+    /// en lecture seule n'y prouvent rien.
+    fn ignores_permissions(dir: &Path) -> bool {
+        let probe = dir.join("sonde");
+        let written = fs::write(&probe, b"x").is_ok();
+        let _ = fs::remove_file(&probe);
+        written
+    }
+
+    #[test]
+    fn a_read_only_directory_of_stale_results_is_never_reused() {
+        use std::os::unix::fs::PermissionsExt;
+        // Essai de l'exécution précédente : captures et dossier en lecture
+        // seule, QEMU ne peut plus rien y écrire ; la porte relisait les
+        // anciennes captures et passait.
+        let dir = temp_dir("stale").join("gfx-default");
+        fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("attente.ppm");
+        fs::write(&stale, b"P6 1 1 255\n\0\0\0").unwrap();
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let skip = ignores_permissions(&dir);
+        let result = fresh_dir(&dir);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if !skip {
+            let err = result.unwrap_err();
+            assert!(err.to_string().contains("gfx-default"), "{err}");
+            assert!(stale.exists());
+        }
+        // Dossier inscriptible : vidé, recréé vide.
+        fresh_dir(&dir).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn only_a_bounded_regular_file_is_read_back() {
+        let dir = temp_dir("bounded");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f");
+        fs::write(&file, b"12345").unwrap();
+        assert_eq!(read_regular_bounded(&file, 5).unwrap(), b"12345");
+        let err = read_regular_bounded(&file, 4).unwrap_err();
+        assert!(err.to_string().contains("plus de 4 octets"), "{err}");
+        // Un lien (vers un fichier ordinaire, ou vers un périphérique sans
+        // fin) n'est jamais suivi.
+        let link = dir.join("lien");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let err = read_regular_bounded(&link, 100).unwrap_err();
+        assert!(
+            err.to_string().contains("pas un fichier ordinaire"),
+            "{err}"
+        );
+        // Un dossier non plus.
+        assert!(read_regular_bounded(&dir, 100).is_err());
+        assert!(read_regular_bounded(&dir.join("absent"), 100).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1,7 +1,8 @@
 # Galet
 
-**État : 0.2.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
-outils graphique de Silex ; Galet suit Basalte 0.6.0 et Jaspe 0.35.0.**
+**État : 0.3.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+outils graphique de Silex, chaque entrée porte son icône (le logo de
+Silex en regard de Silex) ; Galet suit Basalte 0.6.0 et Jaspe 0.40.0.**
 
 ![Le menu de démarrage de Galet, thème sombre, capturé sous QEMU](docs/captures/menu-sombre.png)
 
@@ -16,20 +17,28 @@ démarrage et lui passe la main.
 **Le menu a l'allure du reste du système** : même charte, mêmes pans,
 même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
 (liste et étiquettes de [Jaspe](https://github.com/silex-forge/jaspe)),
-mis en page et rastérisés par le même code que les applications — et
-tout cela tient dans un binaire de **212 992 octets** (plafond de
-320 Kio vérifié à chaque commit). Le menu apparaît **19 ms** après
-l'entrée du chargeur sous QEMU avec KVM, scénario seul (premier rendu
-plein écran en 1 280 × 800 : 12 ms ; de 16 à 62 ms sous la charge du banc
-complet), puis seul ce qui change est redessiné.
+même palette (schéma Galet, accent bleu-vert), **le logo de Silex** en
+regard de son entrée et une icône d'écran devant chaque autre système —
+mis en page et rastérisés par le même code que les applications. Tout
+cela tient dans un binaire de **222 208 octets** (plafond de 320 Kio
+vérifié à chaque commit : 105 472 octets de marge). Le menu apparaît en
+**12 à 26 ms** après l'entrée du chargeur sous QEMU avec KVM, scénarios
+graphiques lancés un à un (premier rendu plein écran en 1 280 × 800 :
+6 à 18 ms), puis seul ce qui change est redessiné.
 
-| Thème sombre (par défaut) | Thème clair (`theme-light`) | Après une flèche |
+| Thème sombre (par défaut) | Thème clair (`theme-light`) | Après une flèche (bas) |
 |---|---|---|
 | ![sombre](docs/captures/menu-sombre.png) | ![clair](docs/captures/menu-clair.png) | ![touche](docs/captures/menu-touche.png) |
 
 Ces images sont des captures réelles de l'écran de QEMU (`screendump`),
 comparées **au pixel près** par les scénarios du banc au rendu du même
 menu sur l'hôte.
+
+Le logo est **le fichier SVG de Silex**, le même partout : celui de Jaspe
+(`design/logo/silex.svg`, à la révision épinglée), pré-rendu à 24 px à la
+compilation de `jaspe-boot`, sans retouche ni copie ; le chargeur ne lit
+ni n'analyse aucun SVG au démarrage. Le logo et l'icône « autre système »
+pèsent 4 608 octets (2 880 + 1 728).
 
 Ce que voit l'utilisateur garde le nom du système : le menu graphique
 s'intitule « Silex — démarrage » (le menu texte de secours, `Silex boot
@@ -47,8 +56,9 @@ Le menu n'apparaît que si le micrologiciel connaît d'autres systèmes
 (sinon Silex démarre aussitôt). Il propose Silex puis jusqu'à huit autres
 systèmes ; Silex démarre au bout de 3 s sans touche.
 
-- **Graphique** (par défaut) : flèches haut et bas (la liste ne boucle
-  pas : en haut, « haut » ne fait rien), Début et Fin, Entrée démarre,
+- **Graphique** (par défaut) : flèches haut et bas, qui bouclent (haut
+  sur la première ligne va à la dernière, bas sur la dernière à la
+  première, comme le menu texte), Début et Fin, Entrée démarre,
   Échap passe au menu texte (console de secours) ; toute touche arrête le
   compte à rebours et affiche l'aide. Dessiné dans le mode d'écran courant
   du micrologiciel (jamais changé : le noyau reçoit le même), de
@@ -56,7 +66,10 @@ systèmes ; Silex démarre au bout de 3 s sans touche.
   tampon d'image, ou posés par `Blt` (mode `PixelBltOnly`, tampon d'image
   annoncé trop petit). Thème sombre de la charte, ou clair si le chargeur
   est construit avec la fonctionnalité `theme-light` : rien n'est lu au
-  démarrage pour le choisir.
+  démarrage pour le choisir. Chaque entrée porte une icône de tête :
+  le logo de Silex pour Silex, l'icône « autre système » pour un
+  chaînage ; l'icône suit le genre de l'entrée, jamais une donnée lue :
+  seules ces deux icônes embarquées existent.
 - **Texte** (repli) : l'ancien menu, inchangé (touches `1` à `9`,
   flèches qui bouclent), quand il n'y a pas de GOP, que le mode est en
   `PixelBitMask`, trop petit ou trop grand, que l'arène ne peut être
@@ -150,13 +163,22 @@ crates `jaspe-*` sont épinglées comme celles de Basalte, par dépendance
 git à une **révision exacte**, la même pour toutes, écrite aussi dans
 `jaspe.rev` ; des tests de `xtask` vérifient l'accord du fichier, du
 `Cargo.toml` et du `Cargo.lock`, et que le chargeur prend la source
-`atlas` (jamais le moteur de polices). Aujourd'hui Jaspe 0.35.0
-(`fb25327`).
+`atlas` (jamais le moteur de polices). Aujourd'hui Jaspe 0.40.0
+(`cd04900`).
 
 La police d'où vient l'atlas (Atkinson Hyperlegible Next) est sous SIL
 OFL 1.1 : sa licence est recopiée dans `OFL-AtkinsonHyperlegibleNext.txt`
 (identique à celle de Jaspe à la révision épinglée, vérifié par un test)
 et décrite dans `NOTICE`. Aucune police n'est lue à l'exécution.
+L'icône « autre système » vient d'IconPark (Apache-2.0) : sa licence et
+son avis sont recopiés dans `LICENSE-ICONPARK` et `NOTICE-ICONPARK`
+(identiques à ceux de Jaspe, vérifié par un test).
+
+**Aucun C.** `cargo xtask no-c` (étape `no-c` de `check` et de la CI)
+parcourt l'arbre des dépendances de tout l'espace de travail —
+normales, de construction et de développement — pour l'hôte et pour la
+cible UEFI, et échoue sur toute crate `-sys`, `cc`, `cmake`, `bindgen`
+ou `pkg-config` (aujourd'hui : 39 crates, aucune).
 
 ### Mettre à jour la révision de Jaspe
 
@@ -165,6 +187,11 @@ et décrite dans `NOTICE`. Aucune police n'est lue à l'exécution.
    `Cargo.toml`.
 3. `cargo update -p jaspe-boot` (et les autres `jaspe-*`), puis
    `cargo xtask check` (taille comprise).
+4. Si les tests de licence échouent, recopier depuis Jaspe à la même
+   révision `assets/fonts/OFL-AtkinsonHyperlegibleNext.txt` et
+   `assets/icons/iconpark/LICENSE` et `NOTICE` (en `LICENSE-ICONPARK`,
+   `NOTICE-ICONPARK`) ; si l'image du menu change, relire les captures
+   et mettre à jour les empreintes (voir le manuel).
 
 Pour essayer l'arbre de travail de Jaspe sans rien pousser, même
 méthode que pour Basalte : `--config
@@ -184,6 +211,8 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu`, `miri-gfx`, `miri-heap` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test` ; exigée avant chaque commit |
 | `cargo xtask test [--jobs <n>] [--slow\|--list\|<scénario>…]` | scénarios QEMU |
 | `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU (menu graphique) |
+| `cargo xtask step <étape>` | une seule étape de `check`, avec ses résultats attendus (ce que lance la CI) |
+| `cargo xtask no-c` | aucune crate de code C dans les dépendances, hôte et cible UEFI |
 | `cargo xtask size` | compile le chargeur de version et affiche sa taille ; échoue au-delà du plafond de **320 Kio** (327 680 octets) |
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
@@ -198,15 +227,25 @@ prise) est comparée au pixel près au même menu rendu sur l'hôte par
 `galet-gfx` à la taille de l'écran capturé — `gfx-default` (menu neuf,
 puis une seconde plus tard ; le compte à rebours démarre le **vrai noyau
 de Basalte**), `gfx-light` (thème clair), `gfx-blt` (même image posée par
-`Blt`), `gfx-keys` (bas, capture, deux fois haut sans boucler, bas,
-Entrée lance testos), `gfx-escape` (Échap rend le menu texte, même
+`Blt`), `gfx-keys` (bas, capture, deux fois haut — la seconde boucle
+vers la dernière ligne —, deux fois bas — la première boucle vers la
+première ligne —, Entrée lance testos), `gfx-escape` (Échap rend le menu texte, même
 entrée choisie), `menu-text-fallback` (sans carte graphique : le menu
 texte, Silex démarré). Les constructions de test écrivent sur le port
 série, par `EFI_SERIAL_IO_PROTOCOL`, des lignes `gfx: …` (mode, sortie,
 chaque image rendue, touches, temps jusqu'à la première image, pic de
 l'arène rendue) qui synchronisent les captures ; le chargeur de version
 n'en contient rien. `cargo xtask test` affiche le temps et le pic de
-chaque scénario graphique.
+chaque scénario graphique. Le dossier des captures est vidé avant chaque
+scénario, et un dossier qui ne peut l'être (lecture seule) fait échouer
+le scénario : une capture périmée n'est jamais relue comme neuve ; chaque
+capture est relue comme fichier ordinaire de taille bornée.
+
+**Résultats attendus.** Chaque étape de `check` doit, en plus de finir
+sans erreur, produire ses résultats : la ligne `Finished` de cargo pour
+clippy, un `test result: ok.` par exécutable de test (tests de l'hôte,
+Miri), les lignes de taille et de `no-c`, autant de scénarios réussis
+qu'annoncés ; sinon la porte échoue (sortie gardée, bornée à 64 Mio).
 
 **Menu texte** (les 21 autres, sans carte graphique : `-vga none`, donc
 sans GOP, le menu texte est lu sur la série) : menu et compte à rebours,
@@ -224,7 +263,8 @@ Variables : `GALET_NO_KVM` (`1` : émulation imposée), `GALET_OVMF_CODE` /
 
 ## Intégration continue
 
-`.github/workflows/ci.yml` lance les étapes de `check`, mot pour mot, plus
+`.github/workflows/ci.yml` lance chaque étape de `check` par
+`cargo xtask step <étape>` (mêmes commandes, mêmes résultats attendus), plus
 le scénario lent et `dist`, à chaque poussée sur `main`. Depuis 0.1.2, les
 dépôts `silex-forge/galet` et `silex-forge/basalte` sont publics et Galet
 lit Basalte par HTTPS : aucune clé de déploiement ni aucun secret. Jusqu'à
@@ -233,7 +273,7 @@ Depuis 0.1.4, le travail des scénarios n'installe QEMU et OVMF que depuis
 les dépôts d'Ubuntu : les sources apt tierces de l'image hébergée sont
 retirées avant `apt-get update` (l'une d'elles avait répondu 403).
 
-## Limites connues (0.2.0)
+## Limites connues (0.3.0)
 
 - Écran de plus de 2 048 pixels de côté (2 560 × 1 600, 4K) : menu texte,
   le tampon arrière de `jaspe-boot` étant borné à 2 048 ; Galet ne change
@@ -253,4 +293,6 @@ retirées avant `apt-get update` (l'une d'elles avait répondu 403).
 
 MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) ; les
 glyphes pré-rendus de la police Atkinson Hyperlegible Next embarqués dans
-le binaire restent sous SIL OFL 1.1 (`OFL-AtkinsonHyperlegibleNext.txt`).
+le binaire restent sous SIL OFL 1.1 (`OFL-AtkinsonHyperlegibleNext.txt`) ;
+l'icône « autre système » d'IconPark reste sous Apache-2.0
+(`LICENSE-ICONPARK`, `NOTICE-ICONPARK`).

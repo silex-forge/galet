@@ -27,6 +27,91 @@ pub struct Step {
     pub args: Vec<String>,
     /// Étape sautée tant qu'il n'existe aucune crate `lib/*`.
     pub needs_libs: bool,
+    /// Résultats que sa sortie doit contenir (`missing_results`) : une
+    /// étape qui finit bien sans les produire échoue.
+    pub expects: Expect,
+}
+
+/// Résultats attendus dans la sortie d'une étape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// Rien (`cargo fmt --check` se tait quand tout va bien).
+    Nothing,
+    /// La ligne `Finished` de cargo (la compilation a eu lieu).
+    Finished,
+    /// Un `test result: ok.` par exécutable de test lancé (`Running`,
+    /// `Doc-tests`), et au moins un.
+    EveryTestBinary,
+    /// Chacune de ces lignes (début de ligne, après les blancs).
+    Lines(&'static [&'static str]),
+    /// Autant de `scénario <nom> ... ok` que la première ligne de `test`
+    /// en annonce, et au moins un.
+    EveryScenario,
+}
+
+/// Lignes de `output`, codes de couleur ANSI (`ESC [ … m`) ôtés et blancs
+/// de tête retirés.
+fn plain_lines(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(|line| {
+            let mut plain = String::with_capacity(line.len());
+            let mut chars = line.chars();
+            while let Some(c) = chars.next() {
+                if c == '\u{1b}' {
+                    // Jusqu'à la lettre finale de la séquence.
+                    for c in chars.by_ref() {
+                        if c.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                } else {
+                    plain.push(c);
+                }
+            }
+            plain.trim_start().to_string()
+        })
+        .collect()
+}
+
+/// Ce qui manque à `output` pour satisfaire `expect`, ou `None`.
+pub fn missing_results(expect: Expect, output: &str) -> Option<String> {
+    let lines = plain_lines(output);
+    if lines.iter().any(|l| l == TRUNCATED) {
+        return Some(TRUNCATED.to_string());
+    }
+    let count = |pred: &dyn Fn(&str) -> bool| lines.iter().filter(|l| pred(l)).count();
+    match expect {
+        Expect::Nothing => None,
+        Expect::Finished => (count(&|l| l.starts_with("Finished ")) == 0)
+            .then(|| "aucune ligne « Finished » de cargo".to_string()),
+        Expect::EveryTestBinary => {
+            let binaries = count(&|l| l.starts_with("Running ") || l.starts_with("Doc-tests "));
+            let ok = count(&|l| l.starts_with("test result: ok."));
+            (binaries == 0 || ok != binaries)
+                .then(|| format!("{ok} « test result: ok. » pour {binaries} exécutable(s) de test"))
+        }
+        Expect::Lines(wanted) => {
+            let absent: Vec<&str> = wanted
+                .iter()
+                .filter(|w| count(&|l| l.starts_with(**w)) == 0)
+                .copied()
+                .collect();
+            (!absent.is_empty()).then(|| format!("lignes absentes : {absent:?}"))
+        }
+        Expect::EveryScenario => {
+            let announced = lines.iter().find_map(|l| {
+                l.split_once(" scénario")
+                    .and_then(|(n, _)| n.parse::<usize>().ok())
+            });
+            let ok = count(&|l| l.starts_with("scénario ") && l.contains(" ... ok ("));
+            match announced {
+                Some(n) if n > 0 && n == ok => None,
+                Some(n) => Some(format!("{ok} scénario(s) réussi(s) sur {n} annoncé(s)")),
+                None => Some("nombre de scénarios jamais annoncé".to_string()),
+            }
+        }
+    }
 }
 
 /// Ce qui existe dans le dépôt, dont dépendent certaines étapes.
@@ -72,15 +157,26 @@ fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &P
             &["-p", package, "--target", target, "--", "-D", "warnings"],
         ),
     )
+    .expecting(Expect::Finished)
 }
 
-/// Étape lancée sans condition sur ce qui existe dans le dépôt.
+/// Étape lancée sans condition sur ce qui existe dans le dépôt, sans
+/// résultat attendu (à préciser par [`Step::expecting`]).
 fn plain_step(name: &'static str, args: Vec<String>) -> Step {
     Step {
         name,
         program: "cargo",
         args,
         needs_libs: false,
+        expects: Expect::Nothing,
+    }
+}
+
+impl Step {
+    /// La même étape, qui doit produire `expects`.
+    #[must_use]
+    pub fn expecting(self, expects: Expect) -> Self {
+        Self { expects, ..self }
     }
 }
 
@@ -120,7 +216,7 @@ fn miri_step(name: &'static str, packages: &[String], target_dir: &Path) -> Step
     args.extend(package_args(packages));
     Step {
         needs_libs: true,
-        ..plain_step(name, args)
+        ..plain_step(name, args).expecting(Expect::EveryTestBinary)
     }
 }
 
@@ -140,8 +236,17 @@ pub fn steps(lib_dirs: &[String], target_dir: &Path) -> Vec<Step> {
                 target_dir,
                 &["--workspace", "--all-targets", "--", "-D", "warnings"],
             ),
-        ),
-        plain_step("test-host", cargo_args(&["test"], target_dir, &[])),
+        )
+        .expecting(Expect::Finished),
+        plain_step("test-host", cargo_args(&["test"], target_dir, &[]))
+            .expecting(Expect::EveryTestBinary),
+        // Aucun code C dans aucune dépendance, pour l'hôte et pour la cible
+        // UEFI (`build::c_crates`).
+        plain_step(
+            "no-c",
+            cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "no-c"]),
+        )
+        .expecting(Expect::Lines(crate::build::NO_C_LINES)),
     ];
     steps.extend(miri_steps(&libs, target_dir));
     steps.push(clippy_target(
@@ -157,14 +262,20 @@ pub fn steps(lib_dirs: &[String], target_dir: &Path) -> Vec<Step> {
         target_dir,
     ));
     // Taille du chargeur de version, plafonnée (`build::LOADER_MAX_BYTES`).
-    steps.push(plain_step(
-        "size-boot",
-        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "size"]),
-    ));
-    steps.push(plain_step(
-        "qemu-test",
-        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
-    ));
+    steps.push(
+        plain_step(
+            "size-boot",
+            cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "size"]),
+        )
+        .expecting(Expect::Lines(&["galet.efi : "])),
+    );
+    steps.push(
+        plain_step(
+            "qemu-test",
+            cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
+        )
+        .expecting(Expect::EveryScenario),
+    );
     steps
 }
 
@@ -220,6 +331,26 @@ pub fn run(args: &[String]) -> ExitCode {
         libs: !lib_dirs.is_empty(),
     };
     run_steps(&steps(&lib_dirs, &crate::build::target_dir()), present)
+}
+
+/// `step <étape>` : une seule étape de `check`, telle quelle (commande et
+/// résultats attendus) ; l'intégration continue lance ainsi chacune.
+pub fn run_one(args: &[String]) -> ExitCode {
+    let root = workspace_root();
+    let lib_dirs = lib_crates(&root.join("lib"));
+    let all = steps(&lib_dirs, &crate::build::target_dir());
+    let [name] = args else {
+        eprintln!("usage : cargo xtask step <étape>");
+        return ExitCode::FAILURE;
+    };
+    let Some(step) = all.into_iter().find(|s| s.name == name) else {
+        eprintln!("erreur : étape inconnue : {name}");
+        return ExitCode::FAILURE;
+    };
+    let present = Present {
+        libs: !lib_dirs.is_empty(),
+    };
+    run_steps(&[step], present)
 }
 
 /// Vrai si `steps` lance QEMU (étape `qemu-test`) : les variables
@@ -291,20 +422,20 @@ fn run_lane(
                 print_header(step);
             }
             let start = Instant::now();
-            let result = if live {
-                step_command(step)
-                    .status()
-                    .map(|status| Captured::Finished(String::new(), status))
-            } else {
-                run_captured(step_command(step), stop)
-            };
+            // Sortie toujours recueillie (résultats attendus) ; au fil de
+            // l'eau, elle est aussi recopiée à mesure.
+            let result = run_captured(step_command(step), stop, live);
             let (output, failure) = match result {
                 Ok(Captured::Interrupted(name)) => {
                     outcomes.push(Outcome::Interrupted(name));
                     failed = Some(name);
                     continue;
                 }
-                Ok(Captured::Finished(output, status)) if status.success() => (output, None),
+                Ok(Captured::Finished(output, status)) if status.success() => {
+                    let missing = missing_results(step.expects, &output)
+                        .map(|what| format!("étape {} : résultats manquants ({what})", step.name));
+                    (output, missing)
+                }
                 Ok(Captured::Finished(output, status)) => (
                     output,
                     Some(format!("étape {} en échec ({status})", step.name)),
@@ -457,7 +588,11 @@ enum Captured {
 /// compilateurs, programmes de test) sont tués (`kill_tree`). Il reste
 /// dans le groupe de processus de `xtask` : un Ctrl-C au terminal
 /// l'arrête comme les autres étapes.
-fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<Captured> {
+fn run_captured(
+    mut cmd: Command,
+    stop: &OnceLock<&'static str>,
+    echo: bool,
+) -> io::Result<Captured> {
     let (mut reader, writer) = io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
     let mut child = cmd.spawn()?;
@@ -465,10 +600,7 @@ fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<C
     // sinon la lecture n'atteindrait jamais la fin.
     drop(cmd);
     thread::scope(|scope| {
-        let read = scope.spawn(move || {
-            let mut output = Vec::new();
-            reader.read_to_end(&mut output).map(|_| output)
-        });
+        let read = scope.spawn(move || read_output(&mut reader, echo));
         loop {
             if let Some(status) = child.try_wait()? {
                 let output = read.join().expect("lecture de la sortie")?;
@@ -488,6 +620,46 @@ fn run_captured(mut cmd: Command, stop: &OnceLock<&'static str>) -> io::Result<C
             thread::sleep(Duration::from_millis(50));
         }
     })
+}
+
+/// Octets de sortie gardés au plus par étape ; au-delà, la suite est
+/// encore recopiée (au fil de l'eau) mais plus gardée, et une ligne le dit
+/// à la fin de ce qui est gardé (les résultats attendus d'après manquent).
+pub const MAX_OUTPUT_BYTES: usize = 64 << 20;
+
+/// Dernière ligne d'une sortie tronquée : une étape tronquée échoue.
+const TRUNCATED: &str = "(sortie tronquée : plus de 64 Mio)";
+
+/// Lit `reader` jusqu'au bout ; `echo` : recopie chaque morceau lu sur la
+/// sortie standard. Garde [`MAX_OUTPUT_BYTES`] au plus.
+fn read_output(reader: &mut impl Read, echo: bool) -> io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut output = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        let data = &chunk[..n];
+        if echo {
+            let mut out = io::stdout().lock();
+            out.write_all(data)?;
+            out.flush()?;
+        }
+        let room = MAX_OUTPUT_BYTES.saturating_sub(output.len());
+        truncated |= n > room;
+        output.extend_from_slice(&data[..n.min(room)]);
+    }
+    if truncated {
+        output.push(b'\n');
+        output.extend_from_slice(TRUNCATED.as_bytes());
+        output.push(b'\n');
+    }
+    Ok(output)
 }
 
 /// Exécute les étapes par groupes (`lanes`), les groupes en même temps,
@@ -588,6 +760,7 @@ mod tests {
                     "fmt",
                     "clippy-host",
                     "test-host",
+                    "no-c",
                     "clippy-boot",
                     "clippy-testos",
                     "size-boot",
@@ -614,6 +787,7 @@ mod tests {
             program: "sh",
             args: vec!["-c".to_string(), script.to_string()],
             needs_libs: false,
+            expects: Expect::Nothing,
         }
     }
 
@@ -636,9 +810,13 @@ mod tests {
     }
 
     #[test]
-    fn a_live_lane_keeps_no_output_but_still_sees_failures() {
-        // Sortie affichée au fil de l'eau : rien à recueillir.
-        let (ok, bad) = (sh_step("ok", "true"), sh_step("bad", "exit 2"));
+    fn a_live_lane_also_keeps_its_output_and_sees_failures() {
+        // Sortie affichée au fil de l'eau, et gardée pour les résultats
+        // attendus.
+        let (ok, bad) = (
+            sh_step("ok", "echo un"),
+            sh_step("bad", "echo deux; exit 2"),
+        );
         let outcomes = run_lane(&[&ok, &bad], PRESENT, true, &OnceLock::new());
         let [
             Outcome::Ran {
@@ -655,7 +833,7 @@ mod tests {
         else {
             panic!("{outcomes:?}")
         };
-        assert!(first.is_empty() && second.is_empty());
+        assert_eq!((first.as_str(), second.as_str()), ("un\n", "deux\n"));
         assert!(failure.contains("étape bad en échec"), "{failure}");
     }
 
@@ -670,6 +848,83 @@ mod tests {
         let stop = OnceLock::new();
         run_lane(&[&bad], PRESENT, false, &stop);
         assert_eq!(stop.get(), None);
+    }
+
+    #[test]
+    fn a_step_that_succeeds_without_its_expected_results_fails() {
+        for live in [false, true] {
+            let silent = Step {
+                expects: Expect::Lines(&["galet.efi : "]),
+                ..sh_step("size-boot", "echo rien")
+            };
+            let after = sh_step("after", "true");
+            let outcomes = run_lane(&[&silent, &after], PRESENT, live, &OnceLock::new());
+            let Outcome::Ran { failure, .. } = &outcomes[0] else {
+                panic!("{outcomes:?}")
+            };
+            let failure = failure.as_deref().unwrap();
+            assert!(failure.contains("résultats manquants"), "{failure}");
+            assert!(failure.contains("galet.efi : "), "{failure}");
+            assert_eq!(outcomes[1], Outcome::NotRun("size-boot"));
+        }
+    }
+
+    #[test]
+    fn missing_results_are_named() {
+        use Expect::*;
+        assert_eq!(missing_results(Nothing, ""), None);
+        assert!(missing_results(Finished, "Compiling x\n").is_some());
+        // Couleurs de cargo ôtées, blancs de tête aussi.
+        assert_eq!(
+            missing_results(Finished, "\u{1b}[1m\u{1b}[92m    Finished\u{1b}[0m `dev`\n"),
+            None
+        );
+        let two_ok = "     Running unittests src/lib.rs (a)\ntest result: ok. 3 passed\n   Doc-tests x\ntest result: ok. 0 passed\n";
+        assert_eq!(missing_results(EveryTestBinary, two_ok), None);
+        // Un exécutable sans son résultat (arrêté, ou sortie perdue).
+        let lost = "     Running unittests src/lib.rs (a)\n     Running tests/b.rs (b)\ntest result: ok. 1 passed\n";
+        assert!(
+            missing_results(EveryTestBinary, lost)
+                .unwrap()
+                .contains("1 « test result")
+        );
+        assert!(missing_results(EveryTestBinary, "").is_some());
+        assert!(
+            missing_results(Lines(&["a : ", "b : "]), "a : 1\n")
+                .unwrap()
+                .contains("b : ")
+        );
+        assert_eq!(missing_results(Lines(&["a : "]), "  a : 1\n"), None);
+        let run =
+            "2 scénarios, 8 à la fois au plus\nscénario x ... ok (1 s)\nscénario y ... ok (2 s)\n";
+        assert_eq!(missing_results(EveryScenario, run), None);
+        let short = "2 scénarios, 8 à la fois au plus\nscénario x ... ok (1 s)\n";
+        assert!(
+            missing_results(EveryScenario, short)
+                .unwrap()
+                .contains("1 scénario(s) réussi(s) sur 2")
+        );
+        assert!(missing_results(EveryScenario, "").is_some());
+        assert!(missing_results(EveryScenario, "0 scénario, 1 à la fois au plus\n").is_some());
+        // Une sortie tronquée échoue, quoi qu'elle contienne.
+        let cut = format!("a : 1\n{TRUNCATED}\n");
+        assert!(missing_results(Lines(&["a : "]), &cut).is_some());
+    }
+
+    #[test]
+    fn the_output_kept_is_bounded() {
+        let big = vec![b'x'; MAX_OUTPUT_BYTES + 10];
+        let kept = read_output(&mut big.as_slice(), false).unwrap();
+        assert!(kept.len() < MAX_OUTPUT_BYTES + 64);
+        let text = String::from_utf8_lossy(&kept);
+        assert!(missing_results(Expect::Nothing, &text).is_some());
+    }
+
+    #[test]
+    fn every_step_but_fmt_expects_results() {
+        for s in steps(&["elf".to_string()], Path::new("/w/target")) {
+            assert_eq!(s.expects == Expect::Nothing, s.name == "fmt", "{}", s.name);
+        }
     }
 
     #[test]
@@ -785,6 +1040,7 @@ mod tests {
                 "fmt",
                 "clippy-host",
                 "test-host",
+                "no-c",
                 "miri",
                 "clippy-boot",
                 "clippy-testos",
@@ -865,18 +1121,22 @@ mod tests {
     #[test]
     fn the_ci_workflow_runs_every_step_of_check() {
         // La CI répartit les étapes de `check` entre plusieurs travaux (les
-        // scénarios QEMU seuls sur leur machine) : chacune doit y figurer
-        // telle quelle, dossier cible `target`, nightly par sa variable.
+        // scénarios QEMU seuls sur leur machine) : chacune y est lancée par
+        // `xtask step`, avec ses résultats attendus, dossier cible `target`.
         let root = workspace_root();
         let workflow = fs::read_to_string(root.join(CI_WORKFLOW)).unwrap();
         let lib_dirs = lib_crates(&root.join("lib"));
         let all = steps(&lib_dirs, Path::new("target"));
         assert!(all.iter().any(|s| s.name == "qemu-test"));
+        assert!(all.iter().any(|s| s.name == "no-c"));
         for step in all {
-            let command = format!("{} {}", step.program, step.args.join(" "))
-                .replace(&format!("+{MIRI_TOOLCHAIN} "), "+$MIRI_TOOLCHAIN ");
+            let command = format!(
+                "cargo run --locked --target-dir target -p xtask -- step {}\n",
+                step.name
+            );
+            let command_closed = command.replace('\n', " </dev/null\n");
             assert!(
-                workflow.contains(&command),
+                workflow.contains(&command) || workflow.contains(&command_closed),
                 "{CI_WORKFLOW} : étape {} absente ({command})",
                 step.name
             );

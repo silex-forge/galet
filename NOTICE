@@ -11,8 +11,10 @@ graphique de Silex (https://github.com/silex-forge/jaspe).
 
 Dépendances Rust : la crate `uefi` (MIT OR Apache-2.0, crates.io), les
 crates `basalte-*` du dépôt de Basalte (MIT OR Apache-2.0) et les crates
-`jaspe-*` du dépôt de Jaspe (MIT OR Apache-2.0), toutes deux à une
-révision épinglée (`Cargo.toml`, `jaspe.rev`).
+`jaspe-*` du dépôt de Jaspe (MIT OR Apache-2.0 ; `jaspe-boot` sous
+`(MIT OR Apache-2.0) AND Apache-2.0` pour l'icône d'IconPark qu'elle
+embarque), toutes deux à une révision épinglée (`Cargo.toml`,
+`jaspe.rev`).
 
 Police embarquée sous forme d'atlas — SIL Open Font License 1.1
 ---------------------------------------------------------------
@@ -37,3 +39,21 @@ Galet ; la licence ne déclare aucun nom réservé. Aucun fichier de police
 n'est lu ni analysé à l'exécution : seuls les masques de glyphes,
 vérifiés à la compilation, sont dans le binaire. La seconde police de
 Jaspe (JetBrains Mono) n'est pas embarquée.
+
+Icônes du menu, pré-rendues à la compilation
+--------------------------------------------
+Chaque entrée du menu graphique porte une icône de tête de 24 px,
+pré-rendue par `jaspe-boot` à sa compilation (poids par plan, vérifiés à
+la compilation) ; aucun fichier SVG n'est lu ni analysé à l'exécution.
+
+  Logo de Silex : fichier canonique design/logo/silex.svg du dépôt de
+    Jaspe, à la révision de `jaspe.rev`, rendu tel quel (ses couleurs,
+    jamais retouché ni recopié) ; sous la licence de Jaspe
+    (MIT OR Apache-2.0).
+
+  « Autre système » : icône `computer` d'IconPark, © ByteDance Inc.
+    Amont   : https://github.com/bytedance/IconPark
+    Licence : Apache License 2.0, texte dans LICENSE-ICONPARK ; origine
+              et modifications dans NOTICE-ICONPARK (copies de
+              assets/icons/iconpark/LICENSE et NOTICE du dépôt de Jaspe à
+              la même révision ; un test de xtask vérifie l'identité).

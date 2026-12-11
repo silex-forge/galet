@@ -2,8 +2,8 @@
 //! ticks de Galet ([`TICK_MS`]), libellés pris tels que Galet les a
 //! validés.
 
-use galet_bootmenu::{MENU_TIMEOUT_TICKS, TICK_MS};
-use jaspe_boot::{Action, BootError, BootMenu, GopFormat, Key};
+use galet_bootmenu::{MAX_ENTRIES, MENU_TIMEOUT_TICKS, TICK_MS};
+use jaspe_boot::{Action, BootError, BootIcon, BootMenu, GopFormat, Key};
 use jaspe_geom::{Rect, Size};
 use jaspe_theme::{AppPalette, Scheme, Theme as JaspeTheme, app_palette};
 use jaspe_ui::Fonts;
@@ -27,17 +27,73 @@ pub enum Theme {
 }
 
 impl Theme {
-    /// Palette d'application du schéma Étincelle dans ce thème (constantes
-    /// générées par `jaspe-theme`).
+    /// Palette d'application du schéma par défaut de Jaspe (Galet, accent
+    /// bleu-vert) dans ce thème (constantes générées par `jaspe-theme`).
     #[must_use]
     pub const fn palette(self) -> AppPalette {
         app_palette(
-            Scheme::Etincelle,
+            Scheme::DEFAULT,
             match self {
                 Self::Dark => JaspeTheme::Dark,
                 Self::Light => JaspeTheme::Light,
             },
         )
+    }
+}
+
+/// Entrées au plus qui portent une icône : toutes celles du menu.
+pub const MAX_ICONS: usize = MAX_ENTRIES;
+
+/// Icône de tête de l'entrée `index` : le logo de Silex pour la première
+/// (le noyau Basalte), « autre système » pour un chaînage. Les deux sont
+/// pré-rendues dans `jaspe-boot` à sa construction (le logo depuis le
+/// fichier canonique de Jaspe) : rien de lu au démarrage ne choisit autre
+/// chose qu'une de ces deux icônes embarquées.
+#[must_use]
+pub const fn entry_icon(index: usize) -> BootIcon {
+    if index == 0 {
+        BootIcon::Silex
+    } else {
+        BootIcon::OtherSystem
+    }
+}
+
+/// Icônes des `count` premières entrées (au plus [`MAX_ICONS`]), sans
+/// allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryIcons {
+    icons: [Option<BootIcon>; MAX_ICONS],
+    len: usize,
+}
+
+impl EntryIcons {
+    /// Les icônes, dans l'ordre des entrées.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Option<BootIcon>] {
+        self.icons.get(..self.len).unwrap_or_default()
+    }
+
+    /// Nombre d'icônes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Vrai sans aucune icône.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Icônes des `count` premières entrées ([`entry_icon`]), bornées à
+/// [`MAX_ICONS`].
+#[must_use]
+pub fn entry_icons(count: usize) -> EntryIcons {
+    let len = count.min(MAX_ICONS);
+    EntryIcons {
+        icons: core::array::from_fn(|i| (i < len).then_some(entry_icon(i))),
+        len,
     }
 }
 
@@ -91,16 +147,20 @@ impl GfxMenu {
         theme: Theme,
     ) -> Result<Self, BootError> {
         let side = |v: usize| u32::try_from(v).map_err(|_| BootError::Size);
-        let menu = BootMenu::new(
+        let icons = entry_icons(labels.len());
+        let mut menu = BootMenu::with_icons(
             Fonts {
                 atlas: &jaspe_atlas::BOOT,
             },
             labels,
+            icons.as_slice(),
             default,
             seconds,
             Size::new(side(width)?, side(height)?),
             theme.palette(),
         )?;
+        // Les flèches bouclent, comme dans le menu texte.
+        menu.set_wrap(true);
         Ok(Self { menu, ticks: 0 })
     }
 
@@ -197,6 +257,18 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_is_the_default_scheme_of_jaspe() {
+        assert_eq!(
+            Theme::Dark.palette(),
+            app_palette(Scheme::DEFAULT, JaspeTheme::Dark)
+        );
+        assert_eq!(
+            Theme::Light.palette(),
+            app_palette(Scheme::DEFAULT, JaspeTheme::Light)
+        );
+    }
+
+    #[test]
     fn the_fingerprint_is_fnv1a_over_little_endian_pixels() {
         assert_eq!(fingerprint([]), 0xcbf2_9ce4_8422_2325);
         // FNV-1a 64 de « a\0\0\0 ».
@@ -210,6 +282,26 @@ mod tests {
         let r = menu.render(&mut out, 640, GopFormat::Bgrx).unwrap();
         assert_eq!((r.width(), r.height()), (640, 400));
         (menu, out)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
+    fn the_icons_are_drawn_beside_the_entries() {
+        let (_, with_icons) = small(Theme::Dark);
+        let mut plain = BootMenu::new(
+            Fonts {
+                atlas: &jaspe_atlas::BOOT,
+            },
+            &["Silex 0.2.0", "autre"],
+            0,
+            3,
+            Size::new(640, 400),
+            Theme::Dark.palette(),
+        )
+        .unwrap();
+        let mut without = vec![0; 640 * 400];
+        plain.render(&mut without, 640, GopFormat::Bgrx).unwrap();
+        assert_ne!(with_icons, without);
     }
 
     #[test]
@@ -229,14 +321,35 @@ mod tests {
     }
 
     #[test]
+    fn silex_carries_its_logo_every_other_entry_the_other_system_icon() {
+        assert_eq!(entry_icon(0), BootIcon::Silex);
+        for index in [1, 2, MAX_ICONS - 1, MAX_ICONS, usize::MAX] {
+            assert_eq!(entry_icon(index), BootIcon::OtherSystem);
+        }
+        let icons = entry_icons(3);
+        assert_eq!(
+            icons.as_slice(),
+            &[
+                Some(BootIcon::Silex),
+                Some(BootIcon::OtherSystem),
+                Some(BootIcon::OtherSystem)
+            ]
+        );
+        // Au-delà de la table : bornée, jamais plus de `MAX_ICONS`.
+        assert_eq!(entry_icons(usize::MAX).len(), MAX_ICONS);
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
-    fn arrows_do_not_wrap_enter_boots_escape_asks_for_the_console() {
+    fn arrows_wrap_enter_boots_escape_asks_for_the_console() {
         let (mut menu, _) = small(Theme::Dark);
-        // Flèche haut sur la première ligne : rien ne bouge (la liste de
-        // Jaspe ne boucle pas), le compte à rebours s'arrête.
+        // Flèche haut sur la première ligne : la dernière (la liste boucle,
+        // comme l'ancien menu texte), le compte à rebours s'arrête.
         assert_eq!(menu.key(0x01, 0), Ok(None));
-        assert_eq!((menu.selected(), menu.countdown()), (Some(0), None));
+        assert_eq!((menu.selected(), menu.countdown()), (Some(1), None));
+        // Bas sur la dernière : la première.
         assert_eq!(menu.key(0x02, 0), Ok(None));
+        assert_eq!(menu.selected(), Some(0));
         assert_eq!(menu.key(0x02, 0), Ok(None));
         assert_eq!(menu.selected(), Some(1));
         // Une touche ordinaire (un chiffre) ne fait rien d'autre.
@@ -305,18 +418,23 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
     fn the_reference_images_are_unchanged() {
-        assert_eq!(reference(Theme::Dark, &[]), REF_DARK, "sombre, en attente");
-        assert_eq!(reference(Theme::Light, &[]), REF_LIGHT, "clair, en attente");
-        assert_eq!(
+        // Les trois d'un coup : un changement voulu se relit en une fois
+        // (sombre en attente, clair en attente, sombre après bas).
+        let actual = [
+            reference(Theme::Dark, &[]),
+            reference(Theme::Light, &[]),
             reference(Theme::Dark, &[(0x02, 0)]),
-            REF_DARK_KEY,
-            "sombre, après bas"
+        ];
+        assert_eq!(
+            actual,
+            [REF_DARK, REF_LIGHT, REF_DARK_KEY],
+            "empreintes : {actual:#018x?}"
         );
     }
 
-    const REF_DARK: u64 = 0x541a_f896_114e_7e78;
-    const REF_LIGHT: u64 = 0x1229_2eb4_c67d_b74f;
-    const REF_DARK_KEY: u64 = 0x040b_3e18_de64_590d;
+    const REF_DARK: u64 = 0x408a_69f7_a6dc_8251;
+    const REF_LIGHT: u64 = 0xb609_bb72_b145_83f7;
+    const REF_DARK_KEY: u64 = 0x7816_231c_57ea_f0e3;
 
     #[test]
     #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]

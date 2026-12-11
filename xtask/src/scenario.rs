@@ -991,8 +991,9 @@ fn gfx_default() -> Scenario {
 }
 
 /// Navigation au clavier dans le menu graphique : bas (capturé), deux fois
-/// haut (la liste ne boucle pas : la première ligne reste choisie), bas,
-/// Entrée lancent `galet-testos`.
+/// haut (la liste boucle : de la première ligne à la dernière), deux fois
+/// bas (de la dernière à la première, puis la seconde), Entrée lancent
+/// `galet-testos`.
 fn gfx_keys() -> Scenario {
     let name = "gfx-keys";
     Scenario {
@@ -1001,7 +1002,8 @@ fn gfx_keys() -> Scenario {
             contains(&gfx_key(0x2, 1)),
             contains(frame(2)),
             contains(&gfx_key(0x1, 0)),
-            contains(&gfx_key(0x1, 0)),
+            contains(&gfx_key(0x1, 1)),
+            contains(&gfx_key(0x2, 0)),
             contains(&gfx_key(0x2, 1)),
             contains("gfx: arena freed"),
             contains(testos::STARTED_OK),
@@ -1016,7 +1018,8 @@ fn gfx_keys() -> Scenario {
             Input::on(frame(1), ARROW_DOWN),
             shot_input(frame(2), name, "touche"),
             Input::on("", ARROW_UP_TWICE).after_waiting(Duration::from_millis(500)),
-            Input::on("selected Some(0)", "\x1b[B\r").after_waiting(Duration::from_millis(500)),
+            Input::on("selected Some(1)", "\x1b[B\x1b[B\r")
+                .after_waiting(Duration::from_millis(500)),
         ],
         shots: vec![Shot {
             name: "touche",
@@ -1027,7 +1030,7 @@ fn gfx_keys() -> Scenario {
         }],
         ..gfx_base(
             name,
-            "flèches et Entrée dans le menu graphique (sans boucler) lancent l'autre système",
+            "flèches (qui bouclent) et Entrée dans le menu graphique lancent l'autre système",
             &["test-build"],
         )
     }

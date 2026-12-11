@@ -1,0 +1,77 @@
+Icônes du bureau de Silex
+=========================
+
+Origine
+-------
+Projet    : IconPark, © ByteDance Inc.
+Dépôt     : https://github.com/bytedance/IconPark
+Commit    : 8dc132da4c85671ba6a5962c87aa2bdafbf158e9 (24 février 2023, dernier commit du dépôt)
+Chemin    : source/<Catégorie>/<nom>.svg
+Copié le  : 7 décembre 2026
+Licence   : Apache License 2.0, texte complet dans iconpark/LICENSE
+            (identique au LICENSE amont de ce commit)
+Fichiers  : 73 SVG, sous iconpark/<Catégorie>/<nom>.svg, noms d'origine.
+            Les 73 copies sont identiques octet pour octet aux fichiers
+            amont de ce commit (empreintes Git comparées le 7 décembre 2026).
+            Le dépôt amont n'a pas de fichier NOTICE.
+
+Modifications (Apache-2.0, § 4 b)
+---------------------------------
+Les fichiers SVG de ce dossier ne sont pas modifiés. Les images affichées
+par Silex en sont dérivées à la construction, de trois façons :
+
+1. Recoloration de toutes les icônes : les quatre couleurs réservées
+   d'IconPark (black, #2F88FF, white, #43CCF8) sont remplacées par les
+   couleurs du schéma de Silex ; en forme « trait », le corps et le cœur
+   sont vidés et le trait prend la couleur du texte.
+
+2. Retouches déclarées, dans outils/retouches.toml, pour sept dessins :
+   - Office/folder-open : le dos du dossier rempli en couleur de cœur ;
+     un trait intérieur ajouté sur la face.
+   - Office/notepad : la page remplie en couleur de corps ; deux lignes
+     d'écriture ajoutées.
+   - Office/picture : le cadre rempli en couleur de cœur ; la montagne
+     en couleur de traits intérieurs.
+   - Office/file-zip : une page de fond ajoutée ; le bandeau rempli en
+     couleur de corps ; le sigle tracé en couleur de traits intérieurs.
+   - Music/voice : un creux de pied ajouté sous la capsule ; deux traits
+     de grille ajoutés sur la capsule.
+   - Travel/earth : le globe rempli en couleur de corps, le fuseau central
+     en couleur de cœur ; méridiens et parallèles en traits intérieurs.
+   - Build/great-wall : le mur rempli en couleur de corps ; une assise
+     basse ajoutée en couleur de cœur ; les joints en traits intérieurs.
+
+3. Règle du cœur (charte, § 5.2), automatique : sur une icône dessinée en
+   multicolore qui n'a pas de surface de cœur, une plaque rectangulaire est
+   ajoutée sous chaque groupe de traits intérieurs. Dans les maquettes,
+   dix icônes en reçoivent : Office/notepad (après sa retouche) et, par
+   cette seule règle, Office/folder-close, Office/folder-code,
+   Office/file-text, Office/file-code, Office/box, Office/file-cabinet,
+   Others/terminal, Hardware/server, Hardware/router.
+
+Les icônes ainsi dérivées sont distribuées sous la même licence
+Apache-2.0, avec ce fichier.
+
+Attribution affichée dans « À propos » :
+  Icônes : IconPark, © ByteDance, licence Apache-2.0, modifiées par Silex.
+
+Dans Jaspe (ajouté le 9 décembre 2026)
+--------------------------------------
+Ce dossier est recopié tel quel dans Jaspe, la boîte à outils graphique
+de Silex : mêmes 73 SVG, intacts, et même LICENSE. Le fichier des
+retouches cité plus haut est recopié lui aussi, dans
+design/outils/retouches.toml (mêmes sept retouches).
+
+Dérivation faite par Jaspe, à la construction (crates/jaspe-iconpark) :
+  - derive.rs applique les retouches déclarées (point 2), puis la règle
+    du cœur (point 3) avec les mêmes paramètres (groupes à moins de
+    6 unités, débord de 4, retrait de 3 au bord du corps, aire minimale
+    36) ; les plaques obtenues sont celles des maquettes, à l'aplatissement
+    des courbes près (moins de 0,01 unité) ; la règle s'applique aux
+    73 dessins, la forme « trait » n'en montre rien ;
+  - build.rs lit le dessin dérivé par jaspe-svg-subset (contours aplatis
+    en virgule fixe 24.8, couleurs réservées rattachées à quatre
+    emplacements) et l'encode dans un atlas binaire (jaspe-icons) ; les
+    73 dessins y sont ;
+  - à l'exécution, jaspe-icons recolore les quatre emplacements avec les
+    couleurs du schéma (recoloration décrite au point 1 ci-dessus).

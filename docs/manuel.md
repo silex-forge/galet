@@ -1,4 +1,4 @@
-# Manuel de Galet (0.2.0)
+# Manuel de Galet (0.3.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -11,13 +11,15 @@ Le menu n'apparaît que si le micrologiciel connaît d'autres systèmes que
 Silex ; sinon Silex démarre aussitôt. Silex est toujours la première
 ligne ; viennent ensuite jusqu'à huit autres systèmes, dans l'ordre de
 `BootOrder`. Sans touche, la ligne choisie (Silex) démarre au bout de
-3 secondes ; la ligne « Démarrage dans N s » décompte.
+3 secondes ; la ligne « Démarrage dans N s » décompte. Chaque ligne du
+menu graphique porte une icône : le logo de Silex devant Silex, une
+icône d'écran devant chaque autre système.
 
 ### Menu graphique (par défaut)
 
 | Touche | Effet |
 |---|---|
-| ↑ / ↓ | ligne précédente / suivante ; la liste **ne boucle pas** (en haut, ↑ ne fait rien) |
+| ↑ / ↓ | ligne précédente / suivante ; la liste **boucle** (↑ sur la première ligne va à la dernière, ↓ sur la dernière à la première) |
 | Début / Fin | première / dernière ligne |
 | Entrée | démarre la ligne choisie |
 | Échap | passe au menu texte (console de secours), même ligne choisie |
@@ -43,9 +45,11 @@ y reste jusqu'au démarrage.
 - **Installation** : `BOOTX64.EFI` (archive de la version, ou
   `cargo xtask dist`) dans `\EFI\BOOT\` de la partition EFI ; le noyau et
   l'image de démarrage dans `\silex\kernel.elf` et `\silex\boot.img`.
-- **Taille** : 212 992 octets en 0.2.0 ; plafond de 327 680 octets
+- **Taille** : 222 208 octets en 0.3.0 (212 992 en 0.2.0 ; les deux
+  icônes pèsent 4 608 octets) ; plafond de 327 680 octets
   (320 Kio) vérifié par `cargo xtask size`, `check`, la CI et `dist`.
-- **Thème** : sombre par défaut (charte de Jaspe, schéma Étincelle).
+- **Thème** : sombre par défaut (charte de Jaspe, schéma par défaut
+  Galet, accent bleu-vert).
   Thème clair : construire avec la fonctionnalité `theme-light`
   (`cargo build --release -p galet --target x86_64-unknown-uefi
   --features theme-light`). Le thème n'est jamais lu au démarrage : un
@@ -63,6 +67,10 @@ y reste jusqu'au démarrage.
   d'image plus petit que son mode n'est jamais écrit (`Blt` le
   remplace). Tant que la signature du noyau n'est pas vérifiée, le risque
   *evil maid* reste entier (conception de Silex).
+- **Icônes** : seules deux icônes existent, pré-rendues dans le binaire
+  (le logo de Silex, depuis le fichier SVG canonique de Jaspe, et
+  `computer` d'IconPark) ; l'icône d'une ligne suit son genre (Silex ou
+  chaînage), jamais une donnée lue. Aucun SVG n'est lu au démarrage.
 
 ## 3. Développeur
 
@@ -71,13 +79,15 @@ y reste jusqu'au démarrage.
 | Crate | Rôle | `unsafe` |
 |---|---|---|
 | `galet-bootmenu` | entrées `Boot####`, machine à états et texte du menu de secours, attente touche-ou-tick | non |
-| `galet-gfx` | menu graphique : `choose_output` (tampon d'image, `Blt` ou texte, avec la raison), `arena_bytes`, `GfxMenu` (sur `jaspe_boot::BootMenu`, ticks de 100 ms ramenés aux secondes de Jaspe), thème, empreinte des images | non |
+| `galet-gfx` | menu graphique : `choose_output` (tampon d'image, `Blt` ou texte, avec la raison), `arena_bytes`, `GfxMenu` (sur `jaspe_boot::BootMenu::with_icons`, liste qui boucle par `set_wrap`, ticks de 100 ms ramenés aux secondes de Jaspe), `entry_icon` (logo de Silex pour la ligne 0, « autre système » sinon), thème, empreinte des images | non |
 | `galet-heap` | table de bits de l'arène (unités de 64 octets, alignement jusqu'à une page, libération vérifiée, occupation et pic) | non |
 | `galet` (`boot/`) | entrées-sorties UEFI : `heap.rs` (allocateur global sur l'arène), `gfx.rs` (GOP, recopie directe ou `Blt`, boucle du menu), `trace.rs` (lignes `gfx:` des constructions de test), `menu.rs` (choix graphique ou texte, lancements) | oui, documenté bloc par bloc |
 
 Le texte du menu vient de `jaspe-boot` en source `atlas` (jamais
 `engine`) : un test de `xtask` le vérifie dans `Cargo.toml`.
-`Ui::set_atlas` (icônes) n'est jamais appelé.
+`Ui::set_atlas` (rastériseur d'icônes) n'est jamais appelé : les deux
+icônes de tête sont des poids par plan pré-rendus, teints sans
+rastériseur ni allocation par `jaspe-boot`.
 
 ### Mémoire
 
@@ -85,19 +95,31 @@ Le texte du menu vient de `jaspe-boot` en source `atlas` (jamais
 (neuf entrées) sur l'hôte et la rejoue dans `galet-heap` à la taille que
 prend Galet : l'interface culmine à 20 992 octets en plus du tampon
 arrière, de 640 × 400 à 1 920 × 1 080 ; sur 400 changements de choix,
-l'occupation revient au même octet près et le pic ne grandit pas. Sous
-QEMU (1 280 × 800), l'arène de 5 140 480 octets culmine à 4 107 648
-(8 203 648 avec le tampon du `Blt`) et est rendue entière.
+l'occupation revient au même octet près et le pic ne grandit pas.
+L'interface culmine à 22 016 octets en 0.3.0 (20 992 en 0.2.0, avant les
+icônes). Sous QEMU (1 280 × 800), l'arène de 5 140 480 octets culmine à
+4 108 224 (8 204 224 avec le tampon du `Blt`) et est rendue entière.
 
 ### Banc de test
 
-`cargo xtask check` : formatage, clippy, tests de l'hôte, Miri
-(`galet-bootmenu`, `galet-gfx`, `galet-heap`), clippy UEFI, taille, puis
-les 27 scénarios QEMU. Les scénarios graphiques capturent l'écran par le
+`cargo xtask check` : formatage, clippy, tests de l'hôte, contrôle
+« aucun C » (`no-c` : ni crate `-sys`, ni `cc`, `cmake`, `bindgen`,
+`pkg-config`, pour l'hôte et la cible UEFI), Miri (`galet-bootmenu`,
+`galet-gfx`, `galet-heap`), clippy UEFI, taille, puis les 27 scénarios
+QEMU. Chaque étape doit produire ses résultats attendus
+(`check::Expect` : ligne `Finished`, un `test result: ok.` par
+exécutable de test, lignes de taille et de `no-c`, autant de scénarios
+réussis qu'annoncés), sinon la porte échoue ; la CI lance chaque étape
+par `cargo xtask step <étape>`. Les fichiers de travail des tests de
+`xtask` vont dans `target/essais/`, jamais sous `/tmp`. Les scénarios graphiques capturent l'écran par le
 moniteur de QEMU (`stop`, `screendump`, `cont`) quand la trace annonce
 l'image voulue, et la comparent au pixel près au menu rendu sur l'hôte à
 la même taille (`xtask/src/screen.rs`) ; une capture qui diffère laisse
 l'image attendue à côté (`target/screens/<scénario>/<nom>.attendu.ppm`).
+Le dossier des captures est vidé avant chaque scénario (un dossier en
+lecture seule le fait échouer : essai fait en 0.3.0, où une capture
+périmée passait auparavant pour neuve) et chaque capture est relue comme
+fichier ordinaire de taille bornée.
 Les empreintes des images de référence en 1 280 × 800 sont figées dans
 `galet-gfx` (`the_reference_images_are_unchanged`).
 

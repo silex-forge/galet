@@ -30,7 +30,7 @@ use scenario::{Display, Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|size|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check|step <étape>|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|size|no-c|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -47,6 +47,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("check") => return check::run(&args[1..]),
+        Some("step") => return check::run_one(&args[1..]),
+        Some("no-c") => no_c(),
         Some("build") => build_esp(),
         Some("run") => run_window(),
         Some("test") => return test(&args[1..]),
@@ -508,9 +510,9 @@ fn run_scenario(
     );
     if let Some(first) = scenario.shots.first() {
         let dir = scenario::shot_path(scenario.name, first.name);
+        // Vidé ou rien : une capture périmée ne passe jamais pour neuve.
         if let Some(dir) = dir.parent() {
-            let _ = fs::remove_dir_all(dir);
-            fs::create_dir_all(dir).map_err(|e| format!("dossier des captures : {e}"))?;
+            build::fresh_dir(dir).map_err(|e| format!("dossier des captures : {e}"))?;
         }
     }
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
@@ -663,6 +665,19 @@ fn size() -> io::Result<()> {
     build::verify_size("galet.efi", &boot)
 }
 
+/// `no-c` : aucune crate de code C (`-sys`, `cc`, `cmake`, `bindgen`,
+/// `pkg-config`) dans l'arbre des dépendances de l'espace de travail —
+/// normales, de construction et de développement — pour l'hôte puis pour
+/// la cible UEFI (`build::c_crates`).
+fn no_c() -> io::Result<()> {
+    for target in build::NO_C_TARGETS {
+        let tree = build::dependency_tree(target)?;
+        let line = build::verify_no_c(target, &tree).map_err(io::Error::other)?;
+        println!("{line}");
+    }
+    Ok(())
+}
+
 fn dist() -> io::Result<()> {
     let root = check::workspace_root();
     refuse_dirty_tree(&root).map_err(|err| io::Error::other(format!("chargeur refusé : {err}")))?;
@@ -800,7 +815,7 @@ mod tests {
 
     #[test]
     fn dist_checks_the_real_working_tree_against_head() {
-        let dir = std::env::temp_dir().join(format!("galet-xtask-dirty-{}", std::process::id()));
+        let dir = crate::build::scratch_dir("dirty");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "--quiet"]);
@@ -1206,7 +1221,7 @@ mod tests {
 
     #[test]
     fn vars_copy_is_fresh_and_writable_even_from_a_read_only_source() {
-        let dir = std::env::temp_dir().join(format!("galet-xtask-vars-{}", std::process::id()));
+        let dir = crate::build::scratch_dir("vars");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("OVMF_VARS.fd");

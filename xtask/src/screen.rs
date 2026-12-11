@@ -138,12 +138,20 @@ pub fn differences(actual: &Image, expected: &Image) -> (usize, Option<(usize, u
     (count, first)
 }
 
+/// Taille au plus d'une capture relue : en-tête et pixels d'un écran de
+/// `MAX_SIDE` × `MAX_SIDE` (au-delà, le menu graphique n'est pas montré).
+pub const MAX_PPM_BYTES: u64 = 64 + 3 * (galet_gfx::MAX_SIDE as u64) * (galet_gfx::MAX_SIDE as u64);
+
 /// Compare chaque capture de `scenario` au menu attendu ; une capture qui
-/// diffère laisse l'image attendue à côté (`<nom>.attendu.ppm`).
+/// diffère laisse l'image attendue à côté (`<nom>.attendu.ppm`). Chaque
+/// capture est relue comme fichier ordinaire borné
+/// (`build::read_regular_bounded`), dans un dossier vidé avant le scénario
+/// (`build::fresh_dir`) : absente ou périmée, le scénario échoue.
 pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
     for shot in &scenario.shots {
         let path = shot_path(scenario.name, shot.name);
-        let bytes = fs::read(&path).map_err(|e| format!("capture {} : {e}", path.display()))?;
+        let bytes = crate::build::read_regular_bounded(&path, MAX_PPM_BYTES)
+            .map_err(|e| format!("capture {} : {e}", path.display()))?;
         let actual = read_ppm(&bytes).map_err(|e| format!("capture {} : {e}", shot.name))?;
         let want = expected(&shot.screen, version, actual.width, actual.height)?;
         let (count, first) = differences(&actual, &want);
@@ -182,7 +190,7 @@ mod tests {
 
     #[test]
     fn a_written_ppm_reads_back_and_differences_are_counted() {
-        let dir = std::env::temp_dir().join(format!("galet-xtask-ppm-{}", std::process::id()));
+        let dir = crate::build::scratch_dir("ppm");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.ppm");
         let image = Image {

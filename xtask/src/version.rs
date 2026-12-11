@@ -405,7 +405,7 @@ mod tests {
 
     /// Dépôt minimal dans un dossier temporaire.
     fn repository(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("galet-xtask-{name}-{}", std::process::id()));
+        let root = crate::build::scratch_dir(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("xtask")).unwrap();
         fs::write(root.join("Cargo.toml"), CARGO_TOML).unwrap();
