@@ -3,8 +3,8 @@ Copyright (c) les auteurs de Galet — MIT OR Apache-2.0
 (voir LICENSE-MIT et LICENSE-APACHE)
 
 Galet est le chargeur de démarrage du système Silex
-(https://github.com/yrbane/silex) ; il démarre Basalte, le noyau de Silex
-(https://github.com/yrbane/basalte), dont il reprend les crates du
+(https://github.com/silex-forge/silex) ; il démarre Basalte, le noyau de Silex
+(https://github.com/silex-forge/basalte), dont il reprend les crates du
 protocole de démarrage. Son code vient du dépôt de Basalte, historique
 compris.
 

@@ -688,7 +688,7 @@ mod tests {
         let mut text = String::from("[workspace.dependencies]\n");
         for (crate_name, rev) in ["basalte-arch", "basalte-elf"].iter().zip(revs) {
             text.push_str(&format!(
-                "{crate_name} = {{ git = \"ssh://git@github.com/yrbane/basalte.git\", rev = \"{rev}\" }}\n"
+                "{crate_name} = {{ git = \"https://github.com/silex-forge/basalte.git\", rev = \"{rev}\" }}\n"
             ));
         }
         text
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(
             basalte_pin(&manifest(&[PIN, PIN])),
             Ok((
-                "ssh://git@github.com/yrbane/basalte.git".to_string(),
+                "https://github.com/silex-forge/basalte.git".to_string(),
                 PIN.to_string()
             ))
         );
@@ -717,13 +717,13 @@ mod tests {
     fn the_repository_pins_one_revision_of_basalte() {
         let manifest = fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
         let (url, _) = basalte_pin(&manifest).unwrap();
-        assert_eq!(url, "ssh://git@github.com/yrbane/basalte.git");
+        assert_eq!(url, "https://github.com/silex-forge/basalte.git");
         // Le verrou suit : chaque paquet basalte-* vient de cette révision.
         let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).unwrap();
         let (_, rev) = basalte_pin(&manifest).unwrap();
         let sources = lock
             .lines()
-            .filter(|l| l.starts_with("source = \"git+ssh://git@github.com/yrbane/basalte.git"))
+            .filter(|l| l.starts_with("source = \"git+https://github.com/silex-forge/basalte.git"))
             .collect::<Vec<_>>();
         assert!(!sources.is_empty());
         assert!(
@@ -734,7 +734,7 @@ mod tests {
 
     #[test]
     fn basalte_is_cloned_from_the_variable_the_sibling_or_the_url() {
-        let url = "ssh://git@github.com/yrbane/basalte.git";
+        let url = "https://github.com/silex-forge/basalte.git";
         let none = Path::new("/nonexistent/basalte");
         assert_eq!(basalte_source(Some("/src/b"), none, url), "/src/b");
         assert_eq!(basalte_source(Some(""), none, url), url);

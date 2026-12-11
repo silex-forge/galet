@@ -1,12 +1,12 @@
 # Galet
 
-**État : 0.1.1 — le chargeur de démarrage, projet à part, suit Basalte 0.5.16.**
+**État : 0.1.2 — le chargeur de démarrage, projet à part, suit Basalte 0.5.16.**
 
-Galet est le chargeur de démarrage de [Silex](https://github.com/yrbane/silex),
+Galet est le chargeur de démarrage de [Silex](https://github.com/silex-forge/silex),
 une application UEFI x86_64 écrite en Rust qui remplace GRUB : elle
 propose les autres systèmes que le micrologiciel connaît (menu de
 démarrage, compte à rebours, chaînage vers leur chargeur), puis charge
-[Basalte](https://github.com/yrbane/basalte), le noyau de Silex, construit
+[Basalte](https://github.com/silex-forge/basalte), le noyau de Silex, construit
 ses tables de pages, relève la carte mémoire, quitte les services de
 démarrage et lui passe la main.
 
@@ -38,7 +38,7 @@ ELF (`basalte-elf`), tables de pages (`basalte-paging`), horloge
 `Cargo.toml` racine :
 
 ```toml
-basalte-arch = { git = "ssh://git@github.com/yrbane/basalte.git", rev = "<sha>" }
+basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "<sha>" }
 ```
 
 Les cinq dépendances nomment la même révision (un test de `xtask` le
@@ -52,7 +52,7 @@ posée, sinon le dépôt frère `../basalte` s'il existe, sinon l'URL du
 
 ### Mettre à jour la révision de Basalte
 
-1. Pousser le commit voulu de Basalte (`main` de `yrbane/basalte`).
+1. Pousser le commit voulu de Basalte (`main` de `silex-forge/basalte`).
 2. Remplacer la révision dans les cinq lignes `basalte-*` du `Cargo.toml`.
 3. `cargo update -p basalte-arch -p basalte-boot-info -p basalte-elf
    -p basalte-paging -p basalte-tsc` (met `Cargo.lock` à jour), puis
@@ -66,7 +66,7 @@ frère, par exemple
 
 ```sh
 cargo build -p galet --target x86_64-unknown-uefi \
-  --config 'patch."ssh://git@github.com/yrbane/basalte.git".basalte-arch.path="../basalte/lib/arch"' \
+  --config 'patch."https://github.com/silex-forge/basalte.git".basalte-arch.path="../basalte/lib/arch"' \
   …  # une option --config par crate basalte-*
 ```
 
@@ -115,13 +115,11 @@ Variables : `GALET_NO_KVM` (`1` : émulation imposée), `GALET_OVMF_CODE` /
 
 ## Intégration continue
 
-`.github/workflows/ci.yml` est écrit (les étapes de `check`, mot pour mot,
-plus le scénario lent et `dist`) mais **n'a jamais tourné** : Galet n'a pas
-encore de dépôt distant, et une machine de GitHub ne pourrait pas lire
-Basalte, privé, sans une **clé de déploiement** en lecture seule sur
-`yrbane/basalte` (sa moitié privée en secret de Galet, chargée dans un
-agent SSH avant cargo) ou sans que Basalte devienne public. Rien de cela
-n'est créé à ce jour.
+`.github/workflows/ci.yml` lance les étapes de `check`, mot pour mot, plus
+le scénario lent et `dist`, à chaque poussée sur `main`. Depuis 0.1.2, les
+dépôts `silex-forge/galet` et `silex-forge/basalte` sont publics et Galet
+lit Basalte par HTTPS : aucune clé de déploiement ni aucun secret. Jusqu'à
+0.1.1, Basalte était privé et lu par SSH : la CI échouait faute de clé.
 
 ## Licence
 

@@ -3,15 +3,11 @@
 # QEMU seuls sur leur machine, puis le scénario lent et le chargeur de
 # `cargo xtask dist`.
 #
-# NON EXÉCUTÉ À CE JOUR. Galet dépend des crates `basalte-*` du dépôt de
-# Basalte (dépendances git épinglées, `Cargo.toml`) et ses scénarios
-# démarrent le noyau de Basalte à la même révision (`cargo xtask kernel`
-# dans un clone). Les deux dépôts étant privés, une machine de GitHub ne
-# peut pas lire Basalte sans une clé de déploiement (clé SSH en lecture
-# seule sur `yrbane/basalte`, sa moitié privée dans un secret de Galet,
-# chargée par `webfactory/ssh-agent` ou `ssh-agent` avant cargo) ou sans
-# que Basalte devienne public. Aucune n'est créée : voir le README,
-# « Intégration continue ».
+# Galet dépend des crates `basalte-*` du dépôt de Basalte (dépendances
+# git épinglées, `Cargo.toml`) et ses scénarios démarrent le noyau de
+# Basalte à la même révision (`cargo xtask kernel` dans un clone). Les deux
+# dépôts sont publics (organisation `silex-forge`) depuis 0.1.2 : Basalte
+# est lu par HTTPS, sans clé ni secret.
 #
 # Chaque commande ci-dessous est celle de `check`, mot pour mot, dossier
 # cible `target` : le test `the_ci_workflow_runs_every_step_of_check` de
@@ -36,7 +32,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Cargo lit les dépendances git par le client git (clé SSH de l'agent).
+  # Cargo lit les dépendances git par le client git (HTTPS, dépôt public).
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   # QEMU émulé (sans KVM) est lent sur une machine hébergée : délai large.
   GALET_TEST_TIMEOUT: "300"

@@ -6,6 +6,12 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.1.2 — 2026-12-11 · « Dépôts dans silex-forge, Basalte lu par HTTPS »
+
+- Les dépôts ont été transférés vers l'organisation `silex-forge` : toutes les adresses `yrbane/basalte`, `yrbane/galet`, `yrbane/silex` deviennent `silex-forge/…` (manifeste `repository`, README, NOTICE, workflow, tests de xtask).
+- Basalte est public : les cinq dépendances `basalte-*` (toujours épinglées sur Basalte 0.5.16, `f99f31eadde188102794907066ccbd5b52c9e862`) passent de `ssh://git@github.com/…` à `https://github.com/silex-forge/basalte.git`, verrou compris ; le clone de Basalte des scénarios suit la même adresse. La CI n'a plus besoin de clé : elle échouait jusqu'ici faute de pouvoir lire Basalte par SSH.
+- Commentaire du workflow et section « Intégration continue » du README réécrits (plus de dépôt privé, ni clé de déploiement, ni secret).
+
 ## 0.1.1 — 2026-12-10 · « Basalte 0.5.16 épinglé »
 
 - Les cinq dépendances `basalte-*` passent de Basalte 0.5.14 (`2a26228`) à Basalte 0.5.16 (`f99f31eadde188102794907066ccbd5b52c9e862`), la première révision où le chargeur ne vit plus dans Basalte, poussée et verte en intégration continue ; `Cargo.lock` mis à jour par `cargo update -p basalte-arch -p basalte-boot-info -p basalte-elf -p basalte-paging -p basalte-tsc`. Les scénarios démarrent désormais le noyau 0.5.16 (correctif `SYSRET` sur AMD de 0.5.15 compris), construit par `cargo xtask kernel` depuis le clone `target/basalte/f99f31e…`.
