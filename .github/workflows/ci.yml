@@ -82,8 +82,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Seules les sources d'Ubuntu restent : une source tierce de l'image
+      # hébergée (packages.microsoft.com…) a déjà fait échouer
+      # `apt-get update` (403), et Galet n'en prend rien.
       - name: QEMU et OVMF
         run: |
+          sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu.sources' -print -delete
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
           ls -l /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd

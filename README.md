@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.1.3 — le chargeur de démarrage, projet à part, suit Basalte 0.6.0.**
+**État : 0.1.4 — le chargeur de démarrage, projet à part, suit Basalte 0.6.0.**
 
 Galet est le chargeur de démarrage de [Silex](https://github.com/silex-forge/silex),
 une application UEFI x86_64 écrite en Rust qui remplace GRUB : elle
@@ -120,6 +120,9 @@ le scénario lent et `dist`, à chaque poussée sur `main`. Depuis 0.1.2, les
 dépôts `silex-forge/galet` et `silex-forge/basalte` sont publics et Galet
 lit Basalte par HTTPS : aucune clé de déploiement ni aucun secret. Jusqu'à
 0.1.1, Basalte était privé et lu par SSH : la CI échouait faute de clé.
+Depuis 0.1.4, le travail des scénarios n'installe QEMU et OVMF que depuis
+les dépôts d'Ubuntu : les sources apt tierces de l'image hébergée sont
+retirées avant `apt-get update` (l'une d'elles avait répondu 403).
 
 ## Licence
 

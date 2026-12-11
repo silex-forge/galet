@@ -6,6 +6,11 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.1.4 — 2026-12-11 · « CI : seules les sources apt d'Ubuntu »
+
+- Workflow : avant `apt-get update`, le travail `qemu` retire toutes les sources apt de l'image hébergée sauf `ubuntu.sources` (un `apt-get update` a échoué en 403 sur `packages.microsoft.com`, source tierce dont Galet ne prend rien) ; QEMU et OVMF viennent des seuls dépôts d'Ubuntu.
+- README : section « Intégration continue ».
+
 ## 0.1.3 — 2026-12-11 · « Basalte 0.6.0 épinglé »
 
 - Les cinq dépendances `basalte-*` passent de Basalte 0.5.16 (`f99f31e`) à Basalte 0.6.0 (`d09f6c3de9d2a90590329e1a1b69431196e86860`), fin du jalon 1.6 (messages), poussée et verte en intégration continue ; `Cargo.lock` mis à jour.
