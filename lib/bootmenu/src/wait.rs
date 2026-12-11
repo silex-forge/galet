@@ -2,7 +2,9 @@
 //! décision est ici ; l'attente, la lecture du clavier et l'état de la
 //! minuterie sont injectés (UEFI dans le chargeur, simulés dans les tests).
 
-use crate::menu::{Event, Key};
+use crate::menu::Event;
+#[cfg(test)]
+use crate::menu::Key;
 
 /// Ce qui a réveillé l'attente.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,11 +18,14 @@ pub enum Wake {
 /// Source des événements d'un tick, armée pour un seul tick.
 pub trait TickSource {
     type Error;
+    /// Touche telle que la source la rend : [`Key`] du menu texte, ou
+    /// touche UEFI brute pour le menu graphique (`RawKey`).
+    type Key;
     /// Attend que l'événement clavier soit signalé ou que la minuterie du
     /// tick sonne.
     fn wait(&mut self) -> Result<Wake, Self::Error>;
     /// Touche en attente, s'il y en a une.
-    fn read_key(&mut self) -> Option<Key>;
+    fn read_key(&mut self) -> Option<Self::Key>;
     /// Vrai si la minuterie du tick a sonné.
     fn timer_fired(&mut self) -> bool;
 }
@@ -31,7 +36,7 @@ pub trait TickSource {
 /// tick : l'attente reprend, sur la même minuterie, jusqu'à son échéance.
 /// Si la minuterie a déjà sonné, le tick est fini (sinon l'attente
 /// reprendrait sans fin sur un événement clavier resté signalé).
-pub fn wait_key_or_tick<S: TickSource>(source: &mut S) -> Result<Event, S::Error> {
+pub fn wait_key_or_tick<S: TickSource>(source: &mut S) -> Result<Event<S::Key>, S::Error> {
     loop {
         match source.wait()? {
             Wake::Keyboard => {
@@ -76,6 +81,7 @@ mod tests {
 
     impl TickSource for Fake {
         type Error = &'static str;
+        type Key = Key;
         fn wait(&mut self) -> Result<Wake, &'static str> {
             self.waits += 1;
             self.wakes.pop().expect("attente de trop")

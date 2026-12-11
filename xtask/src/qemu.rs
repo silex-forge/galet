@@ -44,6 +44,7 @@ pub struct QemuCommand {
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
     monitor: bool,
+    vga: bool,
 }
 
 impl QemuCommand {
@@ -57,7 +58,15 @@ impl QemuCommand {
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
             monitor: false,
+            vga: true,
         }
+    }
+
+    /// Carte VGA standard (GOP d'OVMF, menu graphique), ou aucune
+    /// (`-vga none` : pas de GOP, menu texte).
+    pub fn vga(mut self, yes: bool) -> Self {
+        self.vga = yes;
+        self
     }
 
     /// Moniteur de QEMU multiplexé sur le port série (`-serial mon:stdio`) :
@@ -136,6 +145,9 @@ impl QemuCommand {
             "-device".to_string(),
             "e1000e,netdev=net0,romfile=".to_string(),
         ]);
+        if !self.vga {
+            args.extend(["-vga", "none"].map(String::from));
+        }
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
         }
@@ -203,6 +215,13 @@ mod tests {
         // parfois au démarrage du micrologiciel (voir `args`). Une seule
         // carte : la carte par défaut n'est pas ajoutée en plus.
         assert!(!a.contains("-nic"), "{a}");
+    }
+
+    #[test]
+    fn without_vga_there_is_no_display_card() {
+        let joined = |c: QemuCommand| c.args().join(" ");
+        assert!(joined(cmd().vga(false)).contains("-vga none"));
+        assert!(!joined(cmd()).contains("-vga"));
     }
 
     #[test]

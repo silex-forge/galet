@@ -16,6 +16,10 @@ test = false
 bench = false
 
 [features]
+# Menu graphique en thème clair (thème sombre de la charte sinon) : choisi à
+# la construction, jamais lu au démarrage (aucune entrée de plus que le
+# menu texte).
+theme-light = []
 # Marque `GALET-TEST-BUILD` dans le chargeur, que `cargo xtask dist` refuse :
 # impliquée par chaque fonctionnalité de test (comme pour le noyau).
 test-build = []
@@ -63,6 +67,11 @@ selftest-bootimg-over-bootinfo = ["test-build"]
 # refuse (`boot image: overlaps the kernel page tables`, scénario
 # `bootimg-over-tables`).
 selftest-bootimg-over-tables = ["test-build"]
+# Menu graphique posé par `Blt` depuis un tampon de Galet même quand le
+# tampon d'image est utilisable : le chemin de `PixelBltOnly` (et d'un
+# tampon d'image invalide), qu'OVMF n'offre pas, éprouvé sous QEMU
+# (scénario `gfx-blt` : même image que par le tampon d'image).
+selftest-gfx-blt = ["test-build"]
 
 [dependencies]
 basalte-arch = { workspace = true }
@@ -71,11 +80,8 @@ galet-bootmenu = { path = "../lib/bootmenu" }
 basalte-elf = { workspace = true }
 basalte-paging = { workspace = true }
 basalte-tsc = { workspace = true }
-jaspe-atlas = { workspace = true }
-jaspe-boot = { workspace = true }
-jaspe-geom = { workspace = true }
-jaspe-theme = { workspace = true }
-jaspe-ui = { workspace = true }
+galet-gfx = { path = "../lib/gfx" }
+galet-heap = { path = "../lib/heap" }
 uefi = { version = "0.42.0", default-features = false }
 
 [lints]

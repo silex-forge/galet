@@ -1,6 +1,9 @@
 # Galet
 
-**État : 0.1.5 — le chargeur de démarrage, projet à part, suit Basalte 0.6.0.**
+**État : 0.2.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+outils graphique de Silex ; Galet suit Basalte 0.6.0 et Jaspe 0.35.0.**
+
+![Le menu de démarrage de Galet, thème sombre, capturé sous QEMU](docs/captures/menu-sombre.png)
 
 Galet est le chargeur de démarrage de [Silex](https://github.com/silex-forge/silex),
 une application UEFI x86_64 écrite en Rust qui remplace GRUB : elle
@@ -10,14 +13,66 @@ démarrage, compte à rebours, chaînage vers leur chargeur), puis charge
 ses tables de pages, relève la carte mémoire, quitte les services de
 démarrage et lui passe la main.
 
-Ce que voit l'utilisateur garde le nom du système : le menu s'intitule
-`Silex boot menu`, le noyau est lu dans le répertoire `\silex\` de la
-partition EFI (`\silex\kernel.elf`, `\silex\boot.img`) ; le chargeur est
-installé en `\EFI\BOOT\BOOTX64.EFI`.
+**Le menu a l'allure du reste du système** : même charte, mêmes pans,
+même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
+(liste et étiquettes de [Jaspe](https://github.com/silex-forge/jaspe)),
+mis en page et rastérisés par le même code que les applications — et
+tout cela tient dans un binaire de **212 992 octets** (plafond de
+320 Kio vérifié à chaque commit). Le menu apparaît **19 ms** après
+l'entrée du chargeur sous QEMU avec KVM, scénario seul (premier rendu
+plein écran en 1 280 × 800 : 12 ms ; de 16 à 62 ms sous la charge du banc
+complet), puis seul ce qui change est redessiné.
+
+| Thème sombre (par défaut) | Thème clair (`theme-light`) | Après une flèche |
+|---|---|---|
+| ![sombre](docs/captures/menu-sombre.png) | ![clair](docs/captures/menu-clair.png) | ![touche](docs/captures/menu-touche.png) |
+
+Ces images sont des captures réelles de l'écran de QEMU (`screendump`),
+comparées **au pixel près** par les scénarios du banc au rendu du même
+menu sur l'hôte.
+
+Ce que voit l'utilisateur garde le nom du système : le menu graphique
+s'intitule « Silex — démarrage » (le menu texte de secours, `Silex boot
+menu`), le noyau est lu dans le répertoire `\silex\` de la partition EFI
+(`\silex\kernel.elf`, `\silex\boot.img`) ; le chargeur est installé en
+`\EFI\BOOT\BOOTX64.EFI`.
 
 Galet vient du dépôt de Basalte, dont il a été extrait avec son historique
 (version 0.5.15 de Basalte) ; l'historique antérieur est décrit dans le
 `CHANGELOG.md` de Basalte.
+
+## Le menu
+
+Le menu n'apparaît que si le micrologiciel connaît d'autres systèmes
+(sinon Silex démarre aussitôt). Il propose Silex puis jusqu'à huit autres
+systèmes ; Silex démarre au bout de 3 s sans touche.
+
+- **Graphique** (par défaut) : flèches haut et bas (la liste ne boucle
+  pas : en haut, « haut » ne fait rien), Début et Fin, Entrée démarre,
+  Échap passe au menu texte (console de secours) ; toute touche arrête le
+  compte à rebours et affiche l'aide. Dessiné dans le mode d'écran courant
+  du micrologiciel (jamais changé : le noyau reçoit le même), de
+  640 × 400 à 2 048 × 2 048, pixels RGB ou BGR écrits directement dans le
+  tampon d'image, ou posés par `Blt` (mode `PixelBltOnly`, tampon d'image
+  annoncé trop petit). Thème sombre de la charte, ou clair si le chargeur
+  est construit avec la fonctionnalité `theme-light` : rien n'est lu au
+  démarrage pour le choisir.
+- **Texte** (repli) : l'ancien menu, inchangé (touches `1` à `9`,
+  flèches qui bouclent), quand il n'y a pas de GOP, que le mode est en
+  `PixelBitMask`, trop petit ou trop grand, que l'arène ne peut être
+  prise, que Jaspe rend une erreur ou que `Blt` échoue, ou sur Échap ;
+  après un repli, le menu reste en texte.
+
+**Sécurité.** Le menu graphique ne lit rien de plus que le menu texte :
+les libellés viennent des variables `Boot####`, déjà bornés (64 octets)
+et réduits à l'ASCII imprimable (tout autre caractère devient `?`), tous
+présents dans l'atlas ; police, glyphes et palette sont compilés dans le
+binaire, aucune police n'est analysée. La mémoire de l'interface vient
+d'une **arène prise d'avance** (tampon arrière + 1 Mio, `AllocatePages`)
+et rendue avant de lancer un système ; aucune donnée du disque ne
+dimensionne une allocation. Un tampon d'image incohérent avec son mode
+n'est jamais écrit (`Blt` le remplace) ; Jaspe ne panique pas et rend ses
+erreurs, Galet se replie alors en texte.
 
 ## Contenu
 
@@ -25,6 +80,9 @@ Galet vient du dépôt de Basalte, dont il a été extrait avec son historique
 |---|---|---|
 | `boot/` | `galet` | le chargeur UEFI (`BOOTX64.EFI`) |
 | `lib/bootmenu/` | `galet-bootmenu` | logique pure du menu (entrées `Boot####`, machine à états, texte), `no_std`, testée sur l'hôte et sous Miri |
+| `lib/gfx/` | `galet-gfx` | menu graphique sur `jaspe-boot` : choix de la sortie (tampon d'image, `Blt`, texte), taille de l'arène, thème, touches et compte à rebours ; `no_std` + `alloc`, sans `unsafe`, testé sur l'hôte (images de référence, mémoire) |
+| `lib/heap/` | `galet-heap` | allocateur de l'arène du menu (table de bits, libère et reprend), `no_std`, sans `unsafe`, testé sous Miri |
+| `docs/` | — | manuel (`docs/manuel.md`) et captures du menu |
 | `test/testos/` | `galet-testos` | petite application UEFI qui joue « l'autre système » dans les scénarios du menu |
 | `xtask/` | `xtask` | banc de test : lints, tests, Miri, scénarios QEMU, `dist` |
 
@@ -123,16 +181,35 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test` ; exigée avant chaque commit |
+| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu`, `miri-gfx`, `miri-heap` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test` ; exigée avant chaque commit |
 | `cargo xtask test [--jobs <n>] [--slow\|--list\|<scénario>…]` | scénarios QEMU |
-| `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU |
+| `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU (menu graphique) |
 | `cargo xtask size` | compile le chargeur de version et affiche sa taille ; échoue au-delà du plafond de **320 Kio** (327 680 octets) |
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 21 scénarios QEMU (22 scénarios en tout, dont
+`cargo xtask test` lance 27 scénarios QEMU (28 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-17 variantes compilées du chargeur et de testos : menu et compte à rebours,
+20 variantes compilées du chargeur et de testos.
+
+**Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
+d'écran (`screendump` du moniteur, machine suspendue le temps de la
+prise) est comparée au pixel près au même menu rendu sur l'hôte par
+`galet-gfx` à la taille de l'écran capturé — `gfx-default` (menu neuf,
+puis une seconde plus tard ; le compte à rebours démarre le **vrai noyau
+de Basalte**), `gfx-light` (thème clair), `gfx-blt` (même image posée par
+`Blt`), `gfx-keys` (bas, capture, deux fois haut sans boucler, bas,
+Entrée lance testos), `gfx-escape` (Échap rend le menu texte, même
+entrée choisie), `menu-text-fallback` (sans carte graphique : le menu
+texte, Silex démarré). Les constructions de test écrivent sur le port
+série, par `EFI_SERIAL_IO_PROTOCOL`, des lignes `gfx: …` (mode, sortie,
+chaque image rendue, touches, temps jusqu'à la première image, pic de
+l'arène rendue) qui synchronisent les captures ; le chargeur de version
+n'en contient rien. `cargo xtask test` affiche le temps et le pic de
+chaque scénario graphique.
+
+**Menu texte** (les 21 autres, sans carte graphique : `-vga none`, donc
+sans GOP, le menu texte est lu sur la série) : menu et compte à rebours,
 flèches, touches frappées trop tôt, chaînage vers testos (formes courte,
 complète et réduite au fichier, sans options, volume déconnecté), retour
 au menu, lancement manqué, `BootOrder` de plus de 128 entrées, entrées de
@@ -156,6 +233,24 @@ Depuis 0.1.4, le travail des scénarios n'installe QEMU et OVMF que depuis
 les dépôts d'Ubuntu : les sources apt tierces de l'image hébergée sont
 retirées avant `apt-get update` (l'une d'elles avait répondu 403).
 
+## Limites connues (0.2.0)
+
+- Écran de plus de 2 048 pixels de côté (2 560 × 1 600, 4K) : menu texte,
+  le tampon arrière de `jaspe-boot` étant borné à 2 048 ; Galet ne change
+  pas de mode (le noyau reçoit celui du micrologiciel).
+- Le menu graphique n'a pas les touches `1` à `9` du menu texte, ni de
+  ligne pour les messages (lancement manqué, entrées trop grandes ou en
+  trop) : ils passent par la console texte avant que le menu soit
+  redessiné en entier.
+- Titre et aide du menu graphique en français seulement (ceux de
+  `jaspe-boot`) ; le menu texte reste en anglais.
+- Thème choisi à la construction seulement ; sur un écran de PC réel, le
+  menu graphique n'a été vu que sous QEMU (OVMF, VGA standard en BGR).
+- Les scénarios graphiques démarrent une construction de test : elle ne
+  diffère du chargeur de version que par les lignes `gfx: …` de la trace.
+
 ## Licence
 
-MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`).
+MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`) ; les
+glyphes pré-rendus de la police Atkinson Hyperlegible Next embarqués dans
+le binaire restent sous SIL OFL 1.1 (`OFL-AtkinsonHyperlegibleNext.txt`).

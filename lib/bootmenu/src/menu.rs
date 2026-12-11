@@ -21,6 +21,31 @@ pub enum Key {
     Other,
 }
 
+/// Touche UEFI brute (`EFI_INPUT_KEY`) : code de balayage et caractère
+/// UCS-2, nul pour l'un ou l'autre.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RawKey {
+    pub scan_code: u16,
+    pub unicode: u16,
+}
+
+impl RawKey {
+    /// La même touche pour le menu texte ([`key_from_uefi`]).
+    pub fn key(self) -> Key {
+        key_from_uefi(self.unicode, self.scan_code)
+    }
+}
+
+impl Event<RawKey> {
+    /// Le même événement pour le menu texte.
+    pub fn text(self) -> Event {
+        match self {
+            Self::Key(raw) => Event::Key(raw.key()),
+            Self::Tick => Event::Tick,
+        }
+    }
+}
+
 /// Code de balayage UEFI « flèche haut ».
 const SCAN_UP: u16 = 0x01;
 /// Code de balayage UEFI « flèche bas ».
@@ -41,10 +66,11 @@ pub fn key_from_uefi(unicode: u16, scan_code: u16) -> Key {
     }
 }
 
-/// Événement injecté dans le menu.
+/// Événement injecté dans le menu : une touche (du menu texte, [`Key`],
+/// ou brute, [`RawKey`], pour le menu graphique) ou un tick.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Event {
-    Key(Key),
+pub enum Event<K = Key> {
+    Key(K),
     /// Écoulement de [`TICK_MS`] millisecondes.
     Tick,
 }
@@ -199,6 +225,15 @@ mod tests {
 
     fn key(k: Key) -> Event {
         Event::Key(k)
+    }
+
+    #[test]
+    fn a_raw_key_is_the_same_key_for_the_text_menu() {
+        let raw = |scan_code, unicode| RawKey { scan_code, unicode };
+        assert_eq!(raw(0x01, 0).key(), Key::Up);
+        assert_eq!(raw(0, u16::from(b'3')).key(), Key::Digit(3));
+        assert_eq!(Event::Key(raw(0x02, 0)).text(), Event::Key(Key::Down));
+        assert_eq!(Event::<RawKey>::Tick.text(), Event::Tick);
     }
 
     #[test]

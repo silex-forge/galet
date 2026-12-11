@@ -6,15 +6,21 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod chainload;
+mod gfx;
 mod handoff;
+mod heap;
 mod load;
 mod memory;
 mod menu;
+mod trace;
 
 use core::convert::Infallible;
 use core::fmt;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use basalte_boot_info::{
     BOOT_INFO_MAGIC, BOOT_INFO_UTC, BOOT_INFO_VERSION, BootInfo, EfiTime, FramebufferInfo,
@@ -85,8 +91,12 @@ impl From<MapError> for BootError {
 #[used]
 static TEST_BUILD: [u8; 29] = *b"GALET-TEST-BUILD: test loader";
 
+/// TSC lu à l'entrée du chargeur (trace du temps jusqu'au menu).
+pub static START_TSC: AtomicU64 = AtomicU64::new(0);
+
 #[entry]
 fn main() -> Status {
+    START_TSC.store(handoff::read_tsc(), Ordering::Relaxed);
     menu::run(env!("CARGO_PKG_VERSION"));
     let held_before = cfg!(feature = "selftest").then(memory::held_pages);
     match boot() {

@@ -70,6 +70,10 @@ jobs:
         run: cargo test --locked --target-dir target </dev/null
       - name: miri-bootmenu
         run: cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p galet-bootmenu </dev/null
+      - name: miri-gfx
+        run: cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p galet-gfx </dev/null
+      - name: miri-heap
+        run: cargo +$MIRI_TOOLCHAIN miri test --locked --target-dir target -p galet-heap </dev/null
       - name: clippy-boot
         run: cargo clippy --locked --target-dir target -p galet --target x86_64-unknown-uefi -- -D warnings
       - name: clippy-testos

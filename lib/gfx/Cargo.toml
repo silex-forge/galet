@@ -1,0 +1,23 @@
+[package]
+name = "galet-gfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Menu graphique de Galet sur jaspe-boot : choix de la sortie (GOP, Blt ou texte), arène, thème, touches et compte à rebours, no_std + alloc"
+publish = false
+
+[dependencies]
+galet-bootmenu = { path = "../bootmenu" }
+jaspe-atlas = { workspace = true }
+jaspe-boot = { workspace = true }
+jaspe-geom = { workspace = true }
+jaspe-theme = { workspace = true }
+jaspe-ui = { workspace = true }
+
+[dev-dependencies]
+galet-heap = { path = "../heap" }
+
+[lints]
+workspace = true

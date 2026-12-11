@@ -14,6 +14,8 @@ basalte-arch = { workspace = true }
 basalte-tsc = { workspace = true }
 basalte-boot-info = { workspace = true }
 galet-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
+# Menu graphique rendu sur l'hôte, comparé aux captures des scénarios.
+galet-gfx = { path = "../lib/gfx" }
 basalte-elf = { workspace = true }
 
 [lints]

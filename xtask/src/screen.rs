@@ -1,0 +1,224 @@
+//! Captures d'écran des scénarios du menu graphique : lecture des images
+//! PPM écrites par `screendump`, menu attendu rendu sur l'hôte par
+//! `galet-gfx` (le même code que dans le chargeur, à la même taille), et
+//! comparaison au pixel près.
+
+use std::fs;
+use std::path::Path;
+
+use galet_bootmenu::testos;
+use galet_gfx::{
+    GfxMenu, GopFormat, SILEX_LABEL_MAX, TICKS_PER_SECOND, TIMEOUT_SECONDS, silex_label,
+};
+
+use crate::scenario::{Scenario, Screen, shot_path};
+
+/// Une image : largeur, hauteur, pixels `0x00RRGGBB` ligne après ligne.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u32>,
+}
+
+/// Lit un PPM binaire (`P6`, 255 niveaux) : l'en-tête que QEMU écrit,
+/// commentaires `#` compris.
+pub fn read_ppm(bytes: &[u8]) -> Result<Image, String> {
+    let mut fields = Vec::new();
+    let mut at = 0;
+    while fields.len() < 4 {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if bytes.get(at) == Some(&b'#') {
+            while at < bytes.len() && bytes[at] != b'\n' {
+                at += 1;
+            }
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if start == at {
+            return Err("en-tête PPM tronqué".to_string());
+        }
+        fields.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+    }
+    // Un seul blanc entre l'en-tête et les pixels.
+    at += 1;
+    if fields[0] != "P6" || fields[3] != "255" {
+        return Err(format!(
+            "PPM non pris en charge : {} {}",
+            fields[0], fields[3]
+        ));
+    }
+    let number = |s: &str| {
+        s.parse::<usize>()
+            .map_err(|_| format!("dimension PPM « {s} »"))
+    };
+    let (width, height) = (number(&fields[1])?, number(&fields[2])?);
+    let len = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or("PPM trop grand")?;
+    let data = bytes
+        .get(at..)
+        .filter(|d| d.len() == len)
+        .ok_or_else(|| format!("PPM de {width}×{height} : {len} octets de pixels attendus"))?;
+    let pixels = data
+        .chunks_exact(3)
+        .map(|p| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+        .collect();
+    Ok(Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Écrit `image` en PPM binaire.
+pub fn write_ppm(path: &Path, image: &Image) -> std::io::Result<()> {
+    let mut out = format!("P6\n{} {}\n255\n", image.width, image.height).into_bytes();
+    for p in &image.pixels {
+        out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    fs::write(path, out)
+}
+
+/// Libellés du menu des scénarios graphiques : Silex (à la version du
+/// dépôt), puis `galet-testos`.
+pub fn labels(version: &str) -> [String; 2] {
+    let mut buf = [0; SILEX_LABEL_MAX];
+    [
+        silex_label(version, &mut buf).to_string(),
+        testos::DESCRIPTION.to_string(),
+    ]
+}
+
+/// Le menu attendu à l'écran (`screen`), rendu sur l'hôte à la taille de
+/// la capture.
+pub fn expected(
+    screen: &Screen,
+    version: &str,
+    width: usize,
+    height: usize,
+) -> Result<Image, String> {
+    let labels = labels(version);
+    let labels = [labels[0].as_str(), labels[1].as_str()];
+    let fail = |e| format!("menu attendu : {e:?}");
+    let mut menu =
+        GfxMenu::new(&labels, 0, TIMEOUT_SECONDS, width, height, screen.theme).map_err(fail)?;
+    for &(scan, unicode) in screen.keys {
+        menu.key(scan, unicode).map_err(fail)?;
+    }
+    for _ in 0..screen.seconds * TICKS_PER_SECOND {
+        menu.tick().map_err(fail)?;
+    }
+    let mut pixels = vec![0; width * height];
+    menu.render(&mut pixels, width, GopFormat::Bgrx)
+        .map_err(fail)?;
+    Ok(Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Pixels qui diffèrent, et le premier (x, y).
+pub fn differences(actual: &Image, expected: &Image) -> (usize, Option<(usize, usize)>) {
+    let mut first = None;
+    let mut count = 0;
+    for (i, (a, e)) in actual.pixels.iter().zip(&expected.pixels).enumerate() {
+        if a & 0x00ff_ffff != e & 0x00ff_ffff {
+            count += 1;
+            first = first.or(Some((i % actual.width.max(1), i / actual.width.max(1))));
+        }
+    }
+    (count, first)
+}
+
+/// Compare chaque capture de `scenario` au menu attendu ; une capture qui
+/// diffère laisse l'image attendue à côté (`<nom>.attendu.ppm`).
+pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
+    for shot in &scenario.shots {
+        let path = shot_path(scenario.name, shot.name);
+        let bytes = fs::read(&path).map_err(|e| format!("capture {} : {e}", path.display()))?;
+        let actual = read_ppm(&bytes).map_err(|e| format!("capture {} : {e}", shot.name))?;
+        let want = expected(&shot.screen, version, actual.width, actual.height)?;
+        let (count, first) = differences(&actual, &want);
+        if count > 0 {
+            let _ = write_ppm(&path.with_extension("attendu.ppm"), &want);
+            return Err(format!(
+                "capture {} ({}×{}) : {count} pixels diffèrent du menu attendu, le premier en {:?} ({})",
+                shot.name,
+                actual.width,
+                actual.height,
+                first,
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use galet_gfx::Theme;
+
+    #[test]
+    fn a_qemu_ppm_is_read_with_comments_and_refused_when_truncated() {
+        let mut ppm = b"P6\n# QEMU\n2 1\n255\n".to_vec();
+        ppm.extend([1, 2, 3, 0xff, 0, 0x10]);
+        let image = read_ppm(&ppm).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(image.pixels, [0x010203, 0xff0010]);
+        assert!(read_ppm(&ppm[..ppm.len() - 1]).is_err());
+        assert!(read_ppm(b"P5\n1 1\n255\n\0").is_err());
+        assert!(read_ppm(b"P6\n1").is_err());
+        assert!(read_ppm(b"P6\n99999999999 99999999999\n255\n").is_err());
+    }
+
+    #[test]
+    fn a_written_ppm_reads_back_and_differences_are_counted() {
+        let dir = std::env::temp_dir().join(format!("galet-xtask-ppm-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.ppm");
+        let image = Image {
+            width: 3,
+            height: 2,
+            pixels: vec![1, 2, 3, 4, 5, 0x00ab_cdef],
+        };
+        write_ppm(&path, &image).unwrap();
+        assert_eq!(read_ppm(&fs::read(&path).unwrap()).unwrap(), image);
+        let _ = fs::remove_dir_all(&dir);
+        let mut other = image.clone();
+        assert_eq!(differences(&image, &other), (0, None));
+        other.pixels[4] = 9;
+        other.pixels[5] = 9;
+        assert_eq!(differences(&image, &other), (2, Some((1, 1))));
+    }
+
+    #[test]
+    fn the_expected_menu_follows_keys_seconds_and_theme() {
+        let still = |theme, keys, seconds| {
+            expected(
+                &Screen {
+                    theme,
+                    keys,
+                    seconds,
+                },
+                "0.0.0",
+                640,
+                400,
+            )
+            .unwrap()
+        };
+        let waiting = still(Theme::Dark, &[], 0);
+        assert_ne!(waiting, still(Theme::Light, &[], 0));
+        assert_ne!(waiting, still(Theme::Dark, &[], 1));
+        assert_ne!(waiting, still(Theme::Dark, &[(0x02, 0)], 0));
+        assert_eq!(waiting, still(Theme::Dark, &[], 0), "déterministe");
+    }
+}

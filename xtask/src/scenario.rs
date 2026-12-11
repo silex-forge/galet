@@ -1,5 +1,6 @@
 //! Scénarios de test QEMU et vérification de la sortie série.
 
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use galet_bootmenu::{
     MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, MENU_TITLE, Menu, MoreEntries, SkippedEntry, TICK_MS,
     entry_label, render_countdown, testos,
 };
+
+use galet_gfx::Theme;
 
 use crate::build::{KernelImage, Package, Variant};
 use crate::qemu::MEMORY_MIB;
@@ -108,6 +111,64 @@ pub struct Scenario {
     pub serial: bool,
     /// Délai propre au scénario ; `None` : le délai commun.
     pub timeout: Option<Duration>,
+    /// Carte graphique de la machine virtuelle : aucune (pas de GOP, menu
+    /// texte : les scénarios lisent le menu sur la série), ou la VGA de
+    /// QEMU (menu graphique).
+    pub display: Display,
+    /// Captures d'écran prises pendant l'exécution (`screendump` du
+    /// moniteur, envoyé par une entrée de [`shot_input`]) et comparées,
+    /// après elle, au menu attendu rendu sur l'hôte par `galet-gfx`.
+    pub shots: Vec<Shot>,
+}
+
+/// Carte graphique d'un scénario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    /// `-vga none` : OVMF n'a pas de GOP, le chargeur affiche le menu texte.
+    NoGop,
+    /// La VGA standard de QEMU : GOP au format BGR, menu graphique.
+    Vga,
+}
+
+/// Une capture d'écran attendue : nom du fichier et état du menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shot {
+    /// Nom de la capture (`<dossier cible>/screens/<scénario>/<nom>.ppm`).
+    pub name: &'static str,
+    /// Menu attendu à l'écran.
+    pub screen: Screen,
+}
+
+/// État attendu du menu graphique : menu neuf (Silex et `galet-testos`,
+/// Silex choisi, compte à rebours de 3 s) dans le thème donné, après ces
+/// touches puis ces secondes écoulées.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    pub theme: Theme,
+    /// Touches UEFI (code de balayage, caractère).
+    pub keys: &'static [(u16, u16)],
+    pub seconds: u32,
+}
+
+/// Chemin d'une capture d'écran de `scenario`.
+pub fn shot_path(scenario: &str, shot: &str) -> PathBuf {
+    crate::build::target_dir()
+        .join("screens")
+        .join(scenario)
+        .join(format!("{shot}.ppm"))
+}
+
+/// Entrée qui capture l'écran dans [`shot_path`] dès que `trigger`
+/// apparaît : la machine est suspendue le temps de la capture (`stop`,
+/// `screendump`, `cont` au moniteur), qu'aucune seconde du compte à
+/// rebours ne change l'image entre-temps.
+pub fn shot_input(trigger: &'static str, scenario: &str, shot: &str) -> Input {
+    let path = shot_path(scenario, shot);
+    let text = format!(
+        "{MONITOR_TOGGLE}stop\nscreendump {}\ncont\n{MONITOR_TOGGLE}",
+        path.display()
+    );
+    Input::on(trigger, text.leak())
 }
 
 /// Bascule vers le moniteur de QEMU, et retour, sur un port série
@@ -320,6 +381,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -346,6 +409,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         testos_started(
@@ -398,6 +463,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -416,6 +483,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -439,6 +508,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -462,6 +533,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -493,6 +566,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -533,6 +608,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         reconnect(
@@ -580,6 +657,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -616,6 +695,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -658,6 +739,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -689,6 +772,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
         Scenario {
@@ -714,8 +799,38 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: false,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: None,
         },
+        menu_text_fallback(),
+        gfx_default(),
+        gfx_scenario(
+            "gfx-light",
+            "menu graphique en thème clair (construction theme-light) ; le compte à rebours démarre Silex",
+            &["test-build", "theme-light"],
+            "gfx: output Framebuffer(Bgrx)",
+            Shot {
+                name: "attente-clair",
+                screen: Screen {
+                    theme: Theme::Light,
+                    keys: &[],
+                    seconds: 0,
+                },
+            },
+        ),
+        gfx_scenario(
+            "gfx-blt",
+            "menu graphique posé par Blt depuis un tampon de Galet : même image que par le tampon d'image",
+            &["selftest-gfx-blt"],
+            "gfx: output Blt",
+            Shot {
+                name: "attente-blt",
+                screen: WAITING_DARK,
+            },
+        ),
+        gfx_keys(),
+        gfx_escape(),
         Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
@@ -738,11 +853,233 @@ fn listed_scenarios() -> Vec<Scenario> {
             cpu_flags: &[],
             slow: true,
             serial: false,
+            display: Display::NoGop,
+            shots: vec![],
             timeout: Some(Duration::from_secs(
                 WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
             )),
         },
     ]
+}
+
+/// Déclencheur de la `n`-ième image rendue par le menu graphique (trace
+/// `gfx: frame <n> rect …` des constructions de test).
+fn frame(n: u32) -> &'static str {
+    format!("gfx: frame {n} rect").leak()
+}
+
+/// Trace d'une touche lue par le menu graphique, et l'entrée choisie après
+/// elle.
+fn gfx_key(scan: u16, selected: usize) -> String {
+    format!("gfx: key {scan:#x},0x0 selected Some({selected})")
+}
+
+/// Menu graphique neuf, thème sombre.
+const WAITING_DARK: Screen = Screen {
+    theme: Theme::Dark,
+    keys: &[],
+    seconds: 0,
+};
+
+/// Flèches (séquences VT100 que le terminal série du micrologiciel
+/// traduit en touches « haut » et « bas »).
+const ARROW_DOWN: &str = "\x1b[B";
+const ARROW_UP_TWICE: &str = "\x1b[A\x1b[A";
+
+/// Base des scénarios du menu graphique : VGA de QEMU, `galet-testos`
+/// inscrit (le menu a deux entrées), aucune ligne du menu texte.
+fn gfx_base(
+    name: &'static str,
+    purpose: &'static str,
+    features: &'static [&'static str],
+) -> Scenario {
+    Scenario {
+        name,
+        purpose,
+        boot_features: features,
+        kernel_image: KernelImage::Built,
+        expects: vec![],
+        exit_code: Some(EXIT_SUCCESS),
+        forbids_before_input: &[],
+        forbids: vec![MENU_TITLE, "gfx: arena KEPT", "gfx: text menu"],
+        testos: Some(TESTOS),
+        input: vec![],
+        max_count: &[],
+        memory_mib: MEMORY_MIB,
+        cpu_flags: &[],
+        slow: false,
+        serial: false,
+        timeout: None,
+        display: Display::Vga,
+        shots: vec![],
+    }
+}
+
+/// Menu graphique capturé à sa première image (`shot`), puis Silex
+/// démarré par le compte à rebours, l'arène rendue.
+fn gfx_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    features: &'static [&'static str],
+    output: &str,
+    shot: Shot,
+) -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(output),
+            contains(frame(1)),
+            contains("gfx: arena freed"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            testos::STARTED,
+        ],
+        input: vec![shot_input(frame(1), name, shot.name)],
+        shots: vec![shot],
+        ..gfx_base(name, purpose, features)
+    }
+}
+
+/// Menu graphique par défaut : capturé neuf puis une seconde plus tard,
+/// chaque seconde du compte à rebours redessinée, puis le vrai noyau de
+/// Basalte démarré après le menu.
+fn gfx_default() -> Scenario {
+    let name = "gfx-default";
+    Scenario {
+        expects: vec![
+            contains("gfx: mode "),
+            contains("gfx: output Framebuffer(Bgrx)"),
+            contains(frame(1)),
+            contains("gfx: first frame "),
+            Expect::AllOf(vec![frame(2).to_string(), "countdown Some(2)".to_string()]),
+            Expect::AllOf(vec![frame(3).to_string(), "countdown Some(1)".to_string()]),
+            contains("gfx: arena freed"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            testos::STARTED,
+        ],
+        input: vec![
+            shot_input(frame(1), name, "attente"),
+            shot_input(frame(2), name, "attente-1s"),
+        ],
+        shots: vec![
+            Shot {
+                name: "attente",
+                screen: WAITING_DARK,
+            },
+            Shot {
+                name: "attente-1s",
+                screen: Screen {
+                    seconds: 1,
+                    ..WAITING_DARK
+                },
+            },
+        ],
+        ..gfx_base(
+            name,
+            "menu graphique sombre par défaut, capturé et comparé ; le compte à rebours démarre le vrai noyau",
+            &["test-build"],
+        )
+    }
+}
+
+/// Navigation au clavier dans le menu graphique : bas (capturé), deux fois
+/// haut (la liste ne boucle pas : la première ligne reste choisie), bas,
+/// Entrée lancent `galet-testos`.
+fn gfx_keys() -> Scenario {
+    let name = "gfx-keys";
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains(&gfx_key(0x2, 1)),
+            contains(frame(2)),
+            contains(&gfx_key(0x1, 0)),
+            contains(&gfx_key(0x1, 0)),
+            contains(&gfx_key(0x2, 1)),
+            contains("gfx: arena freed"),
+            contains(testos::STARTED_OK),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            "init: all checks passed",
+        ],
+        input: vec![
+            Input::on(frame(1), ARROW_DOWN),
+            shot_input(frame(2), name, "touche"),
+            Input::on("", ARROW_UP_TWICE).after_waiting(Duration::from_millis(500)),
+            Input::on("selected Some(0)", "\x1b[B\r").after_waiting(Duration::from_millis(500)),
+        ],
+        shots: vec![Shot {
+            name: "touche",
+            screen: Screen {
+                keys: &[(0x02, 0)],
+                ..WAITING_DARK
+            },
+        }],
+        ..gfx_base(
+            name,
+            "flèches et Entrée dans le menu graphique (sans boucler) lancent l'autre système",
+            &["test-build"],
+        )
+    }
+}
+
+/// Échap dans le menu graphique : console de secours, le menu texte prend
+/// la suite avec la même entrée choisie ; `1` y démarre Silex.
+fn gfx_escape() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains(&gfx_key(0x2, 1)),
+            contains("gfx: arena freed"),
+            contains("gfx: text menu (console)"),
+            contains(MENU_TITLE),
+            contains(&TESTOS_SELECTED),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["gfx: arena KEPT", testos::STARTED],
+        input: vec![
+            Input::on(frame(1), ARROW_DOWN),
+            Input::on(frame(2), "\x1b"),
+            Input::on(MENU_TITLE, "1"),
+        ],
+        ..gfx_base(
+            "gfx-escape",
+            "Échap dans le menu graphique rend le menu texte (console de secours), même entrée choisie",
+            &["test-build"],
+        )
+    }
+}
+
+/// Machine sans carte graphique (pas de GOP) : repli sur le menu texte,
+/// inchangé, et Silex démarré par son compte à rebours.
+fn menu_text_fallback() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("gfx: text menu (no GOP)"),
+            contains(MENU_TITLE),
+            contains(&TESTOS_ENTRY),
+            contains(&countdown_line(3)),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["gfx: frame", "gfx: output", testos::STARTED],
+        max_count: &[(MENU_TITLE, 1)],
+        display: Display::NoGop,
+        ..gfx_base(
+            "menu-text-fallback",
+            "sans GOP, le menu texte remplace le menu graphique et démarre Silex",
+            &["test-build"],
+        )
+    }
 }
 
 /// Constructions qu'exigent les scénarios `selected`, chacune une fois,
@@ -891,6 +1228,8 @@ fn testos_started(
         cpu_flags: &[],
         slow: false,
         serial: false,
+        display: Display::NoGop,
+        shots: vec![],
         timeout: None,
     }
 }
@@ -936,6 +1275,8 @@ fn reconnect(
         cpu_flags: &[],
         slow: false,
         serial: false,
+        display: Display::NoGop,
+        shots: vec![],
         timeout: None,
     }
 }
@@ -1211,8 +1552,32 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 6);
+        assert_eq!(count(Package::Boot), 9);
         assert_eq!(count(Package::Testos), 11);
+    }
+
+    #[test]
+    fn every_shot_is_taken_by_an_input_and_only_graphic_scenarios_have_shots() {
+        for s in scenarios() {
+            if !s.shots.is_empty() {
+                assert_eq!(s.display, Display::Vga, "{}", s.name);
+            }
+            for shot in &s.shots {
+                let path = shot_path(s.name, shot.name).display().to_string();
+                assert!(
+                    s.input
+                        .iter()
+                        .any(|i| i.text.contains(&format!("screendump {path}\n"))),
+                    "{} : capture {} jamais prise",
+                    s.name,
+                    shot.name
+                );
+            }
+            // Le menu graphique n'existe qu'avec une carte graphique ; les
+            // scénarios du menu texte n'en ont pas.
+            let graphic = s.name.starts_with("gfx-");
+            assert_eq!(s.display == Display::Vga, graphic, "{}", s.name);
+        }
     }
 
     #[test]
@@ -1242,6 +1607,12 @@ mod tests {
                 "many-entries",
                 "early-keys",
                 "outside-physmap",
+                "menu-text-fallback",
+                "gfx-default",
+                "gfx-light",
+                "gfx-blt",
+                "gfx-keys",
+                "gfx-escape",
                 "watchdog",
             ]
         );
@@ -1633,6 +2004,9 @@ mod tests {
                 "acpi-reserved" => &["selftest-acpi-reserved"],
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
+                "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
+                "gfx-light" => &["test-build", "theme-light"],
+                "gfx-blt" => &["selftest-gfx-blt"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);

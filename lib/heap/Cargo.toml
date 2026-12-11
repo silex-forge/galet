@@ -1,0 +1,12 @@
+[package]
+name = "galet-heap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Allocateur à table de bits sur une arène fixe (mémoire du menu graphique de Galet), no_std, sans unsafe"
+publish = false
+
+[lints]
+workspace = true

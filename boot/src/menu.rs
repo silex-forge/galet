@@ -9,13 +9,14 @@ use core::fmt::Write;
 use core::time::Duration;
 
 use galet_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries, Key,
-    LaunchOutcome, LoadOption, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
-    Outcome, OwnImage, Redraw, TICK_MS, TickSource, VariableRead, Wake, boot_order_ids,
+    BOOT_ORDER_MAX_BYTES, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries, LaunchOutcome,
+    LoadOption, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome,
+    OwnImage, RawKey, Redraw, TICK_MS, TickSource, VariableRead, Wake, boot_order_ids,
     boot_variable_name, discards_pending_keys, entry_label, hard_drive_node, is_bootable_entry,
-    keep_entries, key_from_uefi, own_file_path, parse_load_option, read_growing, redraw,
-    render_countdown, render_menu,
+    keep_entries, own_file_path, parse_load_option, read_growing, redraw, render_countdown,
+    render_menu,
 };
+use galet_gfx::{SILEX_LABEL_MAX, TIMEOUT_SECONDS, TextReason, silex_label};
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
 };
@@ -26,6 +27,8 @@ use uefi::runtime::{self, VariableVendor};
 use uefi::{CStr16, Handle, Status, cstr16, system};
 
 use crate::chainload;
+use crate::gfx;
+use crate::trace::trace;
 
 /// Longueur maximale affichée d'une description.
 const LABEL_MAX: usize = 64;
@@ -152,9 +155,35 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
         boot::stall(SELFTEST_EARLY_KEYS_WAIT);
     }
     let entries = &*entries;
-    let mut menu = Menu::new(entries.kept.shown + 1, MENU_TIMEOUT_TICKS);
+    let count = entries.kept.shown + 1;
+    let mut silex = [0; SILEX_LABEL_MAX];
+    // Libellés du menu graphique : Silex, puis les autres systèmes.
+    let mut labels = [""; MAX_ENTRIES];
+    labels[0] = silex_label(version, &mut silex);
+    for (slot, index) in labels.iter_mut().skip(1).zip(0..) {
+        *slot = entries.label(index);
+    }
+    let labels = labels.get(..count).unwrap_or_default();
+    // Menu graphique tant qu'il fonctionne ; après un repli, texte jusqu'à
+    // la fin (sans GOP, mode refusé, échec, ou Échap : console de secours).
+    let mut graphics = true;
+    let mut menu = Menu::new(count, MENU_TIMEOUT_TICKS);
+    let mut tried = None;
     loop {
-        let choice = choose(&mut menu, entries, version);
+        let choice = if graphics {
+            let (default, seconds) = tried.map_or((0, TIMEOUT_SECONDS), |t| (t, 0));
+            match gfx::run(labels, default, seconds) {
+                gfx::Outcome::Boot(index) => index,
+                gfx::Outcome::Text(reason, selected) => {
+                    graphics = false;
+                    trace!("text menu ({})", reason.as_str());
+                    menu = text_menu_after(reason, count, selected.or(tried));
+                    choose(&mut menu, entries, version)
+                }
+            }
+        } else {
+            choose(&mut menu, entries, version)
+        };
         let Some((option, label)) = choice.checked_sub(1).and_then(|i| entries.get(i)) else {
             return;
         };
@@ -173,7 +202,30 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
             let _ = writeln!(out, "{}", LaunchOutcome { launch, label });
         });
         // Sélection laissée sur l'entrée essayée : `Entrée` la relance.
-        menu = Menu::after_launch(entries.kept.shown + 1, choice);
+        menu = Menu::after_launch(count, choice);
+        tried = Some(choice);
+    }
+}
+
+/// Menu texte qui prend la suite du menu graphique : console effacée (le
+/// menu graphique occupait l'écran) ; sans compte à rebours si une touche
+/// l'avait arrêté (Échap) ou après un lancement, sinon le menu de départ.
+fn text_menu_after(reason: TextReason, count: usize, selected: Option<usize>) -> Menu {
+    let shown = !matches!(
+        reason,
+        TextReason::NoGop | TextReason::BitMask | TextReason::TooSmall | TextReason::TooLarge
+    );
+    if shown {
+        system::with_stdout(|out| {
+            let _ = out.reset(false);
+            let _ = out.set_color(Color::LightGray, Color::Black);
+            let _ = out.enable_cursor(true);
+        });
+    }
+    match (reason, selected) {
+        (TextReason::Console, Some(index)) => Menu::after_launch(count, index),
+        (_, Some(index)) if index > 0 => Menu::after_launch(count, index),
+        _ => Menu::new(count, MENU_TIMEOUT_TICKS),
     }
 }
 
@@ -339,15 +391,17 @@ fn choose(menu: &mut Menu, entries: &Entries<'_>, version: &str) -> usize {
             };
         });
         shown = Some(view);
-        if let Outcome::Boot(index) = menu.handle(next_event()) {
+        if let Outcome::Boot(index) = menu.handle(next_event().text()) {
             return index;
         }
     }
 }
 
 /// Attend une touche ou la fin d'un tick de [`TICK_MS`] millisecondes ;
-/// attente active d'un tick si la minuterie UEFI est indisponible.
-fn next_event() -> Event {
+/// attente active d'un tick si la minuterie UEFI est indisponible. La
+/// touche est rendue brute (menu graphique) ; `Event::text` la traduit
+/// pour le menu texte.
+pub fn next_event() -> Event<RawKey> {
     if let Some(key) = read_key() {
         return Event::Key(key);
     }
@@ -361,7 +415,7 @@ fn next_event() -> Event {
 /// Attend une touche lisible ou l'échéance d'une minuterie de durée `tick`,
 /// selon la boucle de `galet_bootmenu::wait_key_or_tick` (un événement
 /// clavier parasite ne compte pas pour un tick).
-fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event> {
+fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event<RawKey>> {
     let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event())?;
     // SAFETY: événement minuterie sans fonction de notification : aucun
     // rappel ne s'exécute, ni avant ni après la sortie des services.
@@ -384,6 +438,7 @@ struct UefiTick {
 
 impl TickSource for UefiTick {
     type Error = uefi::Error;
+    type Key = RawKey;
 
     fn wait(&mut self) -> uefi::Result<Wake> {
         match boot::wait_for_event(&self.events) {
@@ -393,7 +448,7 @@ impl TickSource for UefiTick {
         }
     }
 
-    fn read_key(&mut self) -> Option<Key> {
+    fn read_key(&mut self) -> Option<RawKey> {
         read_key()
     }
 
@@ -412,7 +467,7 @@ const DRAIN_MAX_KEYS: usize = 64;
 /// Jette les touches en attente : réinitialisation de l'entrée (tampons
 /// du clavier et du terminal série vidés) ou, si elle échoue, lecture d'au
 /// plus [`DRAIN_MAX_KEYS`] touches.
-fn discard_pending_keys() {
+pub fn discard_pending_keys() {
     if system::with_stdin(|stdin| stdin.reset(false)).is_err() {
         for _ in 0..DRAIN_MAX_KEYS {
             if read_key().is_none() {
@@ -422,11 +477,17 @@ fn discard_pending_keys() {
     }
 }
 
-/// Touche en attente, traduite pour le menu.
-fn read_key() -> Option<Key> {
+/// Touche en attente, brute.
+fn read_key() -> Option<RawKey> {
     let key = system::with_stdin(|stdin| stdin.read_key()).ok()??;
     Some(match key {
-        UefiKey::Printable(c) => key_from_uefi(u16::from(c), 0),
-        UefiKey::Special(scan) => key_from_uefi(0, scan.0),
+        UefiKey::Printable(c) => RawKey {
+            scan_code: 0,
+            unicode: u16::from(c),
+        },
+        UefiKey::Special(scan) => RawKey {
+            scan_code: scan.0,
+            unicode: 0,
+        },
     })
 }

@@ -47,7 +47,7 @@ pub use load_option::{
 };
 pub use menu::{
     Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, MenuView, Outcome,
-    Redraw, TICK_MS, discards_pending_keys, key_from_uefi, redraw,
+    RawKey, Redraw, TICK_MS, discards_pending_keys, key_from_uefi, redraw,
 };
 pub use render::{
     COUNTDOWN_PREFIX, MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown,

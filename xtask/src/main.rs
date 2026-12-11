@@ -11,6 +11,7 @@ mod parallel;
 mod qemu;
 mod runner;
 mod scenario;
+mod screen;
 mod timing;
 mod version;
 
@@ -25,7 +26,7 @@ use build::{KernelImage, Package, Variant};
 use env::QemuSettings;
 use qemu::QemuCommand;
 use runner::{Run, RunEnd, Watch, run_with_timeout};
-use scenario::{Monitor, Scenario, scenarios, verdict};
+use scenario::{Display, Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
@@ -183,27 +184,47 @@ fn kvm_enabled(settings: &QemuSettings) -> bool {
     qemu::use_kvm(settings.tcg_forced, kvm_usable)
 }
 
-/// Commande QEMU démarrant `esp` avec `firmware`, `memory_mib` Mio de
-/// mémoire et les propriétés `cpu_flags` du processeur ; KVM s'il est utilisable et que `GALET_NO_KVM` ne l'écarte pas
-/// (`kvm_enabled`).
+/// Commande QEMU démarrant `esp` avec `firmware` sur `machine` (mémoire,
+/// processeur, carte graphique) ; KVM s'il est utilisable et que
+/// `GALET_NO_KVM` ne l'écarte pas (`kvm_enabled`).
 fn qemu_command(
     settings: &QemuSettings,
     firmware: &Firmware,
     esp: &Path,
     headless: bool,
-    memory_mib: u32,
-    cpu_flags: &'static [&'static str],
     monitor: bool,
+    machine: Machine,
 ) -> Command {
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
+        .vga(machine.display == Display::Vga)
         .kvm(kvm_enabled(settings))
-        .memory_mib(memory_mib)
-        .cpu_flags(cpu_flags)
+        .memory_mib(machine.memory_mib)
+        .cpu_flags(machine.cpu_flags)
         .monitor(monitor);
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
     cmd
+}
+
+/// Machine virtuelle d'une exécution : mémoire, propriétés du processeur,
+/// carte graphique.
+#[derive(Debug, Clone, Copy)]
+struct Machine {
+    memory_mib: u32,
+    cpu_flags: &'static [&'static str],
+    display: Display,
+}
+
+impl Machine {
+    /// La machine de `scenario`, avec la carte graphique `display`.
+    fn of(scenario: &Scenario, display: Display) -> Self {
+        Self {
+            memory_mib: scenario.memory_mib,
+            cpu_flags: scenario.cpu_flags,
+            display,
+        }
+    }
 }
 
 /// Rapport d'échec : raison, délai éventuel et sortie série complète.
@@ -240,9 +261,12 @@ fn run_window() -> io::Result<()> {
         &firmware,
         &esp,
         false,
-        qemu::MEMORY_MIB,
-        &[],
         false,
+        Machine {
+            memory_mib: qemu::MEMORY_MIB,
+            cpu_flags: &[],
+            display: Display::Vga,
+        },
     )
     .status()?;
     println!("QEMU terminé ({status})");
@@ -290,9 +314,8 @@ fn register_testos(
         firmware,
         &esp,
         true,
-        scenario.memory_mib,
-        scenario.cpu_flags,
         false,
+        Machine::of(scenario, Display::NoGop),
     );
     let Run { end, output, .. } = run_with_timeout(cmd, timeout, &[], &mut |_| Watch::Continue)
         .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
@@ -480,10 +503,16 @@ fn run_scenario(
         &firmware,
         &esp,
         true,
-        scenario.memory_mib,
-        scenario.cpu_flags,
         scenario.uses_monitor(),
+        Machine::of(scenario, scenario.display),
     );
+    if let Some(first) = scenario.shots.first() {
+        let dir = scenario::shot_path(scenario.name, first.name);
+        if let Some(dir) = dir.parent() {
+            let _ = fs::remove_dir_all(dir);
+            fs::create_dir_all(dir).map_err(|e| format!("dossier des captures : {e}"))?;
+        }
+    }
     let timeout = scenario.timeout.map_or(timeout, |own| own.max(timeout));
     let mut monitor = Monitor::new(scenario);
     let Run {
@@ -496,7 +525,17 @@ fn run_scenario(
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     verdict(scenario, &output, &end, &sent_at)
-        .map_err(|reason| failure_report(&reason, end, &output, timeout))
+        .and_then(|()| screen::verify(scenario, VERSION))
+        .map_err(|reason| failure_report(&reason, end, &output, timeout))?;
+    // Mesures du menu graphique (constructions de test) : temps jusqu'à la
+    // première image, pic de l'arène.
+    for line in output
+        .lines()
+        .filter(|l| l.contains("gfx: first frame") || l.contains("gfx: arena freed"))
+    {
+        println!("  {} : {}", scenario.name, line.trim());
+    }
+    Ok(())
 }
 
 /// `test <args>` : liste les scénarios, ou exécute ceux que désignent les
@@ -688,8 +727,12 @@ mod tests {
         every_feature_implies_test_build(include_str!("../../boot/Cargo.toml"), 9);
     }
 
-    /// Chaque fonctionnalité du manifeste `manifest` (plus de `min`)
-    /// implique `test-build`.
+    /// Fonctionnalités de configuration du chargeur (thème du menu) : les
+    /// seules qui n'impliquent pas `test-build`.
+    const CONFIG_FEATURES: &[&str] = &["theme-light"];
+
+    /// Chaque fonctionnalité du manifeste `manifest` (plus de `min`), hors
+    /// [`CONFIG_FEATURES`], implique `test-build`.
     fn every_feature_implies_test_build(manifest: &str, min: usize) {
         let features = manifest
             .split("[features]")
@@ -704,6 +747,11 @@ mod tests {
             }
             let (name, deps) = line.split_once('=').expect("fonctionnalité");
             if name.trim() == "test-build" {
+                continue;
+            }
+            // Réglage de construction du chargeur de version, pas un test.
+            if CONFIG_FEATURES.contains(&name.trim()) {
+                assert!(!deps.contains("test-build"), "{name}");
                 continue;
             }
             seen += 1;
@@ -1133,9 +1181,19 @@ mod tests {
             &firmware,
             Path::new("/esp"),
             true,
-            512,
-            &[],
             false,
+            Machine {
+                memory_mib: 512,
+                cpu_flags: &[],
+                display: Display::NoGop,
+            },
+        );
+        assert!(
+            cmd.get_args()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w == ["-vga", "none"]),
+            "{cmd:?}"
         );
         assert!(cmd.get_args().any(|a| a == "max,la57=off"), "{cmd:?}");
         assert!(cmd.get_args().any(|a| a == "512M"), "{cmd:?}");

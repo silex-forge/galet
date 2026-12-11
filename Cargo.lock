@@ -50,7 +50,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "galet"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -58,21 +58,35 @@ dependencies = [
  "basalte-paging",
  "basalte-tsc",
  "galet-bootmenu",
- "jaspe-atlas",
- "jaspe-boot",
- "jaspe-geom",
- "jaspe-theme",
- "jaspe-ui",
+ "galet-gfx",
+ "galet-heap",
  "uefi",
 ]
 
 [[package]]
 name = "galet-bootmenu"
-version = "0.1.5"
+version = "0.2.0"
+
+[[package]]
+name = "galet-gfx"
+version = "0.2.0"
+dependencies = [
+ "galet-bootmenu",
+ "galet-heap",
+ "jaspe-atlas",
+ "jaspe-boot",
+ "jaspe-geom",
+ "jaspe-theme",
+ "jaspe-ui",
+]
+
+[[package]]
+name = "galet-heap"
+version = "0.2.0"
 
 [[package]]
 name = "galet-testos"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "basalte-arch",
  "galet-bootmenu",
@@ -318,11 +332,12 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
  "basalte-elf",
  "basalte-tsc",
  "galet-bootmenu",
+ "galet-gfx",
 ]
