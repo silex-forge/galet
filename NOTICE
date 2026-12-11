@@ -6,8 +6,34 @@ Galet est le chargeur de démarrage du système Silex
 (https://github.com/silex-forge/silex) ; il démarre Basalte, le noyau de Silex
 (https://github.com/silex-forge/basalte), dont il reprend les crates du
 protocole de démarrage. Son code vient du dépôt de Basalte, historique
-compris.
+compris. Son menu graphique est dessiné par Jaspe, la boîte à outils
+graphique de Silex (https://github.com/silex-forge/jaspe).
 
-Ce dépôt ne contient aucune ressource tierce. Dépendances Rust : la crate
-`uefi` (MIT OR Apache-2.0, crates.io) et les crates `basalte-*` du dépôt
-de Basalte (MIT OR Apache-2.0).
+Dépendances Rust : la crate `uefi` (MIT OR Apache-2.0, crates.io), les
+crates `basalte-*` du dépôt de Basalte (MIT OR Apache-2.0) et les crates
+`jaspe-*` du dépôt de Jaspe (MIT OR Apache-2.0), toutes deux à une
+révision épinglée (`Cargo.toml`, `jaspe.rev`).
+
+Police embarquée sous forme d'atlas — SIL Open Font License 1.1
+---------------------------------------------------------------
+Le binaire du chargeur (`galet.efi`, `BOOTX64.EFI`) contient un atlas de
+glyphes pré-rendus (crate `jaspe-atlas`) : 211 glyphes (ASCII, Latin-1,
+Œ œ Ÿ, ponctuation typographique), en trois faces (corps 14 px en
+graisses 400 et 600, titre 16 px en 600), rastérisés à la compilation
+depuis la police de la charte de Jaspe :
+
+  Atkinson Hyperlegible Next, version 2.001
+    © 2020-2024 The Atkinson Hyperlegible Next Project Authors
+    (Braille Institute of America)
+    Fichier source : assets/fonts/AtkinsonHyperlegibleNext[wght].ttf du
+                     dépôt de Jaspe, à la révision de `jaspe.rev`
+    Amont          : https://github.com/google/fonts, ofl/atkinsonhyperlegiblenext/
+    Licence        : SIL OFL 1.1, texte dans OFL-AtkinsonHyperlegibleNext.txt
+                     (copie de celui du dépôt de Jaspe à la même révision ;
+                     un test de xtask vérifie l'identité)
+
+Ces glyphes rastérisés restent sous l'OFL 1.1, pas sous la licence de
+Galet ; la licence ne déclare aucun nom réservé. Aucun fichier de police
+n'est lu ni analysé à l'exécution : seuls les masques de glyphes,
+vérifiés à la compilation, sont dans le binaire. La seconde police de
+Jaspe (JetBrains Mono) n'est pas embarquée.

@@ -71,6 +71,11 @@ galet-bootmenu = { path = "../lib/bootmenu" }
 basalte-elf = { workspace = true }
 basalte-paging = { workspace = true }
 basalte-tsc = { workspace = true }
+jaspe-atlas = { workspace = true }
+jaspe-boot = { workspace = true }
+jaspe-geom = { workspace = true }
+jaspe-theme = { workspace = true }
+jaspe-ui = { workspace = true }
 uefi = { version = "0.42.0", default-features = false }
 
 [lints]

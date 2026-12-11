@@ -6,6 +6,15 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.1.5 — 2026-12-11 · « Jaspe épinglé, plafond de 320 Kio »
+
+- Nouvelle dépendance : les crates `jaspe-atlas`, `jaspe-boot` (`default-features = false, features = ["atlas"]`), `jaspe-geom`, `jaspe-theme` et `jaspe-ui` (`default-features = false`) du dépôt de Jaspe, épinglées par dépendance git à la révision exacte de Jaspe 0.35.0 (`fb253270f89962f2855468e36376e65dd0677cdb`), écrite aussi dans le nouveau fichier `jaspe.rev`. Aucune crate tierce de plus dans le verrou (seulement des crates `jaspe-*`). Le chargeur ne s'en sert pas encore : son code ne change pas.
+- Contrôles de cohérence (`xtask`) : toutes les `jaspe-*` nomment une seule révision, celle de `jaspe.rev`, et le verrou la suit ; `jaspe-boot` prend la source `atlas` et jamais le moteur de polices ; le lecteur des révisions épinglées est commun à Basalte et Jaspe.
+- Licences : la police de l'atlas (Atkinson Hyperlegible Next, SIL OFL 1.1) sera embarquée sous forme de glyphes pré-rendus ; sa licence est recopiée dans `OFL-AtkinsonHyperlegibleNext.txt` (un test vérifie qu'elle est identique à celle de Jaspe à la révision épinglée) et `NOTICE` le dit.
+- Taille plafonnée : nouvelle commande `cargo xtask size` (étape `size-boot` de `check` et de la CI) qui compile le chargeur de version et échoue au-delà de 320 Kio (327 680 octets) ; `dist` vérifie le même plafond et compile hors ligne (`cargo fetch --locked`, puis `CARGO_NET_OFFLINE`).
+- Profil de version : `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `strip = true` (en plus de `panic = "abort"`), comme le profil mesuré par Jaspe : `galet.efi` passe de 86 016 à 46 080 octets.
+- README : dépendance envers Jaspe, mise à jour de sa révision, commande `size`.
+
 ## 0.1.4 — 2026-12-11 · « CI : seules les sources apt d'Ubuntu »
 
 - Workflow : avant `apt-get update`, le travail `qemu` retire toutes les sources apt de l'image hébergée sauf `ubuntu.sources` (un `apt-get update` a échoué en 403 sur `packages.microsoft.com`, source tierce dont Galet ne prend rien) ; QEMU et OVMF viennent des seuls dépôts d'Ubuntu.

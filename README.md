@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.1.4 — le chargeur de démarrage, projet à part, suit Basalte 0.6.0.**
+**État : 0.1.5 — le chargeur de démarrage, projet à part, suit Basalte 0.6.0.**
 
 Galet est le chargeur de démarrage de [Silex](https://github.com/silex-forge/silex),
 une application UEFI x86_64 écrite en Rust qui remplace GRUB : elle
@@ -82,20 +82,52 @@ Basalte n'a plus de chargeur : son banc (`cargo xtask check`, `test`,
 (source : le dépôt frère `../galet`, sinon l'URL git de Galet), avec les
 fonctionnalités d'autotest dont ses scénarios ont besoin.
 
+## Dépendance envers Jaspe
+
+Le menu graphique est dessiné par [Jaspe](https://github.com/silex-forge/jaspe),
+la boîte à outils graphique de Silex, par son **profil de démarrage**
+(`jaspe-boot` : mise en page, cœur d'interface, liste et étiquettes,
+texte par un atlas de glyphes pré-rendus, sans moteur de polices). Les
+crates `jaspe-*` sont épinglées comme celles de Basalte, par dépendance
+git à une **révision exacte**, la même pour toutes, écrite aussi dans
+`jaspe.rev` ; des tests de `xtask` vérifient l'accord du fichier, du
+`Cargo.toml` et du `Cargo.lock`, et que le chargeur prend la source
+`atlas` (jamais le moteur de polices). Aujourd'hui Jaspe 0.35.0
+(`fb25327`).
+
+La police d'où vient l'atlas (Atkinson Hyperlegible Next) est sous SIL
+OFL 1.1 : sa licence est recopiée dans `OFL-AtkinsonHyperlegibleNext.txt`
+(identique à celle de Jaspe à la révision épinglée, vérifié par un test)
+et décrite dans `NOTICE`. Aucune police n'est lue à l'exécution.
+
+### Mettre à jour la révision de Jaspe
+
+1. Pousser le commit voulu de Jaspe (`main` de `silex-forge/jaspe`).
+2. Écrire la révision dans `jaspe.rev` et dans les lignes `jaspe-*` du
+   `Cargo.toml`.
+3. `cargo update -p jaspe-boot` (et les autres `jaspe-*`), puis
+   `cargo xtask check` (taille comprise).
+
+Pour essayer l'arbre de travail de Jaspe sans rien pousser, même
+méthode que pour Basalte : `--config
+'patch."https://github.com/silex-forge/jaspe.git".jaspe-boot.path="../jaspe/crates/jaspe-boot"'`
+(une option par crate `jaspe-*`, sans `--locked`).
+
 ## Banc de test
 
 Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 `x86_64-unknown-uefi` et `x86_64-unknown-none`), le nightly de Miri
 (`rustup toolchain install nightly-2026-12-06 --profile minimal
---component miri,rust-src`), `qemu-system-x86_64`, OVMF, et l'accès SSH au
-dépôt de Basalte.
+--component miri,rust-src`), `qemu-system-x86_64`, OVMF, et l'accès à GitHub par HTTPS
+(Basalte et Jaspe, publics ; une fois, ensuite `dist` compile hors ligne).
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu` (à côté), `clippy-boot`, `clippy-testos`, `qemu-test` ; exigée avant chaque commit |
+| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test` ; exigée avant chaque commit |
 | `cargo xtask test [--jobs <n>] [--slow\|--list\|<scénario>…]` | scénarios QEMU |
 | `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU |
-| `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sur un arbre de travail propre |
+| `cargo xtask size` | compile le chargeur de version et affiche sa taille ; échoue au-delà du plafond de **320 Kio** (327 680 octets) |
+| `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
 `cargo xtask test` lance 21 scénarios QEMU (22 scénarios en tout, dont

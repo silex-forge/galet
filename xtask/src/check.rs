@@ -156,6 +156,11 @@ pub fn steps(lib_dirs: &[String], target_dir: &Path) -> Vec<Step> {
         "x86_64-unknown-uefi",
         target_dir,
     ));
+    // Taille du chargeur de version, plafonnée (`build::LOADER_MAX_BYTES`).
+    steps.push(plain_step(
+        "size-boot",
+        cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "size"]),
+    ));
     steps.push(plain_step(
         "qemu-test",
         cargo_args(&["run"], target_dir, &["-p", "xtask", "--", "test"]),
@@ -585,6 +590,7 @@ mod tests {
                     "test-host",
                     "clippy-boot",
                     "clippy-testos",
+                    "size-boot",
                     "qemu-test"
                 ],
                 vec!["miri-elf"],
@@ -782,6 +788,7 @@ mod tests {
                 "miri",
                 "clippy-boot",
                 "clippy-testos",
+                "size-boot",
                 "qemu-test"
             ]
         );

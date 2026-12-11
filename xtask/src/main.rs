@@ -29,7 +29,7 @@ use scenario::{Monitor, Scenario, scenarios, verdict};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
-const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|bump <X.Y.Z>>";
+const USAGE: &str = "usage : cargo xtask <check [--changed [<git-ref>]]|build|run|test [--jobs <n>] [--slow|--list|<scénario>…]|dist|size|bump <X.Y.Z>>";
 
 /// Code de sortie d'une commande dont l'erreur est un texte, affiché.
 fn report(result: Result<(), String>) -> ExitCode {
@@ -50,6 +50,7 @@ fn main() -> ExitCode {
         Some("run") => run_window(),
         Some("test") => return test(&args[1..]),
         Some("dist") => dist(),
+        Some("size") => size(),
         Some("bump") => {
             return report(match &args[1..] {
                 [version] => version::bump(&check::workspace_root(), version).map(|written| {
@@ -612,12 +613,26 @@ fn jobs_line(scenarios: usize, jobs: usize, slow: usize) -> String {
 /// de travail qui diffère de `HEAD` (fichier suivi modifié, ou nouveau
 /// fichier non ignoré) est refusé avant toute construction
 /// (`refuse_dirty_tree`) : même commit, même chargeur.
+/// `size` : compile le chargeur de version (sans fonctionnalité de test,
+/// comme `dist`, mais sur un arbre quelconque), affiche sa taille et
+/// échoue au-delà de [`build::LOADER_MAX_BYTES`].
+fn size() -> io::Result<()> {
+    let jaspe = build::pinned_jaspe(&check::workspace_root())?;
+    println!("Jaspe épinglé : {jaspe}");
+    let boot = build::build_boot(&[])?;
+    println!("{}", build::size_line("galet.efi", boot.len()));
+    build::verify_size("galet.efi", &boot)
+}
+
 fn dist() -> io::Result<()> {
     let root = check::workspace_root();
     refuse_dirty_tree(&root).map_err(|err| io::Error::other(format!("chargeur refusé : {err}")))?;
-    let boot = build::build_boot(&[])?;
+    build::pinned_jaspe(&root)?;
+    let boot = build::build_boot_offline()?;
+    println!("{}", build::size_line("BOOTX64.EFI", boot.len()));
     build::verify_anonymous("BOOTX64.EFI", &boot)
         .and_then(|()| build::verify_not_test_build("BOOTX64.EFI", &boot))
+        .and_then(|()| build::verify_size("BOOTX64.EFI", &boot))
         .map_err(|err| io::Error::other(format!("chargeur refusé : {err}")))?;
     let dir = build::target_dir()
         .join("dist")

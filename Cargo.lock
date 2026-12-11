@@ -50,7 +50,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "galet"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -58,20 +58,150 @@ dependencies = [
  "basalte-paging",
  "basalte-tsc",
  "galet-bootmenu",
+ "jaspe-atlas",
+ "jaspe-boot",
+ "jaspe-geom",
+ "jaspe-theme",
+ "jaspe-ui",
  "uefi",
 ]
 
 [[package]]
 name = "galet-bootmenu"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "galet-testos"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "basalte-arch",
  "galet-bootmenu",
  "uefi",
+]
+
+[[package]]
+name = "jaspe-atlas"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-atlas-build",
+ "jaspe-geom",
+ "jaspe-raster",
+ "jaspe-theme",
+]
+
+[[package]]
+name = "jaspe-atlas-build"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-text",
+]
+
+[[package]]
+name = "jaspe-boot"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-icons",
+ "jaspe-raster",
+ "jaspe-theme",
+ "jaspe-ui",
+ "jaspe-widgets",
+]
+
+[[package]]
+name = "jaspe-display"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-icons",
+ "jaspe-raster",
+ "jaspe-theme",
+]
+
+[[package]]
+name = "jaspe-geom"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+
+[[package]]
+name = "jaspe-icons"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-raster",
+ "jaspe-svg-subset",
+ "jaspe-theme",
+]
+
+[[package]]
+name = "jaspe-layout"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-theme",
+]
+
+[[package]]
+name = "jaspe-raster"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+]
+
+[[package]]
+name = "jaspe-svg-subset"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-raster",
+]
+
+[[package]]
+name = "jaspe-text"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-raster",
+]
+
+[[package]]
+name = "jaspe-theme"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+
+[[package]]
+name = "jaspe-ui"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-atlas",
+ "jaspe-display",
+ "jaspe-geom",
+ "jaspe-icons",
+ "jaspe-layout",
+ "jaspe-raster",
+ "jaspe-theme",
+]
+
+[[package]]
+name = "jaspe-widgets"
+version = "0.35.0"
+source = "git+https://github.com/silex-forge/jaspe.git?rev=fb253270f89962f2855468e36376e65dd0677cdb#fb253270f89962f2855468e36376e65dd0677cdb"
+dependencies = [
+ "jaspe-geom",
+ "jaspe-icons",
+ "jaspe-theme",
+ "jaspe-ui",
 ]
 
 [[package]]
@@ -188,7 +318,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",

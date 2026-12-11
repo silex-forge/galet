@@ -367,10 +367,25 @@ fn testos(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
 
 /// Compile `galet` (avec ses fonctionnalités) et renvoie l'application EFI.
 pub fn build_boot(features: &[&str]) -> io::Result<Vec<u8>> {
-    boot(features, CargoOutput::Shown)
+    boot(features, CargoOutput::Shown, &[])
 }
 
-fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
+/// Compile le chargeur de version hors ligne : les sources du verrou sont
+/// d'abord récupérées (`cargo fetch --locked`), puis la compilation se fait
+/// sans réseau (`CARGO_NET_OFFLINE`) : elle ne lit que ce que nomme
+/// `Cargo.lock` (Basalte et Jaspe à leurs révisions épinglées).
+pub fn build_boot_offline() -> io::Result<Vec<u8>> {
+    let fetched = root_command("cargo")
+        .args(["fetch", "--locked"])
+        .status()?
+        .success();
+    if !fetched {
+        return Err(io::Error::other("cargo fetch --locked a échoué"));
+    }
+    boot(&[], CargoOutput::Shown, &[("CARGO_NET_OFFLINE", "true")])
+}
+
+fn boot(features: &[&str], output: CargoOutput, more: &[(&str, &str)]) -> io::Result<Vec<u8>> {
     let encoded = env::var("CARGO_ENCODED_RUSTFLAGS").map_err(io::Error::other)?;
     let plain = env::var("RUSTFLAGS").map_err(io::Error::other)?;
     let rustflags = loader_rustflags(
@@ -379,11 +394,13 @@ fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
         &process_cargo_home()?,
         &workspace_root(),
     );
+    let mut envs = vec![("CARGO_ENCODED_RUSTFLAGS", rustflags.as_str())];
+    envs.extend_from_slice(more);
     cargo_build(
         Package::Boot,
         BOOT_TARGET,
         features,
-        &[("CARGO_ENCODED_RUSTFLAGS", &rustflags)],
+        &envs,
         "galet.efi",
         output,
     )
@@ -395,7 +412,7 @@ fn boot(features: &[&str], output: CargoOutput) -> io::Result<Vec<u8>> {
 pub fn build_variant(variant: &Variant) -> io::Result<Vec<u8>> {
     let output = CargoOutput::Captured;
     match variant.package {
-        Package::Boot => boot(&variant.features, output),
+        Package::Boot => boot(&variant.features, output, &[]),
         Package::Testos => testos(&variant.features, output),
     }
 }
@@ -412,9 +429,40 @@ pub struct BasalteKernel {
 /// les dépendances `basalte-*` doivent nommer le même dépôt et la même
 /// révision (une seule version du protocole de démarrage).
 pub fn basalte_pin(manifest: &str) -> Result<(String, String), String> {
+    git_pin(manifest, "basalte", "Basalte")
+}
+
+/// Fichier de la racine qui nomme la révision épinglée de Jaspe (une ligne,
+/// 40 chiffres hexadécimaux), la même que celle des dépendances `jaspe-*`.
+pub const JASPE_REV_FILE: &str = "jaspe.rev";
+
+/// URL du dépôt de Jaspe et révision épinglée, comme [`basalte_pin`] pour
+/// les dépendances `jaspe-*` (une seule révision de la boîte à outils).
+pub fn jaspe_pin(manifest: &str) -> Result<(String, String), String> {
+    git_pin(manifest, "jaspe", "Jaspe")
+}
+
+/// Révision de Jaspe épinglée dans le `Cargo.toml` de `root`, refusée si
+/// `jaspe.rev` en nomme une autre.
+pub fn pinned_jaspe(root: &Path) -> io::Result<String> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    let (_, rev) = jaspe_pin(&manifest).map_err(io::Error::other)?;
+    let file = fs::read_to_string(root.join(JASPE_REV_FILE))?;
+    if file.trim() != rev {
+        return Err(io::Error::other(format!(
+            "{JASPE_REV_FILE} nomme {} mais Cargo.toml épingle Jaspe {rev}",
+            file.trim()
+        )));
+    }
+    Ok(rev)
+}
+
+/// Dépôt et révision uniques des dépendances `<family>-*` de `manifest`.
+fn git_pin(manifest: &str, family: &str, project: &str) -> Result<(String, String), String> {
+    let prefix = format!("{family}-");
     let mut pins = manifest
         .lines()
-        .filter(|line| line.starts_with("basalte-"))
+        .filter(|line| line.starts_with(&prefix))
         .map(|line| {
             let field = |key: &str| {
                 let start = line.find(&format!("{key} = \""))? + key.len() + 4;
@@ -423,7 +471,7 @@ pub fn basalte_pin(manifest: &str) -> Result<(String, String), String> {
             };
             match (field("git"), field("rev")) {
                 (Some(git), Some(rev)) => Ok((git, rev)),
-                _ => Err(format!("dépendance de Basalte sans git ni rev : {line}")),
+                _ => Err(format!("dépendance de {project} sans git ni rev : {line}")),
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -433,13 +481,36 @@ pub fn basalte_pin(manifest: &str) -> Result<(String, String), String> {
             Ok(pin.clone())
         }
         [(_, rev)] => Err(format!(
-            "révision de Basalte « {rev} » : 40 chiffres hexadécimaux attendus"
+            "révision de {project} « {rev} » : 40 chiffres hexadécimaux attendus"
         )),
-        [] => Err("aucune dépendance basalte-* dans Cargo.toml".to_string()),
+        [] => Err(format!("aucune dépendance {family}-* dans Cargo.toml")),
         _ => Err(format!(
-            "les dépendances basalte-* nomment plusieurs révisions : {pins:?}"
+            "les dépendances {family}-* nomment plusieurs révisions : {pins:?}"
         )),
     }
+}
+
+/// Plafond de taille du chargeur : 320 Kio (`galet.efi` de version,
+/// interface de Jaspe comprise). `size` et `dist` échouent au-delà.
+pub const LOADER_MAX_BYTES: usize = 327_680;
+
+/// Ligne de mesure : taille, plafond et marge restante.
+pub fn size_line(name: &str, len: usize) -> String {
+    format!(
+        "{name} : {len} octets (plafond {LOADER_MAX_BYTES}, marge {})",
+        LOADER_MAX_BYTES.saturating_sub(len)
+    )
+}
+
+/// Refus d'un chargeur plus gros que [`LOADER_MAX_BYTES`].
+pub fn verify_size(name: &str, binary: &[u8]) -> io::Result<()> {
+    if binary.len() > LOADER_MAX_BYTES {
+        return Err(io::Error::other(format!(
+            "{name} pèse {} octets, au-delà du plafond de {LOADER_MAX_BYTES} octets",
+            binary.len()
+        )));
+    }
+    Ok(())
 }
 
 /// Variable d'environnement : dépôt git d'où cloner Basalte, à la place de
@@ -711,6 +782,119 @@ mod tests {
         assert!(basalte_pin("[workspace]\n").is_err());
         let err = basalte_pin("basalte-arch = { path = \"../basalte/lib/arch\" }\n").unwrap_err();
         assert!(err.contains("sans git ni rev"), "{err}");
+    }
+
+    #[test]
+    fn jaspe_dependencies_are_pinned_like_basalte_ones() {
+        let jaspe = "jaspe-geom = { git = \"https://github.com/silex-forge/jaspe.git\", rev = \"0123456789abcdef0123456789abcdef01234567\" }\n";
+        let text = format!("{}{jaspe}", manifest(&[PIN, PIN]));
+        assert_eq!(
+            jaspe_pin(&text),
+            Ok((
+                "https://github.com/silex-forge/jaspe.git".to_string(),
+                PIN.to_string()
+            ))
+        );
+        // Les deux familles sont lues à part : une révision de Jaspe
+        // différente de celle de Basalte est permise.
+        let other = jaspe.replace('0', "f");
+        let text = format!("{}{other}", manifest(&[PIN, PIN]));
+        assert_eq!(basalte_pin(&text).map(|p| p.1), Ok(PIN.to_string()));
+        assert!(jaspe_pin(&text).is_ok());
+        let err = jaspe_pin(&manifest(&[PIN])).unwrap_err();
+        assert!(err.contains("aucune dépendance jaspe-*"), "{err}");
+    }
+
+    #[test]
+    fn the_repository_pins_the_revision_of_jaspe_rev() {
+        let root = workspace_root();
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let (url, rev) = jaspe_pin(&manifest).unwrap();
+        assert_eq!(url, "https://github.com/silex-forge/jaspe.git");
+        let pinned = fs::read_to_string(root.join(JASPE_REV_FILE)).unwrap();
+        assert_eq!(
+            pinned.trim(),
+            rev,
+            "{JASPE_REV_FILE} et Cargo.toml divergent"
+        );
+        let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+        let sources = lock
+            .lines()
+            .filter(|l| l.starts_with("source = \"git+https://github.com/silex-forge/jaspe.git"))
+            .collect::<Vec<_>>();
+        assert!(!sources.is_empty());
+        assert!(
+            sources.iter().all(|l| l.ends_with(&format!("#{rev}\""))),
+            "{sources:?}"
+        );
+    }
+
+    #[test]
+    fn the_loader_takes_the_atlas_and_never_the_font_engine() {
+        let manifest = fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+        let line = |name: &str| {
+            manifest
+                .lines()
+                .find(|l| l.starts_with(&format!("{name} = ")))
+                .unwrap_or_else(|| panic!("{name} absent de Cargo.toml"))
+                .to_string()
+        };
+        let boot = line("jaspe-boot");
+        assert!(boot.contains("default-features = false"), "{boot}");
+        assert!(boot.contains("features = [\"atlas\"]"), "{boot}");
+        let ui = line("jaspe-ui");
+        assert!(ui.contains("default-features = false"), "{ui}");
+        assert!(!manifest.contains("jaspe-text"), "moteur de polices refusé");
+        // Ni le moteur dans le verrou : aucun paquet jaspe-text.
+        let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).unwrap();
+        let in_lock = |name: &str| lock.contains(&format!("name = \"{name}\"\n"));
+        assert!(in_lock("jaspe-atlas"));
+        assert!(in_lock("jaspe-boot"));
+    }
+
+    /// Dossier de la crate `name` de l'espace de travail ou de ses
+    /// dépendances (`cargo metadata`, hors ligne, verrou figé).
+    fn package_dir(name: &str) -> PathBuf {
+        let out = root_command("cargo")
+            .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = String::from_utf8(out.stdout).unwrap();
+        let tail = format!("/{name}/Cargo.toml\"");
+        let end = json.find(&tail).expect("crate absente des métadonnées");
+        let start = json[..end].rfind('"').unwrap() + 1;
+        PathBuf::from(&json[start..end]).join(name)
+    }
+
+    #[test]
+    fn the_embedded_font_license_is_the_one_of_the_pinned_jaspe() {
+        let atlas = package_dir("jaspe-atlas");
+        let upstream = atlas.join("../../assets/fonts/OFL-AtkinsonHyperlegibleNext.txt");
+        let ours = workspace_root().join("OFL-AtkinsonHyperlegibleNext.txt");
+        assert_eq!(fs::read(&ours).unwrap(), fs::read(&upstream).unwrap());
+        let notice = fs::read_to_string(workspace_root().join("NOTICE")).unwrap();
+        assert!(notice.contains("SIL OFL 1.1"), "NOTICE");
+        assert!(
+            notice.contains("OFL-AtkinsonHyperlegibleNext.txt"),
+            "NOTICE"
+        );
+    }
+
+    #[test]
+    fn the_loader_size_has_a_ceiling_of_320_kib() {
+        assert_eq!(LOADER_MAX_BYTES, 327_680);
+        assert!(verify_size("x", &vec![0; LOADER_MAX_BYTES]).is_ok());
+        let err = verify_size("x", &vec![0; LOADER_MAX_BYTES + 1]).unwrap_err();
+        assert!(err.to_string().contains("327680"), "{err}");
+        assert_eq!(
+            size_line("galet.efi", 251_392),
+            "galet.efi : 251392 octets (plafond 327680, marge 76288)"
+        );
     }
 
     #[test]

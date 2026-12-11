@@ -9,7 +9,7 @@ members = [
 default-members = ["xtask", "lib/bootmenu"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/galet"
@@ -24,6 +24,16 @@ basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = 
 basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
 basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
 basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
+# Le menu graphique vient de la boîte à outils de Jaspe (profil de démarrage
+# `jaspe-boot`), à la révision écrite dans `jaspe.rev` (un test de xtask
+# vérifie l'accord) : texte par l'atlas pré-rendu (`atlas`), jamais par le
+# moteur de polices. Changer de révision : voir le README (« Mettre à jour
+# la révision de Jaspe »).
+jaspe-atlas = { git = "https://github.com/silex-forge/jaspe.git", rev = "fb253270f89962f2855468e36376e65dd0677cdb" }
+jaspe-boot = { git = "https://github.com/silex-forge/jaspe.git", rev = "fb253270f89962f2855468e36376e65dd0677cdb", default-features = false, features = ["atlas"] }
+jaspe-geom = { git = "https://github.com/silex-forge/jaspe.git", rev = "fb253270f89962f2855468e36376e65dd0677cdb" }
+jaspe-theme = { git = "https://github.com/silex-forge/jaspe.git", rev = "fb253270f89962f2855468e36376e65dd0677cdb" }
+jaspe-ui = { git = "https://github.com/silex-forge/jaspe.git", rev = "fb253270f89962f2855468e36376e65dd0677cdb", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -36,5 +46,11 @@ undocumented_unsafe_blocks = "deny"
 [profile.dev]
 panic = "abort"
 
+# Profil de version : le plus petit binaire (plafond de 320 Kio, vérifié
+# par `cargo xtask size` et `dist`), comme le profil mesuré par Jaspe.
 [profile.release]
 panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

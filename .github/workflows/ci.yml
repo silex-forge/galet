@@ -74,6 +74,8 @@ jobs:
         run: cargo clippy --locked --target-dir target -p galet --target x86_64-unknown-uefi -- -D warnings
       - name: clippy-testos
         run: cargo clippy --locked --target-dir target -p galet-testos --target x86_64-unknown-uefi -- -D warnings
+      - name: size-boot
+        run: cargo run --locked --target-dir target -p xtask -- size
 
   qemu:
     name: scénarios QEMU, scénario lent, cargo xtask dist
