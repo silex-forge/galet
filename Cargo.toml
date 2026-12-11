@@ -9,7 +9,7 @@ members = [
 default-members = ["xtask", "lib/bootmenu"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/galet"
@@ -19,11 +19,11 @@ rust-version = "1.96"
 # dépôt de Basalte, à une révision épinglée. Changer de révision : voir le
 # README (« Mettre à jour la révision de Basalte »).
 [workspace.dependencies]
-basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
-basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
-basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
-basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
-basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "f99f31eadde188102794907066ccbd5b52c9e862" }
+basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
+basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
+basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
+basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
+basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.1.2 — le chargeur de démarrage, projet à part, suit Basalte 0.5.16.**
+**État : 0.1.3 — le chargeur de démarrage, projet à part, suit Basalte 0.6.0.**
 
 Galet est le chargeur de démarrage de [Silex](https://github.com/silex-forge/silex),
 une application UEFI x86_64 écrite en Rust qui remplace GRUB : elle
@@ -42,8 +42,8 @@ basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "<sha
 ```
 
 Les cinq dépendances nomment la même révision (un test de `xtask` le
-vérifie) ; aujourd'hui Basalte 0.5.16 (`f99f31e`), la première où le
-chargeur ne vit plus dans Basalte. Ses scénarios démarrent le **vrai noyau** de Basalte à cette
+vérifie) ; aujourd'hui Basalte 0.6.0 (`d09f6c3`), fin du jalon 1.6 (messages) ;
+les cinq crates lues par Galet n'ont pas changé depuis Basalte 0.5.16. Ses scénarios démarrent le **vrai noyau** de Basalte à cette
 même révision : `xtask` clone Basalte une fois dans
 `target/basalte/<révision>` (depuis `GALET_BASALTE_SOURCE` si elle est
 posée, sinon le dépôt frère `../basalte` s'il existe, sinon l'URL du

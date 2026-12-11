@@ -6,6 +6,12 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.1.3 — 2026-12-11 · « Basalte 0.6.0 épinglé »
+
+- Les cinq dépendances `basalte-*` passent de Basalte 0.5.16 (`f99f31e`) à Basalte 0.6.0 (`d09f6c3de9d2a90590329e1a1b69431196e86860`), fin du jalon 1.6 (messages), poussée et verte en intégration continue ; `Cargo.lock` mis à jour.
+- Aucun changement du chargeur : `basalte-arch`, `basalte-boot-info`, `basalte-elf`, `basalte-paging` et `basalte-tsc` sont identiques entre les deux révisions (`git diff f99f31e d09f6c3de9d2a90590329e1a1b69431196e86860 -- lib/arch lib/boot-info lib/elf lib/paging lib/tsc` vide) ; les scénarios démarrent désormais le vrai noyau 0.6.0.
+- README : révision épinglée actuelle.
+
 ## 0.1.2 — 2026-12-11 · « Dépôts dans silex-forge, Basalte lu par HTTPS »
 
 - Les dépôts ont été transférés vers l'organisation `silex-forge` : toutes les adresses `yrbane/basalte`, `yrbane/galet`, `yrbane/silex` deviennent `silex-forge/…` (manifeste `repository`, README, NOTICE, workflow, tests de xtask).
