@@ -33,6 +33,11 @@ pub enum Outcome {
     Text(TextReason, Option<usize>),
 }
 
+/// Arène de la fonctionnalité `selftest-gfx-no-memory` : assez pour les
+/// libellés, pas pour le tampon arrière d'un écran de 640 × 480 ou plus
+/// (1 228 800 octets).
+const SELFTEST_SMALL_ARENA: usize = 256 << 10;
+
 /// Affiche le menu graphique des `labels`, `default` choisie, démarrée au
 /// bout de `seconds` secondes sans touche (0 : pas de compte à rebours),
 /// jusqu'au choix d'une entrée ou au repli en texte. L'arène est rendue
@@ -52,6 +57,12 @@ pub fn run(labels: &[&str], default: usize, seconds: u32) -> Outcome {
     };
     let Some(bytes) = arena_bytes(&mode, output) else {
         return Outcome::Text(TextReason::NoArena, None);
+    };
+    // Banc de test : une arène trop petite pour le tampon arrière du menu.
+    let bytes = if cfg!(feature = "selftest-gfx-no-memory") {
+        bytes.min(SELFTEST_SMALL_ARENA)
+    } else {
+        bytes
     };
     if !heap::install(bytes) {
         return Outcome::Text(TextReason::NoArena, None);
@@ -140,9 +151,11 @@ fn session(
     default: usize,
     seconds: u32,
 ) -> Outcome {
-    let Ok(mut menu) = GfxMenu::new(labels, default, seconds, mode.width, mode.height, THEME)
-    else {
-        return Outcome::Text(TextReason::Failed, None);
+    // Mémoire refusée au tampon arrière (`BootError::Memory` de
+    // `jaspe-boot`) ou autre refus : le menu texte prend la suite.
+    let mut menu = match GfxMenu::new(labels, default, seconds, mode.width, mode.height, THEME) {
+        Ok(menu) => menu,
+        Err(error) => return Outcome::Text(TextReason::of_boot_error(&error), None),
     };
     let mut blt = Vec::new();
     if output == Output::Blt {

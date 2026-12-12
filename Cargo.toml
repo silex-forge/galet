@@ -11,7 +11,7 @@ members = [
 default-members = ["xtask", "lib/bootmenu", "lib/gfx", "lib/heap"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/galet"
@@ -21,21 +21,21 @@ rust-version = "1.96"
 # dépôt de Basalte, à une révision épinglée. Changer de révision : voir le
 # README (« Mettre à jour la révision de Basalte »).
 [workspace.dependencies]
-basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
-basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
-basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
-basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
-basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "d09f6c3de9d2a90590329e1a1b69431196e86860" }
+basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
+basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
+basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
+basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
+basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
 # Le menu graphique vient de la boîte à outils de Jaspe (profil de démarrage
 # `jaspe-boot`), à la révision écrite dans `jaspe.rev` (un test de xtask
 # vérifie l'accord) : texte par l'atlas pré-rendu (`atlas`), jamais par le
 # moteur de polices. Changer de révision : voir le README (« Mettre à jour
 # la révision de Jaspe »).
-jaspe-atlas = { git = "https://github.com/silex-forge/jaspe.git", rev = "cd04900d17deb3e6b38d263ad58cc151c87fe196" }
-jaspe-boot = { git = "https://github.com/silex-forge/jaspe.git", rev = "cd04900d17deb3e6b38d263ad58cc151c87fe196", default-features = false, features = ["atlas"] }
-jaspe-geom = { git = "https://github.com/silex-forge/jaspe.git", rev = "cd04900d17deb3e6b38d263ad58cc151c87fe196" }
-jaspe-theme = { git = "https://github.com/silex-forge/jaspe.git", rev = "cd04900d17deb3e6b38d263ad58cc151c87fe196" }
-jaspe-ui = { git = "https://github.com/silex-forge/jaspe.git", rev = "cd04900d17deb3e6b38d263ad58cc151c87fe196", default-features = false }
+jaspe-atlas = { git = "https://github.com/silex-forge/jaspe.git", rev = "b77533afc3b50be2df9bf4a759dbf368e2c016de" }
+jaspe-boot = { git = "https://github.com/silex-forge/jaspe.git", rev = "b77533afc3b50be2df9bf4a759dbf368e2c016de", default-features = false, features = ["atlas"] }
+jaspe-geom = { git = "https://github.com/silex-forge/jaspe.git", rev = "b77533afc3b50be2df9bf4a759dbf368e2c016de" }
+jaspe-theme = { git = "https://github.com/silex-forge/jaspe.git", rev = "b77533afc3b50be2df9bf4a759dbf368e2c016de" }
+jaspe-ui = { git = "https://github.com/silex-forge/jaspe.git", rev = "b77533afc3b50be2df9bf4a759dbf368e2c016de", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -1,8 +1,11 @@
 # Galet
 
-**État : 0.3.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.4.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
-Silex en regard de Silex) ; Galet suit Basalte 0.6.0 et Jaspe 0.40.0.**
+Silex en regard de Silex), Silex y porte la version de son noyau et une
+entrée « Silex — diagnostic » ; le journal du noyau du démarrage
+précédent est retrouvé et écrit dans `\silex\dmesg.log` ; Galet suit
+Basalte 0.6.15 (contrat de démarrage 11) et Jaspe 0.41.5.**
 
 ![Le menu de démarrage de Galet, thème sombre, capturé sous QEMU](docs/captures/menu-sombre.png)
 
@@ -52,9 +55,20 @@ Galet vient du dépôt de Basalte, dont il a été extrait avec son historique
 
 ## Le menu
 
-Le menu n'apparaît que si le micrologiciel connaît d'autres systèmes
-(sinon Silex démarre aussitôt). Il propose Silex puis jusqu'à huit autres
-systèmes ; Silex démarre au bout de 3 s sans touche.
+Le menu est toujours montré : il propose Silex, puis jusqu'à sept autres
+systèmes connus du micrologiciel, puis **« Silex — diagnostic »** (dans
+le menu texte : `Silex - diagnostic`), neuf entrées au plus, une touche
+chiffre chacune. Silex démarre au bout de 3 s sans touche. Jusqu'à 0.3.1
+le menu n'apparaissait que s'il existait un autre système : un Silex seul
+n'aurait pas pu être démarré en diagnostic.
+
+**Diagnostic.** La dernière entrée démarre le même noyau avec le drapeau
+de diagnostic du contrat de démarrage (`BOOT_INFO_DIAGNOSTIC`) : le noyau
+(Basalte 0.6.20 et suivants) redémarre alors la machine à chaud dix
+secondes après le repos, et aussitôt après une panique, pour que Galet
+retrouve son journal — sur une machine sans port série, c'est le moyen
+de lire ce que le noyau a dit. Galet l'annonce avant de passer la main
+(`boot: diagnostic boot: …`).
 
 - **Graphique** (par défaut) : flèches haut et bas, qui bouclent (haut
   sur la première ligne va à la dernière, bas sur la dernière à la
@@ -76,6 +90,41 @@ systèmes ; Silex démarre au bout de 3 s sans touche.
   prise, que Jaspe rend une erreur ou que `Blt` échoue, ou sur Échap ;
   après un repli, le menu reste en texte.
 
+**Nom de l'entrée.** La première ligne nomme le système et la version de
+son **noyau** : `Silex 0.6.0`. La version est lue dans le fichier que le
+chargeur va démarrer (`\silex\kernel.elf`), dans la bannière du noyau
+(`silex X.Y.Z` suivi d'une fin de ligne) : trois nombres décimaux de un à
+cinq chiffres, rien d'autre (`galet_bootmenu::kernel_version`, fichier lu
+comme des octets hostiles, 16 Mio parcourus au plus). Noyau absent,
+illisible, sans bannière ou à deux bannières différentes : `Silex` seul.
+Jusqu'à 0.3.1 le menu affichait la version de Galet.
+
+**Journal du noyau retrouvé (`\silex\dmesg.log`).** Contrat de démarrage
+11 de Basalte : avant toute autre allocation, Galet réserve 16 pages
+(64 Kio) pour le journal du noyau, à la plus basse adresse libre à partir
+de 1 Mio — une règle qui ne dépend que de la carte mémoire du
+micrologiciel, donc la même adresse d'un démarrage à l'autre sans rien
+écrire nulle part (`galet_bootmenu::log_address`). Il y cherche ce que le
+démarrage précédent a laissé et le lit comme des octets **hostiles**
+(`basalte_boot_info::dmesg::parse` : signature, version, somme de
+l'en-tête, bornes de chaque champ, somme du texte) ; rien de ce que la
+région contient ne dimensionne une allocation ni ne désigne une adresse.
+Intègre, le texte (65 472 octets au plus) est écrit dans
+`\silex\dmesg.log` sur le volume de démarrage, l'ancien fichier gardé
+sous `\silex\dmesg.old`, puis l'en-tête est effacé. Une ligne le dit,
+avant le menu et de nouveau après le choix de Silex :
+
+| Ligne | Sens |
+|---|---|
+| `dmesg: no previous kernel log` | région réservée, rien à retrouver |
+| `dmesg: previous kernel log (N bytes[, M older bytes lost][, PANIC][, reached rest]) written to \silex\dmesg.log` | journal intègre, écrit |
+| `dmesg: warning: previous kernel log refused: <raison>` | région corrompue : rien n'est écrit, l'en-tête est effacé |
+| `dmesg: warning: previous kernel log (N bytes) NOT written to \silex\dmesg.log: <étape>` | écriture impossible : le démarrage continue, le journal reste dans la région |
+| `dmesg: warning: no memory kept for the kernel log` | aucune région : le noyau s'en passe |
+
+La région est transmise au noyau sous le genre `PreservedLog`, hors de la
+projection physique. Aucun de ces cas ne bloque le démarrage.
+
 **Après le choix de Silex : plus aucun silence.** L'écran est effacé et
 le chargement s'écrit en clair sur la console du micrologiciel, en mode
 graphique comme en texte : `Démarrage de Silex...`, puis l'étape en cours
@@ -87,8 +136,8 @@ the firmware, starting the kernel` : cette dernière ligne reste à l'écran
 après le saut, la suite est écrite par le noyau.
 
 - **Une erreur reste à l'écran** : `boot: error: <raison>` puis `Press
-  any key to return to the menu` ; une touche ramène au menu (montré même
-  si Silex est seul, sans compte à rebours). Le micrologiciel ne reprend
+  any key to return to the menu` ; une touche ramène au menu, sans compte
+  à rebours, l'entrée essayée choisie. Le micrologiciel ne reprend
   plus la main en silence.
 - **Une panique du chargeur se dit** : bandeau rouge en haut de l'écran,
   écrit directement dans le tampon d'image avec les glyphes de l'atlas de
@@ -155,8 +204,8 @@ basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "<sha
 ```
 
 Les cinq dépendances nomment la même révision (un test de `xtask` le
-vérifie) ; aujourd'hui Basalte 0.6.0 (`d09f6c3`), fin du jalon 1.6 (messages) ;
-les cinq crates lues par Galet n'ont pas changé depuis Basalte 0.5.16. Ses scénarios démarrent le **vrai noyau** de Basalte à cette
+vérifie) ; aujourd'hui Basalte 0.6.15 (`d8e5432`), contrat de démarrage
+en version 11 (région du journal préservé, drapeau de diagnostic). Ses scénarios démarrent le **vrai noyau** de Basalte à cette
 même révision : `xtask` clone Basalte une fois dans
 `target/basalte/<révision>` (depuis `GALET_BASALTE_SOURCE` si elle est
 posée, sinon le dépôt frère `../basalte` s'il existe, sinon l'URL du
@@ -205,8 +254,11 @@ crates `jaspe-*` sont épinglées comme celles de Basalte, par dépendance
 git à une **révision exacte**, la même pour toutes, écrite aussi dans
 `jaspe.rev` ; des tests de `xtask` vérifient l'accord du fichier, du
 `Cargo.toml` et du `Cargo.lock`, et que le chargeur prend la source
-`atlas` (jamais le moteur de polices). Aujourd'hui Jaspe 0.40.0
-(`cd04900`).
+`atlas` (jamais le moteur de polices). Aujourd'hui Jaspe 0.41.5
+(`b77533a`), où `jaspe-boot` rend `BootError::Memory` au lieu d'arrêter le
+chargeur quand son tampon arrière ne peut pas être alloué : Galet se
+replie alors sur le menu texte (`gfx: text menu (no memory for the back
+buffer)` dans les constructions de test).
 
 La police d'où vient l'atlas (Atkinson Hyperlegible Next) est sous SIL
 OFL 1.1 : sa licence est recopiée dans `OFL-AtkinsonHyperlegibleNext.txt`
@@ -259,9 +311,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 32 scénarios QEMU (33 scénarios en tout, dont
+`cargo xtask test` lance 38 scénarios QEMU (39 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-24 variantes compilées du chargeur et de testos.
+27 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -289,12 +341,15 @@ clippy, un `test result: ok.` par exécutable de test (tests de l'hôte,
 Miri), les lignes de taille et de `no-c`, autant de scénarios réussis
 qu'annoncés ; sinon la porte échoue (sortie gardée, bornée à 64 Mio).
 
-**Menu texte** (les 21 autres, sans carte graphique : `-vga none`, donc
+**Menu texte** (les 26 autres, sans carte graphique : `-vga none`, donc
 sans GOP, le menu texte est lu sur la série) : menu et compte à rebours,
 flèches, touches frappées trop tôt, chaînage vers testos (formes courte,
 complète et réduite au fichier, sans options, volume déconnecté), retour
 au menu, lancement manqué, `BootOrder` de plus de 128 entrées, entrées de
-Silex cachées, plus de huit systèmes, et les refus du chargeur (noyau
+Silex cachées, plus de sept systèmes, Silex seul (`silex-alone`), l'entrée
+de diagnostic (`diagnostic` : le drapeau lu dans le `BootInfo`), le
+journal préservé (`dmesg-recovered`, `dmesg-rotated`, `dmesg-corrupt` :
+deux démarrages enchaînés par un redémarrage à chaud), et les refus du chargeur (noyau
 invalide, segment dans la moitié basse ou inscriptible et exécutable,
 pagination à 5 niveaux, processeur sans NX, table du noyau hors de la
 projection physique), chacun avec la mémoire rendue au micrologiciel.
@@ -326,9 +381,30 @@ refus du noyau (`corrupt-kernel`, `lowhalf-segment`, `wx-segment`,
 `la57`, `no-nx`, `outside-physmap`) attendent l'invite, envoient une
 touche et exigent le retour du menu. `gfx-blt` donne le mode pour
 `PixelBltOnly` : menu posé par `Blt`, avertissement « no screen for the
-kernel », le noyau démarre sans écran.
+kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
+menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
+suite et Silex démarre.
 
-## Limites connues (0.3.1)
+## Limites connues (0.4.0)
+
+- **Journal préservé, au mieux.** La région est de la mémoire vive : elle
+  ne survit ni à une coupure d'alimentation ni à un micrologiciel qui
+  réécrit ou teste la mémoire au redémarrage. Sous QEMU (OVMF) elle
+  survit à un redémarrage à chaud ; **sur aucune machine réelle ce n'est
+  éprouvé**. Son adresse ne dépend que de la carte mémoire : si le
+  micrologiciel présente une autre mémoire libre basse au démarrage
+  suivant, le journal n'est pas retrouvé (`dmesg: no previous kernel
+  log`), jamais lu de travers. Un volume de démarrage en lecture seule
+  donne `dmesg: warning: … NOT written` et le démarrage continue.
+- Le disque FAT que QEMU tire d'un dossier ne reporte pas sur l'hôte la
+  nouvelle taille d'un fichier qui existait : le banc lit `dmesg.log`
+  créé (`dmesg-recovered`) et `dmesg.old` créé (`dmesg-rotated`), jamais
+  un fichier remplacé. La rotation complète a été vue sur une image FAT
+  réelle (mtools), hors du banc.
+- Le scénario `diagnostic` prouve le drapeau transmis ; le redémarrage du
+  noyau en diagnostic n'est pas dans le banc tant que le noyau épinglé
+  est Basalte 0.6.15 (il vient avec 0.6.20) : il a été vu à la main avec
+  le noyau 0.6.22.
 
 - Rien de ce qui suit le menu n'a été vu sur un vrai PC : étapes, erreur,
   bandeau et refus de sortie ne sont prouvés que sous QEMU (OVMF). Un

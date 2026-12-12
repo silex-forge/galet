@@ -10,14 +10,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
 use galet_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries, LaunchOutcome,
-    LoadOption, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, Outcome,
-    OwnImage, RawKey, Redraw, TICK_MS, TickSource, VariableRead, Wake, boot_order_ids,
-    boot_variable_name, discards_pending_keys, entry_label, hard_drive_node, is_bootable_entry,
-    keep_entries, own_file_path, parse_load_option, read_growing, redraw, render_countdown,
-    render_menu,
+    BOOT_ORDER_MAX_BYTES, Choice, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries,
+    LaunchOutcome, LoadOption, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS,
+    Menu, Outcome, OwnImage, RawKey, Redraw, TICK_MS, TickSource, VariableRead, Wake,
+    boot_order_ids, boot_variable_name, discards_pending_keys, entry_count, entry_label,
+    hard_drive_node, is_bootable_entry, keep_entries, own_file_path, parse_load_option,
+    read_growing, redraw, render_countdown, render_menu,
 };
-use galet_gfx::{SILEX_LABEL_MAX, TIMEOUT_SECONDS, TextReason, silex_label};
+use galet_gfx::{DIAGNOSTIC_LABEL, SILEX_LABEL_MAX, TIMEOUT_SECONDS, TextReason, silex_label};
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
 };
@@ -120,35 +120,46 @@ impl<'d> Entries<'d> {
     }
 }
 
-/// Affiche le menu s'il existe d'autres systèmes et lance ceux choisis ;
-/// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul ou
-/// si la mémoire des entrées ne peut être allouée).
-pub fn run(version: &str, back: Option<usize>) {
+/// Silex choisi dans le menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Started {
+    /// Indice de l'entrée choisie : le menu y revient après une erreur.
+    pub index: usize,
+    /// Démarrage de diagnostic (dernière entrée).
+    pub diagnostic: bool,
+}
+
+/// Affiche le menu (Silex, les autres systèmes, Silex en diagnostic) et
+/// lance les autres systèmes choisis ; revient quand Silex est choisi, en
+/// disant comment (aussitôt, sans menu et sans diagnostic, si la mémoire
+/// des entrées ne peut être allouée).
+pub fn run(version: &str, back: Option<usize>) -> Started {
     let mut own_path = [0; FILE_PATH_MAX];
     let mut own_partition = [0; OWN_PARTITION_MAX];
     let own = own_image(&mut own_path, &mut own_partition);
-    let _ = with_pool_buffer(STORAGE_BYTES, |storage| {
+    with_pool_buffer(STORAGE_BYTES, |storage| {
         let (data, expanded) = storage.split_at_mut(SLOTS * MAX_ENTRY_BYTES);
-        show(&mut Entries::new(data), expanded, &own, version, back);
-    });
+        show(&mut Entries::new(data), expanded, &own, version, back)
+    })
+    .unwrap_or(Started {
+        index: 0,
+        diagnostic: false,
+    })
 }
 
-/// Lit les entrées dans `entries` et, s'il y en a, affiche le menu
-/// jusqu'au choix de Silex ; `expanded` reçoit le chemin développé de
-/// chaque lancement.
+/// Lit les entrées dans `entries` et affiche le menu jusqu'au choix de
+/// Silex (ordinaire ou diagnostic) ; `expanded` reçoit le chemin développé
+/// de chaque lancement.
 fn show(
     entries: &mut Entries<'_>,
     expanded: &mut [u8],
     own: &OwnImage<'_>,
     version: &str,
     back: Option<usize>,
-) {
+) -> Started {
+    // Même seul, Silex a deux entrées (ordinaire, diagnostic) : le menu
+    // est toujours montré, avec son compte à rebours.
     read_entries(own, entries);
-    // Silex seul : pas de menu, sauf au retour d'une erreur du chargement
-    // (`back`), où il est montré sans compte à rebours.
-    if entries.kept.shown == 0 && back.is_none() {
-        return;
-    }
     // Entrées trop grandes : signalées avec le menu seulement, juste avant
     // lui (`KeptEntries::skipped_reports`).
     console::with_out(|out| {
@@ -169,13 +180,17 @@ fn show(
         boot::stall(SELFTEST_EARLY_KEYS_WAIT);
     }
     let entries = &*entries;
-    let count = entries.kept.shown + 1;
+    let others = entries.kept.shown;
+    let count = entry_count(others);
     let mut silex = [0; SILEX_LABEL_MAX];
     // Libellés du menu graphique : Silex, puis les autres systèmes.
     let mut labels = [""; MAX_ENTRIES];
     labels[0] = silex_label(version, &mut silex);
-    for (slot, index) in labels.iter_mut().skip(1).zip(0..) {
+    for (slot, index) in labels.iter_mut().skip(1).zip(0..others) {
         *slot = entries.label(index);
+    }
+    if let Some(last) = labels.get_mut(count - 1) {
+        *last = DIAGNOSTIC_LABEL;
     }
     let labels = labels.get(..count).unwrap_or_default();
     // Menu graphique tant qu'il fonctionne ; après un repli, texte jusqu'à
@@ -202,8 +217,18 @@ fn show(
         } else {
             choose(&mut menu, entries, version)
         };
-        let Some((option, label)) = choice.checked_sub(1).and_then(|i| entries.get(i)) else {
-            return;
+        let started = |diagnostic| Started {
+            index: choice,
+            diagnostic,
+        };
+        let other = match galet_bootmenu::choice(choice, others) {
+            Choice::Silex => return started(false),
+            Choice::Diagnostic => return started(true),
+            Choice::Other(index) => index,
+        };
+        // Entrée illisible entre-temps : Silex, démarrage ordinaire.
+        let Some((option, label)) = entries.get(other) else {
+            return started(false);
         };
         let launch = chainload::start(&option, expanded);
         console::with_out(|out| {

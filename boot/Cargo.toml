@@ -72,6 +72,15 @@ selftest-bootimg-over-tables = ["test-build"]
 # tampon d'image invalide), qu'OVMF n'offre pas, éprouvé sous QEMU
 # (scénario `gfx-blt` : même image que par le tampon d'image).
 selftest-gfx-blt = ["test-build"]
+# Arène du menu graphique réduite : `jaspe-boot` ne peut pas allouer son
+# tampon arrière, le menu texte prend la suite (scénario `gfx-no-memory`).
+selftest-gfx-no-memory = ["test-build"]
+# Journal préservé : sans journal retrouvé, le chargeur en écrit un dans la
+# région puis redémarre la machine à chaud (scénario `dmesg-recovered`) ;
+# avec `selftest-dmesg-corrupt`, un octet du texte est faussé après la
+# somme (scénario `dmesg-corrupt`).
+selftest-dmesg-seed = ["test-build"]
+selftest-dmesg-corrupt = ["test-build", "selftest-dmesg-seed"]
 selftest-panic = ["test-build"]
 selftest-panic-late = ["test-build"]
 selftest-exit-retry = ["test-build"]

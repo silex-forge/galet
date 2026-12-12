@@ -8,7 +8,8 @@ use std::path::Path;
 
 use galet_bootmenu::testos;
 use galet_gfx::{
-    GfxMenu, GopFormat, SILEX_LABEL_MAX, TICKS_PER_SECOND, TIMEOUT_SECONDS, silex_label,
+    DIAGNOSTIC_LABEL, GfxMenu, GopFormat, SILEX_LABEL_MAX, TICKS_PER_SECOND, TIMEOUT_SECONDS,
+    silex_label,
 };
 
 use crate::scenario::{Scenario, Screen, shot_path};
@@ -87,12 +88,13 @@ pub fn write_ppm(path: &Path, image: &Image) -> std::io::Result<()> {
 }
 
 /// Libellés du menu des scénarios graphiques : Silex (à la version du
-/// dépôt), puis `galet-testos`.
-pub fn labels(version: &str) -> [String; 2] {
+/// noyau), `galet-testos`, puis le diagnostic.
+pub fn labels(version: &str) -> [String; 3] {
     let mut buf = [0; SILEX_LABEL_MAX];
     [
         silex_label(version, &mut buf).to_string(),
         testos::DESCRIPTION.to_string(),
+        DIAGNOSTIC_LABEL.to_string(),
     ]
 }
 
@@ -105,7 +107,7 @@ pub fn expected(
     height: usize,
 ) -> Result<Image, String> {
     let labels = labels(version);
-    let labels = [labels[0].as_str(), labels[1].as_str()];
+    let labels = [labels[0].as_str(), labels[1].as_str(), labels[2].as_str()];
     let fail = |e| format!("menu attendu : {e:?}");
     let mut menu =
         GfxMenu::new(&labels, 0, TIMEOUT_SECONDS, width, height, screen.theme).map_err(fail)?;

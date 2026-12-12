@@ -17,8 +17,8 @@ mod plain;
 pub use jaspe_boot::{Action, BootError, BootIcon, GopFormat};
 pub use jaspe_geom::Rect;
 pub use menu::{
-    EntryIcons, GfxMenu, MAX_ICONS, SILEX_LABEL_MAX, TICKS_PER_SECOND, TIMEOUT_SECONDS, Theme,
-    entry_icon, entry_icons, fingerprint, silex_label,
+    DIAGNOSTIC_LABEL, EntryIcons, GfxMenu, MAX_ICONS, SILEX_LABEL_MAX, TICKS_PER_SECOND,
+    TIMEOUT_SECONDS, Theme, entry_icon, entry_icons, fingerprint, silex_label,
 };
 pub use output::{
     MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,

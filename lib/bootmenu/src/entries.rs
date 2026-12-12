@@ -219,13 +219,15 @@ mod tests {
 
     #[test]
     fn too_large_entries_are_reported_with_the_menu_and_take_no_slot() {
-        let mut verdicts: Vec<(u16, EntryCheck)> = (0..8).map(|id| (id, Bootable)).collect();
+        let mut verdicts: Vec<(u16, EntryCheck)> = (0..MAX_OTHER_ENTRIES as u16)
+            .map(|id| (id, Bootable))
+            .collect();
         verdicts.insert(1, (0x100, TooLarge));
         verdicts.push((0x101, TooLarge));
         verdicts.push((0x102, Bootable));
         let mut fake = Fake::new(&verdicts);
         let kept = fake.run();
-        assert_eq!((kept.shown, kept.not_shown), (8, 1));
+        assert_eq!((kept.shown, kept.not_shown), (MAX_OTHER_ENTRIES, 1));
         assert_eq!(reported(&kept), [0x100, 0x101]);
         assert_eq!(kept.more_skipped(), None);
         assert_eq!(fake.checks[2], (1, Some(1)));
@@ -261,9 +263,11 @@ mod tests {
 
     #[test]
     fn exactly_the_cap_leaves_nothing_unshown() {
-        let eight: Vec<(u16, EntryCheck)> = (0..8).map(|id| (id, Bootable)).collect();
-        let kept = Fake::new(&eight).run();
-        assert_eq!((kept.shown, kept.not_shown), (8, 0));
+        let full: Vec<(u16, EntryCheck)> = (0..MAX_OTHER_ENTRIES as u16)
+            .map(|id| (id, Bootable))
+            .collect();
+        let kept = Fake::new(&full).run();
+        assert_eq!((kept.shown, kept.not_shown), (MAX_OTHER_ENTRIES, 0));
     }
 
     #[test]

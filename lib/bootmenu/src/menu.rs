@@ -7,8 +7,41 @@ pub const MENU_TIMEOUT_TICKS: u32 = 30;
 /// Nombre maximal d'entrées : une touche chiffre par entrée.
 pub const MAX_ENTRIES: usize = 9;
 /// Nombre maximal d'autres systèmes affichés : la première entrée est
-/// réservée à Silex.
-pub const MAX_OTHER_ENTRIES: usize = MAX_ENTRIES - 1;
+/// réservée à Silex, la dernière à son démarrage de diagnostic.
+pub const MAX_OTHER_ENTRIES: usize = MAX_ENTRIES - 2;
+/// Libellé de la dernière entrée dans le menu texte (ASCII, comme toute
+/// la console) : Silex démarré avec le drapeau de diagnostic.
+pub const DIAGNOSTIC_LABEL: &str = "Silex - diagnostic";
+
+/// Ce que désigne une entrée du menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// Silex, démarrage ordinaire.
+    Silex,
+    /// L'autre système d'indice donné (0 : le premier proposé).
+    Other(usize),
+    /// Silex, démarrage de diagnostic.
+    Diagnostic,
+}
+
+/// Nombre d'entrées d'un menu qui propose `others` autres systèmes :
+/// Silex, eux, puis le diagnostic.
+pub const fn entry_count(others: usize) -> usize {
+    others + 2
+}
+
+/// Ce que désigne l'entrée `index` d'un menu de `others` autres systèmes :
+/// Silex d'abord, les autres systèmes ensuite, le diagnostic en dernier.
+/// Un indice hors du menu désigne Silex, démarrage ordinaire.
+pub const fn choice(index: usize, others: usize) -> Choice {
+    if index == 0 || index > others + 1 {
+        Choice::Silex
+    } else if index <= others {
+        Choice::Other(index - 1)
+    } else {
+        Choice::Diagnostic
+    }
+}
 
 /// Touche reconnue par le menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -223,6 +256,22 @@ impl Menu {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_first_entry_is_silex_the_last_its_diagnostic_the_others_between() {
+        assert_eq!(entry_count(0), 2);
+        assert_eq!(choice(0, 0), Choice::Silex);
+        assert_eq!(choice(1, 0), Choice::Diagnostic);
+        assert_eq!(choice(2, 0), Choice::Silex);
+        assert_eq!(entry_count(3), 5);
+        assert_eq!(choice(0, 3), Choice::Silex);
+        assert_eq!(choice(1, 3), Choice::Other(0));
+        assert_eq!(choice(3, 3), Choice::Other(2));
+        assert_eq!(choice(4, 3), Choice::Diagnostic);
+        assert_eq!(choice(5, 3), Choice::Silex);
+        // Tout tient sur les touches 1 à 9.
+        assert_eq!(entry_count(MAX_OTHER_ENTRIES), MAX_ENTRIES);
+    }
+
     fn key(k: Key) -> Event {
         Event::Key(k)
     }
@@ -374,12 +423,16 @@ mod tests {
     }
 
     #[test]
-    fn other_entries_leave_one_digit_for_silex() {
-        assert_eq!(MAX_OTHER_ENTRIES, MAX_ENTRIES - 1);
-        let mut m = Menu::new(MAX_OTHER_ENTRIES + 1, 30);
+    fn other_entries_leave_a_digit_for_silex_and_one_for_its_diagnostic() {
+        assert_eq!(MAX_OTHER_ENTRIES, MAX_ENTRIES - 2);
+        let mut m = Menu::new(entry_count(MAX_OTHER_ENTRIES), 30);
         assert_eq!(
             m.handle(key(Key::Digit(MAX_ENTRIES as u8))),
-            Outcome::Boot(MAX_OTHER_ENTRIES)
+            Outcome::Boot(MAX_OTHER_ENTRIES + 1)
+        );
+        assert_eq!(
+            choice(MAX_OTHER_ENTRIES + 1, MAX_OTHER_ENTRIES),
+            Choice::Diagnostic
         );
     }
 

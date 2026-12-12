@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use basalte_arch::qemu;
 use galet_bootmenu::{
-    COUNTDOWN_PREFIX, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome, MAX_ENTRIES,
-    MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, MENU_TITLE, Menu, MoreEntries, SkippedEntry, TICK_MS,
-    entry_label, render_countdown, testos,
+    COUNTDOWN_PREFIX, DIAGNOSTIC_LABEL, Event, FIRMWARE_WATCHDOG_SECS, Launch, LaunchOutcome,
+    LogReport, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, MENU_TITLE, Menu, MoreEntries,
+    SELFTEST_LOG, SkippedEntry, TICK_MS, entry_label, render_countdown, testos,
 };
 
 use galet_gfx::Theme;
@@ -119,6 +119,43 @@ pub struct Scenario {
     /// moniteur, envoyé par une entrée de [`shot_input`]) et comparées,
     /// après elle, au menu attendu rendu sur l'hôte par `galet-gfx`.
     pub shots: Vec<Shot>,
+    /// Vrai : une réinitialisation de la machine la redémarre (deux
+    /// démarrages enchaînés) ; sinon elle arrête QEMU.
+    pub reboots: bool,
+    /// Fichiers posés sur l'ESP avant le lancement (chemin, contenu).
+    pub esp_before: &'static [(&'static str, &'static str)],
+    /// Fichiers de l'ESP vérifiés après l'exécution.
+    pub esp_after: &'static [EspFile],
+}
+
+/// Ce qu'un fichier de l'ESP doit être après l'exécution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EspFile {
+    /// Chemin relatif à la racine de l'ESP.
+    pub path: &'static str,
+    /// Contenu exact attendu ; `None` : le fichier ne doit pas exister.
+    pub content: Option<&'static str>,
+}
+
+/// Vérifie les fichiers `expected` de l'ESP `esp` après l'exécution.
+pub fn verify_esp(esp: &std::path::Path, expected: &[EspFile]) -> Result<(), String> {
+    for file in expected {
+        let found = std::fs::read(esp.join(file.path)).ok();
+        match (file.content, found) {
+            (None, None) => {}
+            (None, Some(_)) => return Err(format!("fichier inattendu sur l'ESP : {}", file.path)),
+            (Some(_), None) => return Err(format!("fichier absent de l'ESP : {}", file.path)),
+            (Some(want), Some(got)) if got != want.as_bytes() => {
+                return Err(format!(
+                    "contenu inattendu de {} : {:?}",
+                    file.path,
+                    String::from_utf8_lossy(&got)
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Carte graphique d'un scénario.
@@ -393,6 +430,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "menu-default",
@@ -401,6 +441,11 @@ fn listed_scenarios() -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
+                // Silex est nommé par la version de son noyau.
+                Expect::AtLeast {
+                    text: "> 1. Silex ",
+                    min: 0,
+                },
                 contains(&TESTOS_ENTRY),
                 // Chaque seconde du compte à rebours, dans l'ordre.
                 contains(&countdown_line(3)),
@@ -427,6 +472,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         testos_started(
             "chainload",
@@ -482,6 +530,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "wx-segment",
@@ -506,6 +557,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "la57",
@@ -532,6 +586,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "no-nx",
@@ -558,6 +615,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "chainload-fail",
@@ -591,6 +651,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "returns",
@@ -633,6 +696,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         reconnect(
             "reconnect",
@@ -682,6 +748,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "self-entries",
@@ -720,6 +789,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "many-entries",
@@ -738,7 +810,12 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains(&TESTOS_ENTRY),
                 // Entrée sans description : nommée d'après sa variable.
                 contains(&format!("3. {}", unnamed_label(testos::EXTRA_IDS.start))),
-                contains(&format!("{}. {}", MAX_ENTRIES, testos::EXTRA_DESCRIPTION)),
+                contains(&format!(
+                    "{}. {}",
+                    MAX_ENTRIES - 1,
+                    testos::EXTRA_DESCRIPTION
+                )),
+                contains(&format!("{MAX_ENTRIES}. {DIAGNOSTIC_LABEL}")),
                 contains(
                     &MoreEntries {
                         count: MANY_NOT_SHOWN,
@@ -764,6 +841,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "early-keys",
@@ -797,6 +877,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         Scenario {
             name: "outside-physmap",
@@ -825,6 +908,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             display: Display::NoGop,
             shots: vec![],
             timeout: None,
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
         menu_text_fallback(),
         gfx_default(),
@@ -872,6 +958,12 @@ fn listed_scenarios() -> Vec<Scenario> {
             "boot: error: firmware refused to exit boot services",
         ),
         exit_retry(),
+        gfx_no_memory(),
+        diagnostic(),
+        silex_alone(),
+        dmesg_recovered(),
+        dmesg_rotated(),
+        dmesg_corrupt(),
         Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
@@ -899,6 +991,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             timeout: Some(Duration::from_secs(
                 WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
             )),
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
         },
     ]
 }
@@ -952,6 +1047,9 @@ fn gfx_base(
         slow: false,
         serial: false,
         timeout: None,
+        reboots: false,
+        esp_before: &[],
+        esp_after: &[],
         display: Display::Vga,
         shots: vec![],
     }
@@ -1044,7 +1142,8 @@ fn gfx_keys() -> Scenario {
             contains(&gfx_key(0x2, 1)),
             contains(frame(2)),
             contains(&gfx_key(0x1, 0)),
-            contains(&gfx_key(0x1, 1)),
+            // De la première ligne à la dernière : le diagnostic.
+            contains(&gfx_key(0x1, 2)),
             contains(&gfx_key(0x2, 0)),
             contains(&gfx_key(0x2, 1)),
             contains("gfx: arena freed"),
@@ -1060,7 +1159,7 @@ fn gfx_keys() -> Scenario {
             Input::on(frame(1), ARROW_DOWN),
             shot_input(frame(2), name, "touche"),
             Input::on("", ARROW_UP_TWICE).after_waiting(Duration::from_millis(500)),
-            Input::on("selected Some(1)", "\x1b[B\x1b[B\r")
+            Input::on("selected Some(2)", "\x1b[B\x1b[B\r")
                 .after_waiting(Duration::from_millis(500)),
         ],
         shots: vec![Shot {
@@ -1204,6 +1303,194 @@ fn exit_retry() -> Scenario {
         )
     }
 }
+
+/// N3 de Jaspe : l'arène ne suffit pas au tampon arrière, `jaspe-boot`
+/// rend `BootError::Memory` au lieu d'arrêter le chargeur ; le menu texte
+/// prend la suite et Silex démarre par son compte à rebours.
+fn gfx_no_memory() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("gfx: text menu (no memory for the back buffer)"),
+            contains(MENU_TITLE),
+            contains(&TESTOS_ENTRY),
+            contains(&countdown_line(3)),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            "gfx: frame",
+            "gfx: arena KEPT",
+            "boot: panic",
+            testos::STARTED,
+        ],
+        max_count: &[(MENU_TITLE, 1)],
+        ..gfx_base(
+            "gfx-no-memory",
+            "tampon arrière du menu graphique refusé par l'allocateur : repli sur le menu texte, Silex démarre",
+            &["selftest-gfx-no-memory"],
+        )
+    }
+}
+
+/// La dernière entrée du menu démarre Silex avec le drapeau de diagnostic
+/// (bit 3 des drapeaux du `BootInfo`, avec l'heure UTC : `0xc`).
+fn diagnostic() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(MENU_TITLE),
+            contains(&TESTOS_ENTRY),
+            contains(&format!("  3. {DIAGNOSTIC_LABEL}")),
+            contains("boot: diagnostic boot: "),
+            contains("boot: flags 0xc"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", testos::STARTED],
+        input: vec![Input::on(DIAGNOSTIC_LABEL, "3")],
+        max_count: &[(MENU_TITLE, 1)],
+        display: Display::NoGop,
+        ..gfx_base(
+            "diagnostic",
+            "la dernière entrée, « Silex - diagnostic », pose le drapeau de diagnostic du contrat de démarrage",
+            &["test-build"],
+        )
+    }
+}
+
+/// Silex seul : le menu est quand même montré (Silex, diagnostic), et le
+/// compte à rebours démarre Silex sans le drapeau de diagnostic (`0x4` :
+/// l'heure UTC seule).
+fn silex_alone() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(MENU_TITLE),
+            contains(&format!("  2. {DIAGNOSTIC_LABEL}")),
+            contains(&countdown_line(1)),
+            contains("boot: flags 0x4"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", "boot: diagnostic boot"],
+        testos: None,
+        max_count: &[(MENU_TITLE, 1)],
+        display: Display::NoGop,
+        ..gfx_base(
+            "silex-alone",
+            "sans autre système, le menu propose Silex et son diagnostic ; le compte à rebours démarre Silex",
+            &["test-build"],
+        )
+    }
+}
+
+/// Ligne du chargeur quand il a écrit le journal de test retrouvé.
+fn seed_written() -> String {
+    LogReport::Written {
+        bytes: SELFTEST_LOG.len(),
+        lost: 0,
+        panicked: false,
+        rested: true,
+    }
+    .to_string()
+}
+
+/// Deux démarrages enchaînés : au premier le chargeur de test écrit un
+/// journal dans la région préservée et redémarre à chaud ; au second il le
+/// retrouve à la même adresse, le vérifie, l'écrit dans `silex/dmesg.log`,
+/// puis démarre Silex.
+fn dmesg_recovered() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(SEEDED),
+            contains(&seed_written()),
+            contains(MENU_TITLE),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", "dmesg: warning", "dmesg.old"],
+        testos: None,
+        max_count: &[(SEEDED, 1), (MENU_TITLE, 1)],
+        display: Display::NoGop,
+        reboots: true,
+        esp_after: &[
+            EspFile {
+                path: "silex/dmesg.log",
+                content: Some(SELFTEST_LOG),
+            },
+            EspFile {
+                path: "silex/dmesg.old",
+                content: None,
+            },
+        ],
+        ..gfx_base(
+            "dmesg-recovered",
+            "journal du noyau retrouvé après un redémarrage à chaud, vérifié et écrit dans dmesg.log",
+            &["selftest-dmesg-seed"],
+        )
+    }
+}
+
+/// Rotation : un `dmesg.log` plus ancien est d'abord copié dans
+/// `dmesg.old`, puis le fichier est recréé vide et reçoit le journal
+/// retrouvé. Le disque FAT que QEMU tire d'un dossier (`fat:rw:`) ne
+/// reporte pas sur l'hôte la nouvelle taille d'un fichier qui existait :
+/// `dmesg.old`, créé, est lu sur l'hôte ; que `dmesg.log` est recréé vide
+/// est lu dans l'invité.
+fn dmesg_rotated() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(SEEDED),
+            contains("gfx: created \\silex\\dmesg.old, Some(0) bytes"),
+            contains("gfx: created \\silex\\dmesg.log, Some(0) bytes"),
+            contains(&seed_written()),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", "dmesg: warning"],
+        testos: None,
+        max_count: &[(SEEDED, 1)],
+        display: Display::NoGop,
+        reboots: true,
+        esp_before: &[("silex/dmesg.log", OLDER_LOG)],
+        esp_after: &[EspFile {
+            path: "silex/dmesg.old",
+            content: Some(OLDER_LOG),
+        }],
+        ..gfx_base(
+            "dmesg-rotated",
+            "un dmesg.log plus ancien est gardé sous dmesg.old avant l'écriture du journal retrouvé",
+            &["selftest-dmesg-seed"],
+        )
+    }
+}
+
+/// Région corrompue (un octet du texte faussé après la somme) : refusée,
+/// dite, rien n'est écrit ; l'en-tête est effacé et Silex démarre.
+fn dmesg_corrupt() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(SEEDED),
+            contains(&LogReport::Refused("text checksum").to_string()),
+            contains(MENU_TITLE),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", "written to"],
+        testos: None,
+        max_count: &[(SEEDED, 1), (MENU_TITLE, 1)],
+        display: Display::NoGop,
+        reboots: true,
+        esp_after: &[EspFile {
+            path: "silex/dmesg.log",
+            content: None,
+        }],
+        ..gfx_base(
+            "dmesg-corrupt",
+            "région du journal préservé corrompue : refusée par la vérification, rien n'est écrit, Silex démarre",
+            &["selftest-dmesg-corrupt"],
+        )
+    }
+}
+
+/// Journal d'un démarrage plus ancien, posé sur l'ESP avant le scénario
+/// `dmesg-rotated`.
+const OLDER_LOG: &str = "log of an older boot\n";
+
+/// Ligne du chargeur de test qui a écrit un journal et redémarre.
+const SEEDED: &str = "dmesg: selftest: log seeded, warm reset";
 
 /// Machine sans carte graphique (pas de GOP) : repli sur le menu texte,
 /// inchangé, et Silex démarré par son compte à rebours.
@@ -1376,6 +1663,9 @@ fn testos_started(
         display: Display::NoGop,
         shots: vec![],
         timeout: None,
+        reboots: false,
+        esp_before: &[],
+        esp_after: &[],
     }
 }
 
@@ -1423,6 +1713,9 @@ fn reconnect(
         display: Display::NoGop,
         shots: vec![],
         timeout: None,
+        reboots: false,
+        esp_before: &[],
+        esp_after: &[],
     }
 }
 
@@ -1545,6 +1838,68 @@ mod tests {
     /// un scénario ajouté sans mettre les documents à jour fait échouer ce
     /// test.
     #[test]
+    fn the_two_boot_scenarios_reboot_and_read_the_volume_afterwards() {
+        for s in scenarios() {
+            let chained = s.name.starts_with("dmesg-");
+            assert_eq!(s.reboots, chained, "{}", s.name);
+            assert_eq!(!s.esp_after.is_empty(), chained, "{}", s.name);
+            if chained {
+                // Un seul journal semé : une région perdue ne boucle pas.
+                assert!(s.max_count.contains(&(SEEDED, 1)), "{}", s.name);
+            }
+        }
+        let corrupt = named("dmesg-corrupt");
+        assert_eq!(
+            corrupt.esp_after,
+            [EspFile {
+                path: "silex/dmesg.log",
+                content: None
+            }]
+        );
+        assert!(corrupt.forbids.contains(&"written to"));
+        assert_eq!(
+            named("dmesg-rotated").esp_before,
+            [("silex/dmesg.log", OLDER_LOG)]
+        );
+        // Les lignes attendues sont celles du contrat de Basalte.
+        assert_eq!(
+            galet_bootmenu::DMESG_PATH,
+            basalte_boot_info::dmesg::DMESG_PATH
+        );
+        assert!(seed_written().contains("(55 bytes, reached rest)"));
+    }
+
+    #[test]
+    fn the_esp_is_checked_file_by_file() {
+        let dir = crate::build::scratch_dir("esp-check");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("silex")).unwrap();
+        std::fs::write(dir.join("silex/a"), "text").unwrap();
+        let file = |path, content| EspFile { path, content };
+        assert!(verify_esp(&dir, &[file("silex/a", Some("text"))]).is_ok());
+        assert!(verify_esp(&dir, &[file("silex/b", None)]).is_ok());
+        assert!(verify_esp(&dir, &[file("silex/a", Some("other"))]).is_err());
+        assert!(verify_esp(&dir, &[file("silex/a", None)]).is_err());
+        assert!(verify_esp(&dir, &[file("silex/b", Some("text"))]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_diagnostic_scenarios_tell_the_flag_from_its_absence() {
+        let diagnostic = named("diagnostic");
+        assert_eq!(diagnostic.input, [Input::on(DIAGNOSTIC_LABEL, "3")]);
+        let out = "Silex boot menu\n> 1. Silex 0.6.0\n  2. Silex test OS\n  3. Silex - diagnostic\n\
+                   boot: diagnostic boot: on\nboot: flags 0xc\ninit: all checks passed\n";
+        let ok = RunEnd::Exited(EXIT_SUCCESS);
+        assert!(verdict(&diagnostic, out, &ok, &[]).is_ok());
+        let plain = out.replace("flags 0xc", "flags 0x4");
+        assert!(verdict(&diagnostic, &plain, &ok, &[]).is_err());
+        let alone = named("silex-alone");
+        assert!(alone.testos.is_none());
+        assert!(alone.forbids.contains(&"boot: diagnostic boot"));
+    }
+
+    #[test]
     fn documented_counts_come_from_the_suite() {
         let all = scenarios();
         let normal: Vec<Scenario> = all.iter().filter(|s| !s.slow).cloned().collect();
@@ -1599,15 +1954,15 @@ mod tests {
         );
         assert_eq!(MANY_NOT_SHOWN, 2);
         assert_eq!(unnamed_label(0x0103), "Boot0103");
-        let menu = "boot: entry Boot010C skipped (too large)\nSilex boot menu\n\
+        let menu = "boot: entry Boot010B skipped (too large)\nSilex boot menu\n\
                     > 1. Silex 1.2.3\n  2. Silex test OS\n  3. Boot0103\n\
-                    \x20 9. Silex test OS extra\nboot: 2 more entries not shown\n\
+                    \x20 8. Silex test OS extra\n  9. Silex - diagnostic\nboot: 2 more entries not shown\n\
                     Booting 1 in 3 s - press a number\n";
         let out = format!("{menu}init: all checks passed\n");
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         assert!(verdict(&s, &out, &ok, &[]).is_ok());
         for missing in [
-            "boot: entry Boot010C skipped (too large)\n",
+            "boot: entry Boot010B skipped (too large)\n",
             "boot: 2 more entries not shown\n",
             "  3. Boot0103\n",
         ] {
@@ -1696,7 +2051,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 13);
+        assert_eq!(count(Package::Boot), 16);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -1763,6 +2118,12 @@ mod tests {
                 "panic-late",
                 "exit-refused",
                 "exit-retry",
+                "gfx-no-memory",
+                "diagnostic",
+                "silex-alone",
+                "dmesg-recovered",
+                "dmesg-rotated",
+                "dmesg-corrupt",
                 "watchdog",
             ]
         );
@@ -2155,6 +2516,10 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
+                "diagnostic" | "silex-alone" => &["test-build"],
+                "gfx-no-memory" => &["selftest-gfx-no-memory"],
+                "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],
+                "dmesg-corrupt" => &["selftest-dmesg-corrupt"],
                 "gfx-light" => &["test-build", "theme-light"],
                 "gfx-blt" => &["selftest-gfx-blt"],
                 "error-screen" => &["test-build"],
@@ -2422,7 +2787,7 @@ mod tests {
         let s = named("menu-default");
         assert_eq!(s.testos, Some(TESTOS));
         assert!(s.input.is_empty());
-        let out = "Silex boot menu\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
+        let out = "Silex boot menu\n> 1. Silex 0.6.0\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
                    Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\n\
                    Demarrage de Silex...\nboot: memory map: 125 entries, 6 RAM ranges (limit 256)\n\
                    boot: leaving the firmware, starting the kernel\ninit: all checks passed\n";

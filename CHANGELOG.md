@@ -6,6 +6,18 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.4.0 — 2026-12-12 · « Le journal du noyau retrouvé, Silex en diagnostic »
+
+- **Contrat de démarrage 11 de Basalte** (0.6.15, `d8e5432`) : avant toute autre allocation, Galet réserve la région du journal préservé — 16 pages à la plus basse adresse libre à partir de 1 Mio, règle qui ne dépend que de la carte mémoire du micrologiciel (`galet_bootmenu::log_address`, carte lue sans confiance) —, sous un type UEFI propre, transmise au noyau `PreservedLog`, hors de la projection physique.
+- **`\silex\dmesg.log`** : ce que le démarrage précédent a laissé dans la région est lu comme des octets hostiles (`dmesg::parse` : signature, version, somme de l'en-tête, bornes, somme du texte) avant que le noyau ne la réutilise ; intègre, le texte (65 472 octets au plus) est écrit sur le volume de démarrage, l'ancien fichier gardé sous `\silex\dmesg.old`, puis l'en-tête est effacé. Région corrompue : refusée, dite, rien n'est écrit. Écriture impossible : dite, le démarrage continue, le journal reste dans la région. Rien de ce que la région contient ne dimensionne une allocation. Une ligne `dmesg: …` avant le menu, redite après le choix de Silex.
+- **Entrée « Silex — diagnostic »**, la dernière du menu (texte : `Silex - diagnostic`), logo de Silex : elle pose `BOOT_INFO_DIAGNOSTIC`, et le noyau (0.6.20 et suivants) redémarre à chaud dix secondes après le repos ou aussitôt après une panique. Annoncée avant le saut (`boot: diagnostic boot: …`).
+- **Le menu est toujours montré**, même quand Silex est seul (deux entrées), avec son compte à rebours de 3 s ; sept autres systèmes au plus (huit jusqu'ici), neuf entrées en tout. Au retour d'une erreur, l'entrée essayée reste choisie.
+- **Nom de l'entrée** : le menu affichait `Silex 0.3.0`, la version de Galet. L'entrée porte la version du **noyau** qui va être démarré (`Silex 0.6.22`), lue dans la bannière `silex X.Y.Z` de `\silex\kernel.elf` par `galet_bootmenu::kernel_version` : trois nombres décimaux de un à cinq chiffres sans zéro de tête, 17 octets au plus, 16 Mio parcourus au plus, bannière mal formée ignorée, deux versions différentes refusées. Inconnue : `Silex` seul, jamais la version du chargeur.
+- **N3 de Jaspe** (0.41.5, `b77533a`) : `jaspe-boot` rend `BootError::Memory` quand son tampon arrière ne peut pas être alloué ; Galet se replie sur le menu texte (`TextReason::NoMemory`) au lieu de s'arrêter.
+- **Banc de test** : scénarios `diagnostic` (drapeau `0xc` lu dans le `BootInfo`), `silex-alone`, `gfx-no-memory`, `dmesg-recovered`, `dmesg-rotated` et `dmesg-corrupt` — ces trois-là enchaînent deux démarrages par un redémarrage à chaud (QEMU sans `-no-reboot`) et relisent l'ESP ensuite ; 38 scénarios, 39 avec le lent. Le menu attendu des captures a trois entrées et la version lue dans le noyau.
+- **Vu à la main** sous QEMU avec le noyau de Basalte 0.6.22 sur une image FAT réelle : menu graphique, Silex jusqu'à « init: checks passed, system at rest » à l'écran, entrée diagnostic, redémarrage à chaud par le noyau, `dmesg.log` de 1 350 octets écrit et l'ancien gardé. **Non éprouvé sur une machine réelle** : la survie de la région à un redémarrage à chaud.
+- **Taille** : 245 760 → 253 440 octets (plafond 327 680).
+
 ## 0.3.1 — 2026-12-12 · « Plus aucun silence »
 
 Premier essai sur un vrai portable : menu affiché, puis écran figé après le choix de Silex, sans que l'on sache qui s'était arrêté. Relecture de tout ce qui pouvait se taire.

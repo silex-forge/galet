@@ -1,0 +1,209 @@
+//! Journal du noyau préservé d'un démarrage à l'autre (contrat de
+//! démarrage 11, `basalte_boot_info::dmesg`) : le chargeur réserve la
+//! région à une adresse qui ne dépend que de la carte mémoire du
+//! micrologiciel (`galet_bootmenu::log_address`), y cherche le journal du
+//! démarrage précédent, le vérifie comme des octets hostiles
+//! (`dmesg::parse` : signature, version, bornes, deux sommes) et, intègre,
+//! l'écrit dans `\silex\dmesg.log` avant que le noyau ne réutilise la
+//! région. Rien de ce que la région contient ne pilote une allocation ni
+//! une adresse : seuls les octets que `parse` a bornés sont écrits, 65 472
+//! au plus.
+
+use core::ptr::NonNull;
+
+use basalte_boot_info::LOADER_ALLOCATION_MAX;
+use basalte_boot_info::dmesg::{self, HEADER_BYTES, Log, LogError, PRESERVED_LOG_BYTES};
+use galet_bootmenu::{DMESG_OLD_PATH, DMESG_PATH, LogReport, log_address};
+use uefi::CStr16;
+use uefi::boot::{self, AllocateType, MemoryType};
+use uefi::proto::media::file::{Directory, File, FileAttribute, FileMode, RegularFile};
+
+use crate::trace::trace;
+
+/// Type UEFI des pages de la région : propre au chargeur, pour que la
+/// carte finale les montre seules et que le noyau les reçoive
+/// `MemoryKind::PreservedLog` (`memory::region_of`).
+pub const PRESERVED_LOG_MEMORY: MemoryType = MemoryType::custom(0x8000_0001);
+
+/// Pages de la région.
+const PAGES: usize = dmesg::PRESERVED_LOG_PAGES as usize;
+
+/// Réserve la région du journal préservé puis traite ce que le démarrage
+/// précédent y a laissé. À appeler avant toute autre allocation du
+/// chargeur : la région n'est lue qu'une fois réservée, et rien d'autre
+/// n'a pu s'y poser. Ne bloque jamais le démarrage : tout échec est rendu
+/// pour être affiché.
+pub fn reserve_and_recover() -> LogReport {
+    let Some(region) = reserve() else {
+        return LogReport::NoRegion;
+    };
+    // SAFETY: `PAGES` pages que `reserve` vient d'allouer, à ce chargeur
+    // seul, projetées à l'identique par le micrologiciel ; n'importe quels
+    // octets sont des `u8` valides ; aucune autre référence n'existe.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(region.as_ptr(), PRESERVED_LOG_BYTES) };
+    let report = match dmesg::parse(bytes) {
+        Err(LogError::NoMagic) => LogReport::Empty,
+        Err(refusal) => LogReport::Refused(reason(refusal)),
+        Ok(log) => match write_log(&log) {
+            Ok(()) => LogReport::Written {
+                bytes: log.len(),
+                lost: log.lost,
+                panicked: log.panicked(),
+                rested: log.rested(),
+            },
+            Err(step) => LogReport::NotWritten {
+                bytes: log.len(),
+                step,
+            },
+        },
+    };
+    match report {
+        // Écrit, ou refusé : l'en-tête est effacé, le même contenu n'est
+        // ni réécrit ni redit au démarrage suivant.
+        LogReport::Written { .. } | LogReport::Refused(_) => {
+            if let Some(header) = bytes.get_mut(..HEADER_BYTES) {
+                header.fill(0);
+            }
+        }
+        // Pas écrit : gardé pour le prochain démarrage du chargeur, tant
+        // que le noyau ne reprend pas la région.
+        LogReport::NotWritten { .. } | LogReport::NoRegion => {}
+        LogReport::Empty => {
+            #[cfg(feature = "selftest-dmesg-seed")]
+            seed_and_reset(bytes);
+        }
+    }
+    report
+}
+
+/// Alloue la région à l'adresse que donne la carte mémoire actuelle ;
+/// `None` si la carte est illisible, sans place, ou si le micrologiciel
+/// refuse l'adresse.
+fn reserve() -> Option<NonNull<u8>> {
+    let address = {
+        let map = boot::memory_map(MemoryType::BOOT_SERVICES_DATA).ok()?;
+        log_address(
+            uefi::mem::memory_map::MemoryMap::entries(&map)
+                .map(|d| (d.ty.0, d.phys_start, d.page_count)),
+            dmesg::PRESERVED_LOG_PAGES,
+            LOADER_ALLOCATION_MAX,
+        )?
+    };
+    let region =
+        boot::allocate_pages(AllocateType::Address(address), PRESERVED_LOG_MEMORY, PAGES).ok()?;
+    trace!("preserved log region at {address:#x}");
+    Some(region)
+}
+
+/// Raison courte d'un refus de `dmesg::parse`.
+const fn reason(refusal: LogError) -> &'static str {
+    match refusal {
+        LogError::TooShort => "region too short",
+        LogError::NoMagic => "no signature",
+        LogError::Version => "unknown version",
+        LogError::HeaderChecksum => "header checksum",
+        LogError::Bounds => "fields out of bounds",
+        LogError::TextChecksum => "text checksum",
+    }
+}
+
+/// Écrit le texte du journal vérifié dans `DMESG_PATH`, sur le volume du
+/// chargeur, après avoir gardé le fichier précédent sous `DMESG_OLD_PATH`
+/// (rotation simple, au mieux) ; l'étape en échec sinon.
+fn write_log(log: &Log<'_>) -> Result<(), &'static str> {
+    let mut fs = boot::get_image_file_system(boot::image_handle()).map_err(|_| "no boot volume")?;
+    let mut volume = fs
+        .open_volume()
+        .map_err(|_| "cannot open the boot volume")?;
+    rotate(&mut volume);
+    let mut file = create(&mut volume, DMESG_PATH).ok_or("cannot create the file")?;
+    file.write(log.first).map_err(|_| "write failed")?;
+    file.write(log.second).map_err(|_| "write failed")?;
+    file.flush().map_err(|_| "flush failed")
+}
+
+/// Ouvre le fichier `path` de `volume`, s'il existe et en est un.
+fn open(volume: &mut Directory, path: &str, mode: FileMode) -> Option<RegularFile> {
+    let mut buf = [0u16; 64];
+    let path = CStr16::from_str_with_buf(path, &mut buf).ok()?;
+    volume
+        .open(path, mode, FileAttribute::empty())
+        .ok()?
+        .into_regular_file()
+}
+
+/// Crée `path` vide : un fichier du même nom est d'abord supprimé (sa fin
+/// ne doit pas survivre à un contenu plus court).
+fn create(volume: &mut Directory, path: &str) -> Option<RegularFile> {
+    if let Some(old) = open(volume, path, FileMode::ReadWrite) {
+        let _ = old.delete();
+    }
+    let mut file = open(volume, path, FileMode::CreateReadWrite)?;
+    // Constructions de test : la taille du fichier créé, lue à sa fin.
+    #[cfg(feature = "test-build")]
+    {
+        let _ = file.set_position(RegularFile::END_OF_FILE);
+        trace!("created {path}, {:?} bytes", file.get_position().ok());
+    }
+    file.set_position(0).ok()?;
+    Some(file)
+}
+
+/// Copie `DMESG_PATH`, s'il existe, dans `DMESG_OLD_PATH` : au plus
+/// `PRESERVED_LOG_BYTES` octets, par un tampon de pages rendu aussitôt.
+/// Tout échec laisse simplement l'ancien journal sans copie.
+fn rotate(volume: &mut Directory) {
+    let Some(mut current) = open(volume, DMESG_PATH, FileMode::Read) else {
+        return;
+    };
+    let Ok(pages) = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, PAGES)
+    else {
+        return;
+    };
+    // SAFETY: `PAGES` pages allouées à l'instant, à cette fonction seule
+    // jusqu'à `free_pages` ; tout octet est un `u8` valide.
+    let buf = unsafe { core::slice::from_raw_parts_mut(pages.as_ptr(), PRESERVED_LOG_BYTES) };
+    let mut len = 0;
+    while let Some(room) = buf.get_mut(len..).filter(|room| !room.is_empty()) {
+        match current.read(room) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => len += read.min(room.len()),
+        }
+    }
+    drop(current);
+    if let (Some(old), Some(mut copy)) = (buf.get(..len), create(volume, DMESG_OLD_PATH)) {
+        let _ = copy.write(old);
+        let _ = copy.flush();
+    }
+    // SAFETY: pages allouées plus haut, plus aucune tranche ne les emprunte
+    // (`buf` et `old` ne sont plus utilisés).
+    let _ = unsafe { boot::free_pages(pages, PAGES) };
+}
+
+/// Fonctionnalité `selftest-dmesg-seed` : écrit dans la région un journal
+/// bien formé, comme l'aurait laissé un noyau (avec
+/// `selftest-dmesg-corrupt`, un octet du texte faussé après la somme),
+/// puis redémarre la machine à chaud : le démarrage suivant doit le
+/// retrouver à la même adresse.
+#[cfg(feature = "selftest-dmesg-seed")]
+fn seed_and_reset(region: &mut [u8]) -> ! {
+    const TEXT: &[u8] = galet_bootmenu::SELFTEST_LOG.as_bytes();
+    let header = dmesg::Header {
+        capacity: dmesg::TEXT_BYTES as u32,
+        start: 0,
+        len: TEXT.len() as u32,
+        text_crc: dmesg::crc32(TEXT),
+        written: TEXT.len() as u64,
+        flags: dmesg::FLAG_REST,
+    };
+    region[HEADER_BYTES..HEADER_BYTES + TEXT.len()].copy_from_slice(TEXT);
+    region[..HEADER_BYTES].copy_from_slice(&header.encode());
+    if cfg!(feature = "selftest-dmesg-corrupt") {
+        region[HEADER_BYTES + 7] ^= 0x01;
+    }
+    crate::console::say!("dmesg: selftest: log seeded, warm reset");
+    uefi::runtime::reset(uefi::runtime::ResetType::WARM, uefi::Status::SUCCESS, None);
+    // Le micrologiciel n'a pas redémarré : le scénario échoue à son délai.
+    #[allow(unreachable_code)]
+    crate::handoff::halt()
+}

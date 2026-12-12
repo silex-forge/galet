@@ -3,7 +3,7 @@
 use core::fmt;
 
 use crate::entries::MoreEntries;
-use crate::menu::Menu;
+use crate::menu::{DIAGNOSTIC_LABEL, Menu};
 
 /// Titre affiché en tête du menu.
 pub const MENU_TITLE: &str = "Silex boot menu";
@@ -11,9 +11,10 @@ pub const MENU_TITLE: &str = "Silex boot menu";
 /// sélectionnée.
 pub const COUNTDOWN_PREFIX: &str = "Booting ";
 
-/// Écrit le menu complet, une ligne par entrée (`Silex <version>` puis
-/// `others`, l'entrée sélectionnée précédée de `> `, les autres de deux
-/// espaces), puis, si `not_shown` autres systèmes n'ont pas trouvé de
+/// Écrit le menu complet, une ligne par entrée (`Silex <version>`, la
+/// version du noyau, ou `Silex` seul si `version` est vide, puis
+/// `others`, puis `Silex - diagnostic`, l'entrée sélectionnée précédée de
+/// `> `, les autres de deux espaces), puis, si `not_shown` autres systèmes n'ont pas trouvé de
 /// place, la ligne [`MoreEntries`], suivie de la ligne du compte à rebours
 /// tant qu'il court. Lignes
 /// simples terminées par `\n`, sans séquence d'échappement.
@@ -26,10 +27,16 @@ pub fn render_menu(
 ) -> fmt::Result {
     writeln!(out, "{MENU_TITLE}")?;
     let marker = |index: usize| if index == menu.selected() { ">" } else { " " };
-    writeln!(out, "{} 1. Silex {version}", marker(0))?;
+    if version.is_empty() {
+        writeln!(out, "{} 1. Silex", marker(0))?;
+    } else {
+        writeln!(out, "{} 1. Silex {version}", marker(0))?;
+    }
     for (index, label) in (1..).zip(others) {
         writeln!(out, "{} {}. {label}", marker(index), index + 1)?;
     }
+    let last = others.len() + 1;
+    writeln!(out, "{} {}. {DIAGNOSTIC_LABEL}", marker(last), last + 1)?;
     if not_shown > 0 {
         writeln!(out, "{}", MoreEntries { count: not_shown })?;
     }
@@ -96,11 +103,33 @@ mod tests {
     }
 
     #[test]
+    fn the_diagnostic_entry_closes_the_list() {
+        let alone = rendered(&Menu::new(2, 30), &[]);
+        assert!(
+            alone.contains("> 1. Silex 1.2.3\n  2. Silex - diagnostic\n"),
+            "{alone:?}"
+        );
+        let mut menu = Menu::new(4, 30);
+        menu.handle(crate::Event::Key(crate::Key::Digit(4)));
+        let out = rendered(&Menu::after_launch(4, 3), &["A", "B"]);
+        assert!(out.contains("  3. B\n> 4. Silex - diagnostic\n"), "{out:?}");
+    }
+
+    #[test]
+    fn silex_is_named_alone_when_the_kernel_version_is_unknown() {
+        let menu = Menu::new(2, 30);
+        let mut out = String::new();
+        render_menu(&mut out, &menu, "", &["Other"], 0).unwrap();
+        assert!(out.contains("> 1. Silex\n"), "{out:?}");
+        assert!(rendered(&menu, &["Other"]).contains("> 1. Silex 1.2.3\n"));
+    }
+
+    #[test]
     fn entries_not_shown_are_announced_after_the_list() {
         let menu = Menu::new(3, 30);
         assert_eq!(
             rendered_with(&menu, &["a", "b"], 2),
-            "Silex boot menu\n> 1. Silex 1.2.3\n  2. a\n  3. b\n\
+            "Silex boot menu\n> 1. Silex 1.2.3\n  2. a\n  3. b\n  4. Silex - diagnostic\n\
              boot: 2 more entries not shown\n\
              Booting 1 in 3 s - press a number\n"
         );
@@ -112,7 +141,7 @@ mod tests {
         let menu = Menu::new(2, 30);
         assert_eq!(
             rendered(&menu, &["Silex test OS"]),
-            "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
+            "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n  3. Silex - diagnostic\n\
              Booting 1 in 3 s - press a number\n"
         );
     }
@@ -132,7 +161,7 @@ mod tests {
         menu.handle(Event::Key(Key::Down));
         assert_eq!(
             rendered(&menu, &["a", "b"]),
-            "Silex boot menu\n  1. Silex 1.2.3\n> 2. a\n  3. b\n"
+            "Silex boot menu\n  1. Silex 1.2.3\n> 2. a\n  3. b\n  4. Silex - diagnostic\n"
         );
     }
 

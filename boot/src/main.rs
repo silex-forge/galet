@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod chainload;
 mod console;
+mod dmesg;
 mod gfx;
 mod handoff;
 mod heap;
@@ -24,11 +25,12 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_boot_info::{
-    BOOT_INFO_MAGIC, BOOT_INFO_UTC, BOOT_INFO_VERSION, BootInfo, EfiTime, FramebufferInfo,
-    PHYS_OFFSET, PixelFormat, boot_flags, efi_time_to_unix, freed_verdict,
+    BOOT_INFO_DIAGNOSTIC, BOOT_INFO_MAGIC, BOOT_INFO_UTC, BOOT_INFO_VERSION, BootInfo, EfiTime,
+    FramebufferInfo, PHYS_OFFSET, PixelFormat, boot_flags, efi_time_to_unix, freed_verdict,
 };
 use basalte_elf::{ElfError, ElfFile};
 use basalte_paging::{KernelRanges, MapError, MapFailure, Mapper};
+use galet_bootmenu::{KERNEL_VERSION_MAX, LogReport, kernel_version};
 use galet_gfx::{GopFormat, kernel_screen};
 use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
@@ -102,17 +104,36 @@ const RETURN_PROMPT: &str = "Press any key to return to the menu";
 #[entry]
 fn main() -> Status {
     START_TSC.store(handoff::read_tsc(), Ordering::Relaxed);
+    // Avant toute autre allocation : la région du journal préservé est
+    // réservée, et le journal du démarrage précédent, s'il est intègre,
+    // écrit sur le volume. Jamais bloquant ; redit après le choix de Silex.
+    let log = dmesg::reserve_and_recover();
+    say!("{log}");
     // Entrée choisie au retour d'une erreur : le menu est alors montré
     // même si Silex est seul, sans compte à rebours.
     let mut back = None;
+    // Nom de l'entrée de Silex : la version du noyau que le chargeur va
+    // démarrer, lue dans sa bannière ; inconnue, « Silex » seul. Jamais la
+    // version du chargeur.
+    let mut version = [0; KERNEL_VERSION_MAX];
+    let version = kernel_version_into(&mut version);
     loop {
-        menu::run(env!("CARGO_PKG_VERSION"), back);
+        let started = menu::run(version, back);
         let held_before = cfg!(feature = "selftest").then(memory::held_pages);
         // Le menu graphique occupait l'écran : la suite s'écrit en texte,
         // sur la console du micrologiciel, en mode graphique comme en texte.
         console::clear();
         say!("{}", headline());
-        let err = match boot() {
+        // Le menu graphique a recouvert la ligne dite avant lui.
+        if !matches!(log, LogReport::Empty) {
+            say!("{log}");
+        }
+        if started.diagnostic {
+            say!(
+                "boot: diagnostic boot: the kernel reboots the machine 10 s after rest, at once after a panic"
+            );
+        }
+        let err = match boot(started.diagnostic) {
             Ok(never) => match never {},
             Err(err) => err,
         };
@@ -125,8 +146,22 @@ fn main() -> Status {
         menu::discard_pending_keys();
         say!("{RETURN_PROMPT}");
         console::wait_key();
-        back = Some(0);
+        back = Some(started.index);
     }
+}
+
+/// Version du noyau (`\\silex\\kernel.elf`) copiée dans `buf` ; vide si le
+/// fichier manque, est illisible ou ne porte pas de bannière bien formée
+/// (`galet_bootmenu::kernel_version` : octets du disque lus comme
+/// hostiles, version bornée). Les pages du fichier sont rendues aussitôt.
+fn kernel_version_into(buf: &mut [u8; KERNEL_VERSION_MAX]) -> &str {
+    let Ok(file) = load::read_kernel_file() else {
+        return "";
+    };
+    let version = kernel_version(file.bytes()).unwrap_or_default();
+    let len = version.len().min(buf.len());
+    buf[..len].copy_from_slice(&version.as_bytes()[..len]);
+    core::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
 /// Première ligne après le choix de Silex ; sans accent si la console du
@@ -149,8 +184,9 @@ fn report_freed(before: Option<u64>, after: Option<u64>) {
     say!("{}", freed_verdict(before, after));
 }
 
-/// Séquence complète ; ne revient qu'en cas d'échec.
-fn boot() -> Result<Infallible, BootError> {
+/// Séquence complète ; ne revient qu'en cas d'échec. `diagnostic` : le
+/// noyau reçoit le drapeau `BOOT_INFO_DIAGNOSTIC`.
+fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // Avant toute allocation : rien à rendre si le processeur est refusé.
     if !handoff::cpu_supports_no_execute() {
         return Err(BootError::NoExecuteUnsupported);
@@ -279,7 +315,8 @@ fn boot() -> Result<Infallible, BootError> {
         magic: BOOT_INFO_MAGIC,
         version: BOOT_INFO_VERSION,
         flags: boot_flags(regions.truncated, unmapped_reserved)
-            | if utc.is_some() { BOOT_INFO_UTC } else { 0 },
+            | if utc.is_some() { BOOT_INFO_UTC } else { 0 }
+            | if diagnostic { BOOT_INFO_DIAGNOSTIC } else { 0 },
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
         regions_len: regions_len as u64,
@@ -293,6 +330,10 @@ fn boot() -> Result<Infallible, BootError> {
         utc_nanos: utc.map_or(0, |u| u64::from(u.1)),
         utc_tsc,
     };
+    #[cfg(feature = "test-build")]
+    handoff::com1_write(
+        Text::<64>::of(format_args!("boot: flags {:#x}\r\n", info.flags)).as_bytes(),
+    );
     let info_virt = handoff.write_boot_info(info);
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
     // et la mémoire vive à `PHYS_OFFSET`, dont le `BootInfo` et les régions

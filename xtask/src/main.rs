@@ -203,6 +203,7 @@ fn qemu_command(
         .headless(headless)
         .vga(machine.display == Display::Vga)
         .kvm(kvm_enabled(settings))
+        .reboots(machine.reboots)
         .memory_mib(machine.memory_mib)
         .cpu_flags(machine.cpu_flags)
         .monitor(monitor);
@@ -215,6 +216,7 @@ fn qemu_command(
 /// carte graphique.
 #[derive(Debug, Clone, Copy)]
 struct Machine {
+    reboots: bool,
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
     display: Display,
@@ -224,6 +226,7 @@ impl Machine {
     /// La machine de `scenario`, avec la carte graphique `display`.
     fn of(scenario: &Scenario, display: Display) -> Self {
         Self {
+            reboots: scenario.reboots,
             memory_mib: scenario.memory_mib,
             cpu_flags: scenario.cpu_flags,
             display,
@@ -267,6 +270,7 @@ fn run_window() -> io::Result<()> {
         false,
         false,
         Machine {
+            reboots: false,
             memory_mib: qemu::MEMORY_MIB,
             cpu_flags: &[],
             display: Display::Vga,
@@ -502,6 +506,9 @@ fn run_scenario(
     let esp_dir = scenario_esp_dir(&target, scenario);
     let esp = build::assemble_esp(&esp_dir, boot, kernel, scenario.kernel_image, image, testos)
         .map_err(|e| e.to_string())?;
+    for (path, content) in scenario.esp_before {
+        fs::write(esp.join(path), content).map_err(|e| format!("ESP, {path} : {e}"))?;
+    }
     let cmd = qemu_command(
         settings,
         &firmware,
@@ -529,7 +536,13 @@ fn run_scenario(
     })
     .map_err(|e| format!("lancement de QEMU impossible : {e}"))?;
     verdict(scenario, &output, &end, &sent_at)
-        .and_then(|()| screen::verify(scenario, VERSION))
+        // Le menu attendu nomme Silex par la version de son noyau, lue
+        // comme le chargeur la lit.
+        .and_then(|()| {
+            let version = galet_bootmenu::kernel_version(kernel).unwrap_or_default();
+            screen::verify(scenario, version)
+        })
+        .and_then(|()| scenario::verify_esp(&esp, scenario.esp_after))
         .map_err(|reason| failure_report(&reason, end, &output, timeout))?;
     // Mesures du menu graphique (constructions de test) : temps jusqu'à la
     // première image, pic de l'arène.
@@ -1200,6 +1213,7 @@ mod tests {
             true,
             false,
             Machine {
+                reboots: false,
                 memory_mib: 512,
                 cpu_flags: &[],
                 display: Display::NoGop,

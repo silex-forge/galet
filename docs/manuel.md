@@ -1,4 +1,4 @@
-# Manuel de Galet (0.3.1)
+# Manuel de Galet (0.4.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -7,13 +7,23 @@ test, mise à jour de Jaspe).
 
 ## 1. Utilisateur : le menu de démarrage
 
-Le menu n'apparaît que si le micrologiciel connaît d'autres systèmes que
-Silex ; sinon Silex démarre aussitôt. Silex est toujours la première
-ligne ; viennent ensuite jusqu'à huit autres systèmes, dans l'ordre de
-`BootOrder`. Sans touche, la ligne choisie (Silex) démarre au bout de
-3 secondes ; la ligne « Démarrage dans N s » décompte. Chaque ligne du
-menu graphique porte une icône : le logo de Silex devant Silex, une
-icône d'écran devant chaque autre système.
+Le menu est toujours montré. Silex est la première ligne ; viennent
+ensuite jusqu'à sept autres systèmes, dans l'ordre de `BootOrder`, puis
+la dernière ligne, **« Silex — diagnostic »**. Sans touche, la ligne
+choisie (Silex) démarre au bout de 3 secondes ; la ligne « Démarrage dans
+N s » décompte. Chaque ligne du menu graphique porte une icône : le logo
+de Silex devant Silex et devant son diagnostic, une icône d'écran devant
+chaque autre système.
+
+**Quand choisir « Silex — diagnostic » ?** Quand Silex ne démarre pas
+comme attendu et que la machine n'a pas de port série. Le noyau démarre
+normalement, puis redémarre la machine tout seul (dix secondes après
+s'être mis au repos, ou tout de suite s'il s'arrête sur une erreur). Au
+redémarrage, Galet écrit ce que le noyau avait dit dans le fichier
+`\silex\dmesg.log` de la clé ou du disque de démarrage (le précédent
+est gardé dans `\silex\dmesg.old`) : ce fichier se lit depuis n'importe
+quel système. Si la mémoire de la machine ne survit pas au redémarrage,
+le fichier n'est pas écrit ; rien d'autre n'est perdu.
 
 ### Menu graphique (par défaut)
 
@@ -39,6 +49,11 @@ graphique (GOP), écran plus petit que 640 × 400 ou plus grand que
 2 048 pixels de côté, format de pixels à masques, mémoire refusée par le
 micrologiciel, erreur du dessin ; et sur Échap. Une fois en texte, Galet
 y reste jusqu'au démarrage.
+
+La première ligne porte le nom du système et la version de son noyau
+(`Silex 0.6.0`), lue dans `\silex\kernel.elf` ; si elle ne peut pas être
+lue, la ligne dit `Silex`, sans numéro — ce n'est pas une erreur. Ce
+numéro n'est pas la version de Galet.
 
 ### Après le choix de Silex
 
@@ -73,7 +88,15 @@ ce qui s'affiche ensuite vient du noyau.
 - **Installation** : `BOOTX64.EFI` (archive de la version, ou
   `cargo xtask dist`) dans `\EFI\BOOT\` de la partition EFI ; le noyau et
   l'image de démarrage dans `\silex\kernel.elf` et `\silex\boot.img`.
-- **Taille** : 245 760 octets en 0.3.1 (222 208 en 0.3.0, 212 992 en
+- **Journal du noyau** : à chaque démarrage, Galet cherche le journal
+  laissé en mémoire par le démarrage précédent (région de 64 Kio à la
+  plus basse adresse libre à partir de 1 Mio), le vérifie (signature,
+  bornes, deux sommes CRC-32) et l'écrit dans `\silex\dmesg.log` ;
+  l'ancien devient `\silex\dmesg.old`. Lignes `dmesg: …` (voir le
+  README) : `no previous kernel log` est l'état normal après une mise
+  sous tension. Le volume doit être inscriptible ; sinon `dmesg: warning:
+  … NOT written`, sans autre conséquence.
+- **Taille** : 253 440 octets en 0.4.0 (245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
   icônes pèsent 4 608 octets) ; plafond de 327 680 octets
   (320 Kio) vérifié par `cargo xtask size`, `check`, la CI et `dist`.

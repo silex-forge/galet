@@ -128,6 +128,9 @@ pub enum TextReason {
     TooLarge,
     /// L'arène n'a pas pu être prise.
     NoArena,
+    /// Mémoire refusée au tampon arrière du menu
+    /// (`jaspe_boot::BootError::Memory`).
+    NoMemory,
     /// Le menu graphique a échoué (erreur de Jaspe, `Blt` refusé).
     Failed,
     /// Échap dans le menu graphique : console de secours.
@@ -135,6 +138,18 @@ pub enum TextReason {
 }
 
 impl TextReason {
+    /// Raison du repli quand `jaspe-boot` refuse de construire le menu :
+    /// la mémoire du tampon arrière ([`Self::NoMemory`]), ou tout autre
+    /// échec ([`Self::Failed`]). Dans les deux cas le menu texte prend la
+    /// suite.
+    #[must_use]
+    pub const fn of_boot_error(error: &jaspe_boot::BootError) -> Self {
+        match error {
+            jaspe_boot::BootError::Memory => Self::NoMemory,
+            _ => Self::Failed,
+        }
+    }
+
     /// Nom court, pour la trace des constructions de test.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -144,6 +159,7 @@ impl TextReason {
             Self::TooSmall => "mode too small",
             Self::TooLarge => "mode too large",
             Self::NoArena => "no arena",
+            Self::NoMemory => "no memory for the back buffer",
             Self::Failed => "graphics failed",
             Self::Console => "console",
         }
@@ -271,6 +287,15 @@ mod tests {
     #[test]
     fn other_modes_fall_back_to_text() {
         assert_eq!(choose_output(None), Err(TextReason::NoGop));
+        // Refus de `jaspe-boot` : la mémoire est dite, le reste est un échec.
+        assert_eq!(
+            TextReason::of_boot_error(&jaspe_boot::BootError::Memory),
+            TextReason::NoMemory
+        );
+        for other in [jaspe_boot::BootError::Size, jaspe_boot::BootError::Buffer] {
+            assert_eq!(TextReason::of_boot_error(&other), TextReason::Failed);
+        }
+        assert_ne!(TextReason::NoMemory.as_str(), TextReason::Failed.as_str());
         assert_eq!(
             choose_output(Some(&mode(1024, 768, PixelKind::BitMask))),
             Err(TextReason::BitMask)

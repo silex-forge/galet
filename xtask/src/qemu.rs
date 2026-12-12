@@ -45,6 +45,7 @@ pub struct QemuCommand {
     cpu_flags: &'static [&'static str],
     monitor: bool,
     vga: bool,
+    reboots: bool,
 }
 
 impl QemuCommand {
@@ -59,7 +60,15 @@ impl QemuCommand {
             cpu_flags: &[],
             monitor: false,
             vga: true,
+            reboots: false,
         }
+    }
+
+    /// Vrai : une réinitialisation de la machine la redémarre (pas de
+    /// `-no-reboot`).
+    pub fn reboots(mut self, yes: bool) -> Self {
+        self.reboots = yes;
+        self
     }
 
     /// Carte VGA standard (GOP d'OVMF, menu graphique), ou aucune
@@ -139,12 +148,16 @@ impl QemuCommand {
             if self.monitor { "mon:stdio" } else { "stdio" }.to_string(),
             "-device".to_string(),
             format!("isa-debug-exit,iobase={:#x},iosize=0x04", qemu::EXIT_PORT),
-            "-no-reboot".to_string(),
             "-netdev".to_string(),
             "user,id=net0,restrict=on".to_string(),
             "-device".to_string(),
             "e1000e,netdev=net0,romfile=".to_string(),
         ]);
+        // Sans `-no-reboot`, une réinitialisation relance la machine au
+        // lieu d'arrêter QEMU (scénarios à deux démarrages enchaînés).
+        if !self.reboots {
+            args.push("-no-reboot".to_string());
+        }
         if !self.vga {
             args.extend(["-vga", "none"].map(String::from));
         }

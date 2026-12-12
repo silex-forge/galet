@@ -406,7 +406,13 @@ pub fn held_pages() -> Option<u64> {
 }
 
 fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
-    let kind = memory_kind_from_uefi(desc.ty.0, KERNEL_MEMORY.0);
+    // La région du journal préservé a son propre type UEFI : le noyau la
+    // reçoit `PreservedLog`, hors de la projection physique.
+    let kind = if desc.ty == crate::dmesg::PRESERVED_LOG_MEMORY {
+        MemoryKind::PreservedLog
+    } else {
+        memory_kind_from_uefi(desc.ty.0, KERNEL_MEMORY.0)
+    };
     // Banc de test : tables ACPI laissées hors de la projection physique.
     #[cfg(feature = "selftest-acpi-reserved")]
     let kind = match kind {

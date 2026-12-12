@@ -13,9 +13,11 @@
 mod boot_order;
 mod device_path;
 mod entries;
+mod kernel;
 mod launch;
 mod load_option;
 mod menu;
+mod preserved;
 mod render;
 // Aide aux tests : hors de la crate compilée pour le chargeur, mais
 // toujours présente pour les tests de la crate elle-même.
@@ -36,6 +38,7 @@ pub use entries::{
     EntryCheck, EntryStore, KeptEntries, MAX_ENTRY_BYTES, MAX_SKIPPED_NAMED, MoreEntries,
     MoreSkipped, SkippedEntry, keep_entries,
 };
+pub use kernel::{KERNEL_SCAN_MAX, KERNEL_VERSION_MAX, kernel_version};
 pub use launch::{
     FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, NOT_FOUND,
     SECURITY_VIOLATION, launch, load_connecting_once, load_from_first, load_image_outcome,
@@ -46,8 +49,13 @@ pub use load_option::{
     is_bootable_entry, own_file_path, parse_load_option,
 };
 pub use menu::{
-    Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu, MenuView, Outcome,
-    RawKey, Redraw, TICK_MS, discards_pending_keys, key_from_uefi, redraw,
+    Choice, DIAGNOSTIC_LABEL, Event, Key, MAX_ENTRIES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS, Menu,
+    MenuView, Outcome, RawKey, Redraw, TICK_MS, choice, discards_pending_keys, entry_count,
+    key_from_uefi, redraw,
+};
+pub use preserved::{
+    DMESG_OLD_PATH, DMESG_PATH, EFI_CONVENTIONAL_MEMORY, LOG_FLOOR, LogReport, SELFTEST_LOG,
+    log_address,
 };
 pub use render::{
     COUNTDOWN_PREFIX, MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown,

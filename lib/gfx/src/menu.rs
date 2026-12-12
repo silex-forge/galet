@@ -44,14 +44,19 @@ impl Theme {
 /// Entrées au plus qui portent une icône : toutes celles du menu.
 pub const MAX_ICONS: usize = MAX_ENTRIES;
 
-/// Icône de tête de l'entrée `index` : le logo de Silex pour la première
-/// (le noyau Basalte), « autre système » pour un chaînage. Les deux sont
+/// Libellé de la dernière entrée dans le menu graphique : Silex démarré
+/// avec le drapeau de diagnostic (texte : `galet_bootmenu::DIAGNOSTIC_LABEL`).
+pub const DIAGNOSTIC_LABEL: &str = "Silex \u{2014} diagnostic";
+
+/// Icône de tête de l'entrée `index` d'un menu de `count` entrées : le
+/// logo de Silex pour la première (le noyau Basalte) et pour la dernière
+/// (le même noyau, en diagnostic), « autre système » pour un chaînage. Les deux sont
 /// pré-rendues dans `jaspe-boot` à sa construction (le logo depuis le
 /// fichier canonique de Jaspe) : rien de lu au démarrage ne choisit autre
 /// chose qu'une de ces deux icônes embarquées.
 #[must_use]
-pub const fn entry_icon(index: usize) -> BootIcon {
-    if index == 0 {
+pub const fn entry_icon(index: usize, count: usize) -> BootIcon {
+    if index == 0 || (count >= 2 && index == count - 1) {
         BootIcon::Silex
     } else {
         BootIcon::OtherSystem
@@ -92,18 +97,21 @@ impl EntryIcons {
 pub fn entry_icons(count: usize) -> EntryIcons {
     let len = count.min(MAX_ICONS);
     EntryIcons {
-        icons: core::array::from_fn(|i| (i < len).then_some(entry_icon(i))),
+        icons: core::array::from_fn(|i| (i < len).then_some(entry_icon(i, len))),
         len,
     }
 }
 
-/// `Silex <version>` dans `buf` ; la version est coupée si elle ne tient
-/// pas, et tout caractère hors de l'ASCII imprimable devient `?` (comme
-/// les descriptions des autres systèmes).
+/// Libellé de Silex dans `buf` : `Silex <version>`, où `version` est celle
+/// du noyau, ou `Silex` seul si elle est vide (inconnue). La version est
+/// coupée si elle ne tient pas, et tout caractère hors de l'ASCII
+/// imprimable devient `?` (comme les descriptions des autres systèmes).
 pub fn silex_label<'b>(version: &str, buf: &'b mut [u8; SILEX_LABEL_MAX]) -> &'b str {
-    const PREFIX: &[u8] = b"Silex ";
+    const NAME: &[u8] = b"Silex";
+    let space: &[u8] = if version.is_empty() { b"" } else { b" " };
     let mut len = 0;
-    for (slot, byte) in buf.iter_mut().zip(PREFIX.iter().chain(version.as_bytes())) {
+    let text = NAME.iter().chain(space).chain(version.as_bytes());
+    for (slot, byte) in buf.iter_mut().zip(text) {
         *slot = if (0x20..=0x7E).contains(byte) {
             *byte
         } else {
@@ -246,6 +254,8 @@ mod tests {
     fn the_silex_label_is_bounded_and_printable() {
         let mut buf = [0; SILEX_LABEL_MAX];
         assert_eq!(silex_label("0.2.0", &mut buf), "Silex 0.2.0");
+        // Version du noyau inconnue : le nom du système, seul.
+        assert_eq!(silex_label("", &mut buf), "Silex");
         let long = "1".repeat(100);
         assert_eq!(silex_label(&long, &mut buf).len(), SILEX_LABEL_MAX);
         assert_eq!(silex_label("1.é", &mut buf), "Silex 1.??");
@@ -321,22 +331,26 @@ mod tests {
     }
 
     #[test]
-    fn silex_carries_its_logo_every_other_entry_the_other_system_icon() {
-        assert_eq!(entry_icon(0), BootIcon::Silex);
-        for index in [1, 2, MAX_ICONS - 1, MAX_ICONS, usize::MAX] {
-            assert_eq!(entry_icon(index), BootIcon::OtherSystem);
+    fn silex_carries_its_logo_first_and_last_every_other_entry_the_other_system_icon() {
+        assert_eq!(entry_icon(0, 1), BootIcon::Silex);
+        assert_eq!(entry_icon(0, 5), BootIcon::Silex);
+        for index in [1, 2, 3, 5, MAX_ICONS, usize::MAX] {
+            assert_eq!(entry_icon(index, 5), BootIcon::OtherSystem);
         }
+        // La dernière entrée : Silex en diagnostic.
+        assert_eq!(entry_icon(4, 5), BootIcon::Silex);
+        assert_eq!(entry_icon(1, 2), BootIcon::Silex);
         let icons = entry_icons(3);
         assert_eq!(
             icons.as_slice(),
             &[
                 Some(BootIcon::Silex),
                 Some(BootIcon::OtherSystem),
-                Some(BootIcon::OtherSystem)
+                Some(BootIcon::Silex)
             ]
         );
-        // Au-delà de la table : bornée, jamais plus de `MAX_ICONS`.
         assert_eq!(entry_icons(usize::MAX).len(), MAX_ICONS);
+        assert!(entry_icons(0).is_empty());
     }
 
     #[test]
@@ -398,10 +412,10 @@ mod tests {
         assert!(GfxMenu::new(&["Silex"], 0, 0, usize::MAX, 400, Theme::Dark).is_err());
     }
 
-    /// Empreinte du menu neuf de deux entrées en 1 280 × 800 (la taille
+    /// Empreinte du menu neuf de trois entrées en 1 280 × 800 (la taille
     /// d'OVMF sous QEMU), après `keys`.
     fn reference(theme: Theme, keys: &[(u16, u16)]) -> u64 {
-        let labels = ["Silex 0.0.0", "Silex test OS"];
+        let labels = ["Silex 0.0.0", "Silex test OS", DIAGNOSTIC_LABEL];
         let mut menu = GfxMenu::new(&labels, 0, TIMEOUT_SECONDS, 1280, 800, theme).unwrap();
         for &(scan, unicode) in keys {
             menu.key(scan, unicode).unwrap();
@@ -432,9 +446,9 @@ mod tests {
         );
     }
 
-    const REF_DARK: u64 = 0x408a_69f7_a6dc_8251;
-    const REF_LIGHT: u64 = 0xb609_bb72_b145_83f7;
-    const REF_DARK_KEY: u64 = 0x7816_231c_57ea_f0e3;
+    const REF_DARK: u64 = 0xdaba_7cbc_b60a_e46b;
+    const REF_LIGHT: u64 = 0xb896_00f7_4967_5ae8;
+    const REF_DARK_KEY: u64 = 0x6fbb_853f_cecd_ec31;
 
     #[test]
     #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
