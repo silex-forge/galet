@@ -72,6 +72,10 @@ selftest-bootimg-over-tables = ["test-build"]
 # tampon d'image invalide), qu'OVMF n'offre pas, éprouvé sous QEMU
 # (scénario `gfx-blt` : même image que par le tampon d'image).
 selftest-gfx-blt = ["test-build"]
+selftest-panic = ["test-build"]
+selftest-panic-late = ["test-build"]
+selftest-exit-retry = ["test-build"]
+selftest-exit-refused = ["test-build"]
 
 [dependencies]
 basalte-arch = { workspace = true }

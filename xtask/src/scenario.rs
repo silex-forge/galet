@@ -148,6 +148,10 @@ pub struct Screen {
     /// Touches UEFI (code de balayage, caractère).
     pub keys: &'static [(u16, u16)],
     pub seconds: u32,
+    /// Vrai : la capture doit montrer le bandeau d'erreur du chargeur
+    /// (`galet_gfx::error_band`) en haut de l'écran, quel que soit le
+    /// reste ; le menu n'est pas comparé.
+    pub band: bool,
 }
 
 /// Chemin d'une capture d'écran de `scenario`.
@@ -294,6 +298,10 @@ pub const GRACE: Duration = Duration::from_secs(2);
 /// chargeur n'écrit plus rien.
 pub const FIRMWARE_LOAD_FAILED: &str = "BdsDxe: failed to start";
 
+/// Invite du chargeur sous une erreur du chargement : l'erreur reste à
+/// l'écran, une touche ramène au menu.
+pub const RETURN_PROMPT: &str = "Press any key to return to the menu";
+
 /// Refus d'un segment à la fois inscriptible et exécutable.
 const WX_REFUSAL: &str = "boot: error: cannot map kernel: writable and executable segment";
 
@@ -369,13 +377,14 @@ fn listed_scenarios() -> Vec<Scenario> {
             kernel_image: KernelImage::Garbage,
             expects: vec![
                 contains("boot: error: bad ELF magic"),
-                contains(FIRMWARE_LOAD_FAILED),
+                contains(RETURN_PROMPT),
+                contains(MENU_TITLE),
             ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
             testos: None,
-            input: vec![],
+            input: vec![Input::on(RETURN_PROMPT, "x")],
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
@@ -397,6 +406,12 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains(&countdown_line(3)),
                 contains(&countdown_line(2)),
                 contains(&countdown_line(1)),
+                contains("marrage de Silex"),
+                Expect::AllOf(vec![
+                    "boot: memory map: ".to_string(),
+                    " RAM ranges (limit 256)".to_string(),
+                ]),
+                contains("boot: leaving the firmware, starting the kernel"),
                 contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
@@ -451,13 +466,14 @@ fn listed_scenarios() -> Vec<Scenario> {
             expects: vec![
                 contains("boot: error: cannot map kernel: segment below kernel base"),
                 contains("boot: freed"),
-                contains(FIRMWARE_LOAD_FAILED),
+                contains(RETURN_PROMPT),
+                contains(MENU_TITLE),
             ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
             testos: None,
-            input: vec![],
+            input: vec![Input::on(RETURN_PROMPT, "x")],
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
@@ -472,12 +488,16 @@ fn listed_scenarios() -> Vec<Scenario> {
             purpose: "un segment inscriptible et exécutable est refusé",
             boot_features: &[],
             kernel_image: KernelImage::WritableExecutableSegment,
-            expects: vec![contains(WX_REFUSAL), contains(FIRMWARE_LOAD_FAILED)],
+            expects: vec![
+                contains(WX_REFUSAL),
+                contains(RETURN_PROMPT),
+                contains(MENU_TITLE),
+            ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
             testos: None,
-            input: vec![],
+            input: vec![Input::on(RETURN_PROMPT, "x")],
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
@@ -496,13 +516,14 @@ fn listed_scenarios() -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains("boot: error: unsupported paging mode"),
-                contains(FIRMWARE_LOAD_FAILED),
+                contains(RETURN_PROMPT),
+                contains(MENU_TITLE),
             ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
             testos: None,
-            input: vec![],
+            input: vec![Input::on(RETURN_PROMPT, "x")],
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
@@ -521,13 +542,14 @@ fn listed_scenarios() -> Vec<Scenario> {
             kernel_image: KernelImage::Built,
             expects: vec![
                 contains("boot: error: unsupported CPU: no NX"),
-                contains(FIRMWARE_LOAD_FAILED),
+                contains(RETURN_PROMPT),
+                contains(MENU_TITLE),
             ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
             testos: None,
-            input: vec![],
+            input: vec![Input::on(RETURN_PROMPT, "x")],
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
@@ -787,13 +809,14 @@ fn listed_scenarios() -> Vec<Scenario> {
             expects: vec![
                 contains(OUTSIDE_PHYSMAP_REFUSAL),
                 contains("boot: freed"),
-                contains(FIRMWARE_LOAD_FAILED),
+                contains(RETURN_PROMPT),
+                contains(MENU_TITLE),
             ],
             exit_code: None,
             forbids_before_input: &[],
             forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
             testos: None,
-            input: vec![],
+            input: vec![Input::on(RETURN_PROMPT, "x")],
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
@@ -816,21 +839,39 @@ fn listed_scenarios() -> Vec<Scenario> {
                     theme: Theme::Light,
                     keys: &[],
                     seconds: 0,
+                    band: false,
                 },
             },
         ),
-        gfx_scenario(
-            "gfx-blt",
-            "menu graphique posé par Blt depuis un tampon de Galet : même image que par le tampon d'image",
-            &["selftest-gfx-blt"],
-            "gfx: output Blt",
-            Shot {
-                name: "attente-blt",
-                screen: WAITING_DARK,
-            },
-        ),
+        gfx_blt(),
         gfx_keys(),
         gfx_escape(),
+        error_screen(),
+        band_scenario(
+            "panic-shown",
+            "une panique du chargeur s'écrit en bandeau rouge à l'écran et sur la console, au lieu d'un arrêt muet",
+            &["selftest-panic"],
+            &["boot: panic: selftest: deliberate panic at boot/src/main.rs:"],
+            "boot: panic: selftest: deliberate panic",
+        ),
+        band_scenario(
+            "panic-late",
+            "une panique après la sortie des services de démarrage s'écrit encore à l'écran, sans le micrologiciel",
+            &["selftest-panic-late"],
+            &[
+                "gfx: firmware left at attempt 1",
+                "boot: panic: selftest: deliberate late panic at boot/src/main.rs:",
+            ],
+            "boot: panic: selftest: deliberate late panic",
+        ),
+        band_scenario(
+            "exit-refused",
+            "ExitBootServices refusé quatre fois : le refus s'écrit à l'écran, ni panique ni redémarrage",
+            &["selftest-exit-refused"],
+            &["boot: error: firmware refused to exit boot services 4 times"],
+            "boot: error: firmware refused to exit boot services",
+        ),
+        exit_retry(),
         Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
@@ -879,6 +920,7 @@ const WAITING_DARK: Screen = Screen {
     theme: Theme::Dark,
     keys: &[],
     seconds: 0,
+    band: false,
 };
 
 /// Flèches (séquences VT100 que le terminal série du micrologiciel
@@ -1059,6 +1101,106 @@ fn gfx_escape() -> Scenario {
             "gfx-escape",
             "Échap dans le menu graphique rend le menu texte (console de secours), même entrée choisie",
             &["test-build"],
+        )
+    }
+}
+
+/// Mode donné pour `PixelBltOnly` : le menu est posé par `Blt` (même image
+/// que par le tampon d'image), et le noyau, qui ne reçoit aucun tampon
+/// d'image, démarre après l'avertissement du chargeur.
+fn gfx_blt() -> Scenario {
+    let mut scenario = gfx_scenario(
+        "gfx-blt",
+        "mode Blt seul : menu posé par Blt, même image ; le noyau démarre sans écran, le chargeur l'a dit",
+        &["selftest-gfx-blt"],
+        "gfx: output Blt",
+        Shot {
+            name: "attente-blt",
+            screen: WAITING_DARK,
+        },
+    );
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        contains("boot: warning: no screen for the kernel: the firmware gives no framebuffer"),
+    );
+    scenario
+}
+
+/// Capture qui doit montrer le bandeau d'erreur.
+const BAND: Screen = Screen {
+    band: true,
+    ..WAITING_DARK
+};
+
+/// Erreur du chargement en mode graphique : elle s'écrit en clair, reste
+/// à l'écran (capturée), et une touche ramène au menu graphique, sans
+/// compte à rebours.
+fn error_screen() -> Scenario {
+    let name = "error-screen";
+    Scenario {
+        kernel_image: KernelImage::Garbage,
+        expects: vec![
+            contains("marrage de Silex"),
+            contains("boot: screen: "),
+            contains("boot: error: bad ELF magic"),
+            contains(RETURN_PROMPT),
+            Expect::AllOf(vec![frame(1).to_string(), "countdown None".to_string()]),
+        ],
+        exit_code: None,
+        forbids: vec![
+            "init: all checks passed",
+            FIRMWARE_LOAD_FAILED,
+            "gfx: text menu",
+        ],
+        testos: None,
+        input: vec![Input::on(RETURN_PROMPT, "x")],
+        ..gfx_base(
+            name,
+            "en mode graphique, une erreur du chargement s'affiche, reste, et une touche ramène au menu",
+            &["test-build"],
+        )
+    }
+}
+
+/// Scénario dont la capture, prise quand `trigger` paraît, doit montrer le
+/// bandeau rouge du chargeur.
+fn band_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    features: &'static [&'static str],
+    expects: &[&str],
+    trigger: &'static str,
+) -> Scenario {
+    Scenario {
+        expects: expects.iter().map(|text| contains(text)).collect(),
+        exit_code: None,
+        forbids: vec!["init: all checks passed", FIRMWARE_LOAD_FAILED],
+        testos: None,
+        input: vec![shot_input(trigger, name, "bandeau").after_waiting(Duration::from_millis(300))],
+        shots: vec![Shot {
+            name: "bandeau",
+            screen: BAND,
+        }],
+        ..gfx_base(name, purpose, features)
+    }
+}
+
+/// Sortie des services de démarrage refusée deux fois (clé faussée) puis
+/// acceptée : le noyau démarre.
+fn exit_retry() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("boot: leaving the firmware, starting the kernel"),
+            contains("gfx: firmware left at attempt 3"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", "boot: panic"],
+        testos: None,
+        display: Display::NoGop,
+        ..gfx_base(
+            "exit-retry",
+            "ExitBootServices refusé deux fois puis accepté : nouvelle carte, nouvelle clé, le noyau démarre",
+            &["selftest-exit-retry"],
         )
     }
 }
@@ -1353,8 +1495,7 @@ mod tests {
     }
 
     /// Ligne d'OVMF après le retour du chargeur avec `LOAD_ERROR`.
-    const FAILED: &str = "BdsDxe: failed to start Boot0002 \"UEFI QEMU HARDDISK QM00001 \" \
-                          from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Load Error\n";
+    const FAILED: &str = "Press any key to return to the menu\nSilex boot menu\n";
 
     #[test]
     fn every_scenario_but_big_memory_runs_with_the_common_memory() {
@@ -1555,7 +1696,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 9);
+        assert_eq!(count(Package::Boot), 13);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -1578,7 +1719,8 @@ mod tests {
             }
             // Le menu graphique n'existe qu'avec une carte graphique ; les
             // scénarios du menu texte n'en ont pas.
-            let graphic = s.name.starts_with("gfx-");
+            let graphic = s.name.starts_with("gfx-")
+                || ["error-screen", "panic-shown", "panic-late", "exit-refused"].contains(&s.name);
             assert_eq!(s.display == Display::Vga, graphic, "{}", s.name);
         }
     }
@@ -1616,6 +1758,11 @@ mod tests {
                 "gfx-blt",
                 "gfx-keys",
                 "gfx-escape",
+                "error-screen",
+                "panic-shown",
+                "panic-late",
+                "exit-refused",
+                "exit-retry",
                 "watchdog",
             ]
         );
@@ -2010,6 +2157,11 @@ mod tests {
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
                 "gfx-light" => &["test-build", "theme-light"],
                 "gfx-blt" => &["selftest-gfx-blt"],
+                "error-screen" => &["test-build"],
+                "panic-shown" => &["selftest-panic"],
+                "panic-late" => &["selftest-panic-late"],
+                "exit-refused" => &["selftest-exit-refused"],
+                "exit-retry" => &["selftest-exit-retry"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);
@@ -2167,10 +2319,15 @@ mod tests {
     #[test]
     fn met_expectations_start_a_grace_period_only_without_an_exit_code() {
         let wx = named("wx-segment");
-        let out = format!("{WX_REFUSAL}\n{FIRMWARE_LOAD_FAILED} Boot0002: Load Error\nmore\n");
+        let out = format!("{WX_REFUSAL}\n{RETURN_PROMPT}\n{MENU_TITLE}\nmore\n");
         assert_eq!(
             watched(&wx, &out),
-            [Watch::Continue, Watch::StopAfter(GRACE), Watch::Continue]
+            [
+                Watch::Continue,
+                Watch::Continue,
+                Watch::StopAfter(GRACE),
+                Watch::Continue
+            ]
         );
         // Code de sortie attendu : on attend la fin de QEMU.
         let boot = plain_boot();
@@ -2184,7 +2341,7 @@ mod tests {
     fn the_monitor_follows_the_expectations_like_check_output() {
         let wx = named("wx-segment");
         // Dans le désordre : jamais satisfaites.
-        let out = format!("{FIRMWARE_LOAD_FAILED} Boot0002: Load Error\n{WX_REFUSAL}\n");
+        let out = format!("{RETURN_PROMPT}\n{MENU_TITLE}\n{WX_REFUSAL}\n");
         assert!(check_output(&out, &wx.expects).is_err());
         assert!(watched(&wx, &out).iter().all(|w| *w == Watch::Continue));
     }
@@ -2195,7 +2352,7 @@ mod tests {
     }
 
     #[test]
-    fn refusal_scenarios_wait_for_the_firmware_to_report_the_failure() {
+    fn refusal_scenarios_wait_for_the_return_to_the_menu() {
         for name in [
             "corrupt-kernel",
             "lowhalf-segment",
@@ -2205,18 +2362,14 @@ mod tests {
         ] {
             let s = named(name);
             assert_eq!(s.exit_code, None, "{name}");
-            assert_eq!(
-                s.expects.last(),
-                Some(&contains(FIRMWARE_LOAD_FAILED)),
-                "{name}"
-            );
+            assert_eq!(s.expects.last(), Some(&contains(MENU_TITLE)), "{name}");
             assert!(s.forbids.contains(&"init: all checks passed"), "{name}");
         }
         // Le refus seul, sans le retour du chargeur au micrologiciel : non.
         let s = named("corrupt-kernel");
         let refused = "boot: error: bad ELF magic\n";
         assert!(verdict(&s, refused, &RunEnd::Matched, &[]).is_err());
-        let failed = format!("{refused}{FIRMWARE_LOAD_FAILED} Boot0002 \"x\": Load Error\n");
+        let failed = format!("{refused}{RETURN_PROMPT}\n{MENU_TITLE}\n");
         assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_ok());
     }
 
@@ -2233,7 +2386,7 @@ mod tests {
         let err = verdict(&s, out, &RunEnd::TimedOut, &[]).unwrap_err();
         assert!(err.contains("init: all checks passed"), "{err}");
         // Un arrêt immédiat sans texte interdit n'est jamais un succès.
-        let ok = format!("boot: error: bad ELF magic\n{FIRMWARE_LOAD_FAILED} x\n");
+        let ok = format!("boot: error: bad ELF magic\n{RETURN_PROMPT}\n{MENU_TITLE}\n");
         assert!(verdict(&s, &ok, &RunEnd::Stopped, &[]).is_err());
     }
 
@@ -2270,8 +2423,13 @@ mod tests {
         assert_eq!(s.testos, Some(TESTOS));
         assert!(s.input.is_empty());
         let out = "Silex boot menu\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
-                   Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\ninit: all checks passed\n";
+                   Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\n\
+                   Demarrage de Silex...\nboot: memory map: 125 entries, 6 RAM ranges (limit 256)\n\
+                   boot: leaving the firmware, starting the kernel\ninit: all checks passed\n";
         assert!(verdict(&s, out, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_ok());
+        // Un chargeur qui ne dit pas qu'il passe la main est refusé.
+        let silent = out.replace("boot: leaving the firmware, starting the kernel\n", "");
+        assert!(verdict(&s, &silent, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());
         // Le menu n'est pas réécrit en entier à chaque seconde.
         let repeated = format!("Silex boot menu\n{out}");
         assert!(verdict(&s, &repeated, &RunEnd::Exited(EXIT_SUCCESS), &[]).is_err());

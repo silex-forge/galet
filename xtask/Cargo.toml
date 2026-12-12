@@ -17,6 +17,7 @@ galet-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
 # Menu graphique rendu sur l'hôte, comparé aux captures des scénarios.
 galet-gfx = { path = "../lib/gfx" }
 basalte-elf = { workspace = true }
+basalte-paging = { workspace = true }
 
 [lints]
 workspace = true

@@ -11,14 +11,16 @@ use basalte_boot_info::{
     fill_regions, memory_kind_from_uefi, normalize, region_capacity, reserve_unmapped,
 };
 use basalte_paging::{
-    CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MapFailure, Mapper,
-    PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange, TableAccess, VirtAddr,
-    check_stack_guard, uses_five_level_paging, visit_tables,
+    CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MAX_RAM_RANGES,
+    MapFailure, Mapper, PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange,
+    TableAccess, VirtAddr, check_stack_guard, uses_five_level_paging, visit_tables,
 };
+use uefi::Status;
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
 
 use crate::BootError;
+use crate::console::say;
 use crate::handoff;
 
 /// Type de mémoire UEFI propre au noyau (segments et pile), signalé `Kernel`.
@@ -212,6 +214,7 @@ pub struct LoadGuard {
     root: Option<PhysAddr>,
     kernel: KernelRanges,
     handoff: Option<(NonNull<u8>, usize)>,
+    final_map: Option<(NonNull<u8>, usize)>,
 }
 
 impl LoadGuard {
@@ -220,6 +223,7 @@ impl LoadGuard {
             root: None,
             kernel: KernelRanges::new(),
             handoff: None,
+            final_map: None,
         }
     }
 
@@ -296,6 +300,9 @@ impl Drop for LoadGuard {
         if let Some((start, pages)) = self.handoff {
             free(start, pages);
         }
+        if let Some((start, pages)) = self.final_map {
+            free(start, pages);
+        }
     }
 }
 
@@ -353,14 +360,33 @@ const DATA: PageFlags = PageFlags {
 pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
     let mut map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
     map.sort();
-    let mut memory = PhysicalMemory::new(PHYSMAP_LIMIT);
-    for region in map.entries().map(region_of) {
-        if region.kind.is_ram_like() {
-            memory.push(RamRange {
-                start: PhysAddr::new(region.start),
-                len: region.page_count.saturating_mul(PAGE_SIZE),
-            })?;
+    // Morceaux de mémoire vive sous la limite, comptés avant d'être
+    // retenus : le nombre est affiché, que la carte tienne ou non.
+    let ram = || {
+        map.entries()
+            .map(region_of)
+            .filter(|r| r.kind.is_ram_like() && r.start < PHYSMAP_LIMIT)
+    };
+    let (mut pieces, mut end) = (0usize, None);
+    for region in ram() {
+        if end.is_none_or(|end| region.start > end) {
+            pieces += 1;
         }
+        let region_end = region
+            .start
+            .saturating_add(region.page_count.saturating_mul(PAGE_SIZE));
+        end = Some(end.map_or(region_end, |end: u64| end.max(region_end)));
+    }
+    say!(
+        "boot: memory map: {} entries, {pieces} RAM ranges (limit {MAX_RAM_RANGES})",
+        map.len()
+    );
+    let mut memory = PhysicalMemory::new(PHYSMAP_LIMIT);
+    for region in ram() {
+        memory.push(RamRange {
+            start: PhysAddr::new(region.start),
+            len: region.page_count.saturating_mul(PAGE_SIZE),
+        })?;
     }
     if memory.is_empty() {
         return Err(MapFailure::NoUsableMemory.into());
@@ -468,7 +494,7 @@ impl HandoffArea {
     /// Convertit la carte UEFI finale et la normalise dans le tableau des
     /// régions (voir `basalte_boot_info::fill_regions`) ; signale les entrées
     /// qui n'ont pas trouvé de place.
-    pub fn fill_regions(&self, map: &impl MemoryMap) -> FilledRegions {
+    pub fn fill_regions(&self, map: impl Iterator<Item = MemoryRegion>) -> FilledRegions {
         let empty = MemoryRegion {
             start: 0,
             page_count: 0,
@@ -482,7 +508,7 @@ impl HandoffArea {
         // SAFETY: les `capacity` emplacements viennent d'être initialisés ;
         // ils ne sont empruntés que par cette tranche, le temps de l'appel.
         let regions = unsafe { core::slice::from_raw_parts_mut(self.regions_ptr(), self.capacity) };
-        fill_regions(regions, map.entries().map(region_of))
+        fill_regions(regions, map)
     }
 
     /// Rogne les régions `Usable` des `filled.len` premières (carte finale,
@@ -545,5 +571,143 @@ impl HandoffArea {
         // pour un `BootInfo` (voir `allocate_handoff_area`).
         unsafe { (self.base as *mut BootInfo).write(info) };
         PHYS_OFFSET + self.base
+    }
+}
+
+/// Tentatives de sortie des services de démarrage : une carte relue et
+/// une clé neuve à chacune (le micrologiciel refuse une clé périmée).
+pub const EXIT_ATTEMPTS: usize = 4;
+
+/// Tampon de la carte mémoire finale, pris d'avance : après une première
+/// tentative de sortie, plus aucune allocation n'est permise.
+pub struct FinalMap {
+    buf: NonNull<u8>,
+    bytes: usize,
+}
+
+/// Réserve le tampon de la carte finale : deux fois la carte actuelle plus
+/// deux pages (chaque allocation d'ici la sortie peut couper une entrée) ;
+/// les pages sont inscrites dans `guard`.
+pub fn allocate_final_map(guard: &mut LoadGuard) -> Result<FinalMap, BootError> {
+    let map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
+    let bytes = map.len().saturating_mul(map.meta().desc_size);
+    drop(map);
+    let pages = page_count(bytes as u64).saturating_mul(2).saturating_add(2);
+    let buf = allocate_pages(MemoryType::LOADER_DATA, pages)?;
+    guard.final_map = Some((buf, pages));
+    Ok(FinalMap {
+        buf,
+        bytes: pages * PAGE_SIZE as usize,
+    })
+}
+
+/// Sortie refusée [`EXIT_ATTEMPTS`] fois : statut de la dernière lecture
+/// de la carte ou du dernier refus.
+#[derive(Debug, Clone, Copy)]
+pub struct ExitRefused {
+    pub status: usize,
+}
+
+/// Carte mémoire finale, lue par la tentative de sortie acceptée.
+pub struct ExitedMap {
+    buf: NonNull<u8>,
+    len: usize,
+    desc_size: usize,
+    /// Tentative acceptée (1 : la première) ; tracée par les
+    /// constructions de test.
+    #[cfg_attr(not(feature = "test-build"), allow(dead_code))]
+    pub attempt: usize,
+}
+
+impl ExitedMap {
+    /// Régions de la carte, dans l'ordre du micrologiciel.
+    pub fn regions(&self) -> impl Iterator<Item = MemoryRegion> + '_ {
+        // Un descripteur plus court que la structure, ou mal aligné, ne
+        // peut pas être lu : carte vide.
+        let readable = self.desc_size >= size_of::<MemoryDescriptor>()
+            && self
+                .desc_size
+                .is_multiple_of(align_of::<MemoryDescriptor>());
+        let count = if readable {
+            self.len / self.desc_size
+        } else {
+            0
+        };
+        (0..count).map(|index| {
+            // SAFETY: `index * desc_size + desc_size <= len` : descripteur
+            // entier dans les `len` octets écrits par `GetMemoryMap` dans
+            // des pages alignées ; `desc_size` multiple de l'alignement
+            // (vérifié) ; plus personne n'écrit dans ce tampon.
+            region_of(unsafe {
+                &*self
+                    .buf
+                    .as_ptr()
+                    .add(index * self.desc_size)
+                    .cast::<MemoryDescriptor>()
+            })
+        })
+    }
+}
+
+impl FinalMap {
+    /// `GetMemoryMap` puis `ExitBootServices`, appels bruts, au plus
+    /// [`EXIT_ATTEMPTS`] fois : aucune allocation, aucune panique, aucun
+    /// redémarrage (là où `uefi::boot::exit_boot_services` alloue, panique
+    /// si l'allocation échoue et redémarre la machine au second refus).
+    ///
+    /// Avec `selftest-exit-retry`, les deux premières clés sont faussées ;
+    /// avec `selftest-exit-refused`, toutes : seule la clé change, les
+    /// tentatives et le refus sont ceux de toute exécution.
+    ///
+    /// # Safety
+    ///
+    /// Dès l'appel, plus aucun service de démarrage ne doit être utilisé
+    /// (ni console, ni allocation), que la sortie réussisse ou non.
+    pub unsafe fn exit_boot_services(self) -> Result<ExitedMap, ExitRefused> {
+        let Some(table) = uefi::table::system_table_raw() else {
+            return Err(ExitRefused { status: usize::MAX });
+        };
+        let mut status = Status::ABORTED;
+        for attempt in 1..=EXIT_ATTEMPTS {
+            let (mut size, mut key, mut desc_size, mut version) =
+                (self.bytes, 0usize, 0usize, 0u32);
+            // SAFETY: table système valide (posée par l'entrée de `uefi`),
+            // services de démarrage présents (jamais quittés avant) ; le
+            // tampon fait `size` octets, à nous seuls.
+            let read = unsafe {
+                let services = table.as_ref().boot_services;
+                ((*services).get_memory_map)(
+                    &mut size,
+                    self.buf.as_ptr().cast(),
+                    &mut key,
+                    &mut desc_size,
+                    &mut version,
+                )
+            };
+            if read.is_error() {
+                status = read;
+                continue;
+            }
+            let wrong = cfg!(feature = "selftest-exit-refused")
+                || (cfg!(feature = "selftest-exit-retry") && attempt <= 2);
+            let key = if wrong { key ^ 0x5A5A_5A5A } else { key };
+            // SAFETY: comme ci-dessus ; `key` vient de la carte lue à
+            // l'instant ; contrat de la fonction : plus aucun service de
+            // démarrage n'est utilisé ensuite.
+            let left = unsafe {
+                let services = table.as_ref().boot_services;
+                ((*services).exit_boot_services)(boot::image_handle().as_ptr(), key)
+            };
+            if !left.is_error() {
+                return Ok(ExitedMap {
+                    buf: self.buf,
+                    len: size.min(self.bytes),
+                    desc_size,
+                    attempt,
+                });
+            }
+            status = left;
+        }
+        Err(ExitRefused { status: status.0 })
     }
 }

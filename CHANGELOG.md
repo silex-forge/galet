@@ -6,6 +6,21 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.3.1 — 2026-12-12 · « Plus aucun silence »
+
+Premier essai sur un vrai portable : menu affiché, puis écran figé après le choix de Silex, sans que l'on sache qui s'était arrêté. Relecture de tout ce qui pouvait se taire.
+
+- **Le chargement s'écrit à l'écran** : après le choix de Silex l'écran est effacé, puis `Démarrage de Silex...` et l'étape en cours (écran transmis, lecture du noyau et de l'image de démarrage, projection, carte mémoire, horloge), sur la console du micrologiciel, en mode graphique comme en texte ; dernière ligne `boot: leaving the firmware, starting the kernel`, qui reste à l'écran après le saut.
+- **Une erreur reste à l'écran et ramène au menu** : `boot: error: <raison>`, `Press any key to return to the menu`, puis le menu (montré même si Silex est seul, sans compte à rebours ; en texte s'il l'était déjà). Avant : une ligne puis `LOAD_ERROR`, le micrologiciel passait à l'option suivante.
+- **Une panique se dit** : le gestionnaire de panique n'est plus un `halt()` muet. Bandeau rouge écrit directement dans le tampon d'image (`galet_gfx::error_band`, glyphes de l'atlas de Jaspe décompressés à la volée, sans allocation ni micrologiciel, texte doublé à partir de 1 200 lignes), ligne `boot: panic: <message> at <fichier>:<ligne>` sur la console tant qu'elle existe, puis arrêt. Fonctionne après la sortie des services de démarrage.
+- **`ExitBootServices` sans panique ni redémarrage** : Galet n'appelle plus `uefi::boot::exit_boot_services` (allocation au dernier moment avec `expect`, redémarrage à froid au second refus). Tampon de la carte finale pris d'avance et rendu en cas d'échec, appels bruts, quatre tentatives avec carte et clé neuves ; quatre refus : bandeau rouge et arrêt, message à l'écran.
+- **Défaut corrigé : panique sur un écran `PixelBltOnly`.** La lecture du mode demandait le tampon d'image, ce que la crate `uefi` refuse par une assertion dans ce mode : arrêt muet avant même le menu. Le tampon n'est plus demandé dans ce mode.
+- **Console sans panique** : `uefi::println!` (qui panique si l'écriture échoue) et `system::with_stdout` (qui panique sans console) remplacés par `console::say!` et `console::with_out`, qui ignorent une console absente ou en échec.
+- **Écran du noyau dit honnêtement** : `galet_gfx::kernel_screen` ; un mode `PixelBitMask` aux masques RGB ou BGR sur 8 bits est transmis comme tel (et sert au menu graphique) ; `PixelBltOnly`, masques inconnus ou tampon trop petit : tampon vide et `boot: warning: no screen for the kernel: <raison>` avant le saut.
+- **Carte mémoire mesurée** : `boot: memory map: <n> entries, <m> RAM ranges (limit 256)` à chaque démarrage. Les plages contiguës étaient déjà fusionnées (`basalte_paging::RamRanges`) : 125 entrées et 6 plages sous OVMF ; cartes d'essai de 150 à 400 descripteurs et 10 à 60 trous sous 64 plages ; il faut plus de 253 trous pour atteindre la limite (`xtask/src/memmap.rs`).
+- **Scénarios** : `error-screen`, `panic-shown`, `panic-late`, `exit-refused`, `exit-retry` ; les six scénarios de refus exigent l'invite puis le retour du menu ; `gfx-blt` exige l'avertissement et le démarrage du noyau sans écran ; captures vérifiées par `screen::shows_band`. 32 scénarios.
+- **Taille** : 222 208 → 245 760 octets (plafond 327 680).
+
 ## 0.3.0 — 2026-12-11 · « Le logo de Silex en regard de son entrée »
 
 - **Une icône par entrée du menu graphique** : le logo de Silex devant Silex, l'icône « autre système » (`computer` d'IconPark) devant chaque chaînage (`BootMenu::with_icons` de `jaspe-boot`, `galet_gfx::entry_icon`). Le logo est **le fichier SVG de Silex**, celui de Jaspe (`design/logo/silex.svg`, troisième version : pierre grise à contour épais, sans éclat orange), pré-rendu à 24 px à la compilation de `jaspe-boot` : aucune copie retouchée, aucun SVG lu ni analysé par le chargeur. L'icône suit le genre de l'entrée (Silex ou chaînage), jamais une donnée lue : seules ces deux icônes embarquées existent, dans une table fixe sans allocation.

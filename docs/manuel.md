@@ -1,4 +1,4 @@
-# Manuel de Galet (0.3.0)
+# Manuel de Galet (0.3.1)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -40,12 +40,41 @@ graphique (GOP), écran plus petit que 640 × 400 ou plus grand que
 micrologiciel, erreur du dessin ; et sur Échap. Une fois en texte, Galet
 y reste jusqu'au démarrage.
 
+### Après le choix de Silex
+
+L'écran est effacé et le chargeur écrit ce qu'il fait, ligne après
+ligne : `Démarrage de Silex...`, l'écran transmis au noyau, la lecture du
+noyau et de l'image de démarrage, la carte mémoire, puis `boot: leaving
+the firmware, starting the kernel`. Cette dernière ligne reste à l'écran :
+ce qui s'affiche ensuite vient du noyau.
+
+- **`boot: error: …` puis `Press any key to return to the menu`** : le
+  chargement a échoué, rien n'a démarré. Le message reste jusqu'à une
+  touche, qui ramène au menu (sans compte à rebours).
+- **Bandeau rouge en haut de l'écran** : le chargeur s'est arrêté pour de
+  bon — panique (« Galet : panique du chargeur », avec le message et
+  l'endroit) ou micrologiciel qui refuse de passer la main (« Galet : le
+  micrologiciel n'a pas passé la main au noyau »). Éteindre la machine
+  par son bouton ; noter le texte du bandeau.
+- **Dernière ligne `starting the kernel`, sans bandeau, et plus rien** :
+  le chargeur a sauté dans le noyau ; c'est le noyau qui s'est tu.
+- **`boot: warning: no screen for the kernel: …`** : le mode d'écran du
+  micrologiciel n'est pas de ceux où le noyau sait écrire ; il démarre
+  sans écran.
+
 ## 2. Administrateur
+
+- **Messages du chargement** : `boot: memory map: <n> entries, <m> RAM
+  ranges (limit 256)` donne le nombre de morceaux de mémoire vive de la
+  machine ; au-delà de 256, `boot: error: cannot map kernel: too many
+  memory ranges`. `boot: warning: no boot image…` : `\silex\boot.img`
+  manque, le noyau s'arrêtera sans `init`.
 
 - **Installation** : `BOOTX64.EFI` (archive de la version, ou
   `cargo xtask dist`) dans `\EFI\BOOT\` de la partition EFI ; le noyau et
   l'image de démarrage dans `\silex\kernel.elf` et `\silex\boot.img`.
-- **Taille** : 222 208 octets en 0.3.0 (212 992 en 0.2.0 ; les deux
+- **Taille** : 245 760 octets en 0.3.1 (222 208 en 0.3.0, 212 992 en
+  0.2.0 ; les deux
   icônes pèsent 4 608 octets) ; plafond de 327 680 octets
   (320 Kio) vérifié par `cargo xtask size`, `check`, la CI et `dist`.
 - **Thème** : sombre par défaut (charte de Jaspe, schéma par défaut
@@ -105,7 +134,7 @@ icônes). Sous QEMU (1 280 × 800), l'arène de 5 140 480 octets culmine à
 `cargo xtask check` : formatage, clippy, tests de l'hôte, contrôle
 « aucun C » (`no-c` : ni crate `-sys`, ni `cc`, `cmake`, `bindgen`,
 `pkg-config`, pour l'hôte et la cible UEFI), Miri (`galet-bootmenu`,
-`galet-gfx`, `galet-heap`), clippy UEFI, taille, puis les 27 scénarios
+`galet-gfx`, `galet-heap`), clippy UEFI, taille, puis les 32 scénarios
 QEMU. Chaque étape doit produire ses résultats attendus
 (`check::Expect` : ligne `Finished`, un `test result: ok.` par
 exécutable de test, lignes de taille et de `no-c`, autant de scénarios

@@ -133,3 +133,26 @@ pub fn halt() -> ! {
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
     }
 }
+
+/// Écrit `bytes` sur COM1 par ses ports, sans le micrologiciel : trace des
+/// constructions de test après la sortie des services de démarrage (le
+/// micrologiciel a déjà réglé le port). Attente bornée par octet.
+#[cfg(feature = "test-build")]
+pub fn com1_write(bytes: &[u8]) {
+    for &byte in bytes {
+        for _ in 0..100_000 {
+            let status: u8;
+            // SAFETY: lecture du registre d'état de ligne de COM1 (0x3FD),
+            // sans effet sur la mémoire ni la pile.
+            unsafe {
+                asm!("in al, dx", in("dx") 0x3FDu16, out("al") status, options(nomem, nostack))
+            };
+            if status & 0x20 != 0 {
+                break;
+            }
+        }
+        // SAFETY: écriture d'un octet dans le registre d'émission de COM1
+        // (0x3F8), sans effet sur la mémoire ni la pile.
+        unsafe { asm!("out dx, al", in("dx") 0x3F8u16, in("al") byte, options(nomem, nostack)) };
+    }
+}

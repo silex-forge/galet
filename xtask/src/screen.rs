@@ -153,6 +153,10 @@ pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
         let bytes = crate::build::read_regular_bounded(&path, MAX_PPM_BYTES)
             .map_err(|e| format!("capture {} : {e}", path.display()))?;
         let actual = read_ppm(&bytes).map_err(|e| format!("capture {} : {e}", shot.name))?;
+        if shot.screen.band {
+            shows_band(&actual).map_err(|e| format!("capture {} : {e}", shot.name))?;
+            continue;
+        }
         let want = expected(&shot.screen, version, actual.width, actual.height)?;
         let (count, first) = differences(&actual, &want);
         if count > 0 {
@@ -166,6 +170,32 @@ pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
                 path.display()
             ));
         }
+    }
+    Ok(())
+}
+
+/// Vérifie que `image` porte en haut le bandeau d'erreur du chargeur
+/// (`galet_gfx::error_band`) : ses huit premières lignes au fond du
+/// bandeau sur toute la largeur, et du texte (au moins cinquante pixels du
+/// blanc plein du texte) dans les cent premières.
+pub fn shows_band(image: &Image) -> Result<(), String> {
+    let rows = |count: usize| image.pixels.chunks(image.width.max(1)).take(count);
+    let background = image.height >= 8
+        && rows(8).all(|row| {
+            row.iter()
+                .all(|&p| p & 0x00ff_ffff == galet_gfx::BAND_BACKGROUND)
+        });
+    if !background {
+        return Err("pas de bandeau d'erreur en haut de l'écran".to_string());
+    }
+    let text = rows(100)
+        .flatten()
+        .filter(|&&p| p & 0x00ff_ffff == galet_gfx::BAND_TEXT)
+        .count();
+    if text < 50 {
+        return Err(format!(
+            "bandeau d'erreur sans texte ({text} pixels blancs)"
+        ));
     }
     Ok(())
 }
@@ -209,6 +239,35 @@ mod tests {
     }
 
     #[test]
+    fn the_error_band_is_recognised_only_with_its_background_and_its_text() {
+        let (width, height) = (640, 400);
+        let blank = Image {
+            width,
+            height,
+            pixels: vec![0; width * height],
+        };
+        assert!(shows_band(&blank).is_err());
+        let band = |lines: &[&str]| {
+            let mut image = blank.clone();
+            let mut surface =
+                galet_gfx::Surface::new(&mut image.pixels, width, width, height).unwrap();
+            galet_gfx::error_band(&mut surface, GopFormat::Bgrx, lines);
+            image
+        };
+        assert!(shows_band(&band(&["Galet : panique du chargeur", "message"])).is_ok());
+        assert!(shows_band(&band(&[""])).unwrap_err().contains("sans texte"));
+        let mut torn = band(&["Galet : panique du chargeur"]);
+        torn.pixels[3 * width + 7] = 0;
+        assert!(shows_band(&torn).is_err());
+        let tiny = Image {
+            width: 4,
+            height: 4,
+            pixels: vec![galet_gfx::BAND_BACKGROUND; 16],
+        };
+        assert!(shows_band(&tiny).is_err());
+    }
+
+    #[test]
     fn the_expected_menu_follows_keys_seconds_and_theme() {
         let still = |theme, keys, seconds| {
             expected(
@@ -216,6 +275,7 @@ mod tests {
                     theme,
                     keys,
                     seconds,
+                    band: false,
                 },
                 "0.0.0",
                 640,

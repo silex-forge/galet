@@ -6,6 +6,8 @@ mod build;
 mod check;
 mod env;
 mod git;
+#[cfg(test)]
+mod memmap;
 mod ovmf;
 mod parallel;
 mod qemu;
@@ -1129,7 +1131,7 @@ mod tests {
     }
 
     const REFUSED_THEN_RETURNED: &str = "echo 'boot: error: cannot map kernel: writable and \
-         executable segment'; echo 'BdsDxe: failed to start Boot0002: Load Error'";
+         executable segment'; echo 'Press any key to return to the menu'; echo 'Silex boot menu'";
 
     #[test]
     fn a_refusal_followed_by_a_boot_fails_the_scenario() {

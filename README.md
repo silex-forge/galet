@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.3.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.3.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex) ; Galet suit Basalte 0.6.0 et Jaspe 0.40.0.**
 
@@ -75,6 +75,48 @@ systèmes ; Silex démarre au bout de 3 s sans touche.
   `PixelBitMask`, trop petit ou trop grand, que l'arène ne peut être
   prise, que Jaspe rend une erreur ou que `Blt` échoue, ou sur Échap ;
   après un repli, le menu reste en texte.
+
+**Après le choix de Silex : plus aucun silence.** L'écran est effacé et
+le chargement s'écrit en clair sur la console du micrologiciel, en mode
+graphique comme en texte : `Démarrage de Silex...`, puis l'étape en cours
+(`boot: screen: 1280x800 BGR`, `boot: reading \silex\kernel.elf`,
+`boot: loading the kernel (<n> bytes)`, `boot: reading \silex\boot.img`,
+`boot: mapping memory`, `boot: memory map: <n> entries, <m> RAM ranges
+(limit 256)`, `boot: measuring the clock`), et pour finir `boot: leaving
+the firmware, starting the kernel` : cette dernière ligne reste à l'écran
+après le saut, la suite est écrite par le noyau.
+
+- **Une erreur reste à l'écran** : `boot: error: <raison>` puis `Press
+  any key to return to the menu` ; une touche ramène au menu (montré même
+  si Silex est seul, sans compte à rebours). Le micrologiciel ne reprend
+  plus la main en silence.
+- **Une panique du chargeur se dit** : bandeau rouge en haut de l'écran,
+  écrit directement dans le tampon d'image avec les glyphes de l'atlas de
+  Jaspe (message, fichier et ligne), et ligne `boot: panic: …` sur la
+  console tant qu'elle existe ; puis la machine est arrêtée, message à
+  l'écran. Le bandeau fonctionne encore après la sortie des services de
+  démarrage.
+- **`ExitBootServices` est appelé par Galet**, pas par la crate `uefi`
+  (qui alloue, panique si l'allocation échoue et redémarre la machine au
+  second refus) : tampon de la carte pris d'avance, quatre tentatives
+  avec une carte et une clé neuves ; quatre refus s'écrivent en bandeau
+  rouge (`Galet : le micrologiciel n'a pas passé la main au noyau`), sans
+  panique ni redémarrage.
+- **Écran du noyau, dit honnêtement** : le noyau reçoit le tampon d'image
+  s'il peut y écrire (RGB ou BGR sur 8 bits, y compris un mode
+  `PixelBitMask` aux masques de l'un des deux, tampon qui contient tout
+  le mode) ; sinon il reçoit un tampon vide et le chargeur l'annonce
+  avant le saut : `boot: warning: no screen for the kernel: <raison>`
+  (`PixelBltOnly`, masques inconnus, tampon trop petit) ou `boot: no
+  screen for the kernel: no graphics output`.
+- **Carte mémoire** : les plages de mémoire vive contiguës, de quelque
+  type qu'elles soient, n'en font qu'une ; seuls les trous (régions
+  réservées, services d'exécution, MMIO) en séparent deux. Mesuré : 125
+  entrées et 6 plages sous OVMF ; des cartes de 150 à 400 descripteurs
+  percées de 10 à 60 trous restent sous 64 plages (`xtask/src/memmap.rs`).
+  La limite de 256 demande plus de 253 trous ; le compte est affiché à
+  chaque démarrage, donc lisible avant le refus `cannot map kernel: too
+  many memory ranges`.
 
 **Sécurité.** Le menu graphique ne lit rien de plus que le menu texte :
 les libellés viennent des variables `Boot####`, déjà bornés (64 octets)
@@ -217,9 +259,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 27 scénarios QEMU (28 scénarios en tout, dont
+`cargo xtask test` lance 32 scénarios QEMU (33 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-20 variantes compilées du chargeur et de testos.
+24 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -273,7 +315,33 @@ Depuis 0.1.4, le travail des scénarios n'installe QEMU et OVMF que depuis
 les dépôts d'Ubuntu : les sources apt tierces de l'image hébergée sont
 retirées avant `apt-get update` (l'une d'elles avait répondu 403).
 
-## Limites connues (0.3.0)
+**Après le menu** (cinq scénarios) : `error-screen` (en mode graphique,
+l'erreur s'écrit, reste, une touche ramène au menu graphique sans compte
+à rebours), `panic-shown` et `panic-late` (panique voulue avant et après
+la sortie des services de démarrage : la capture d'écran doit porter le
+bandeau rouge et son texte), `exit-refused` (clé faussée à chaque
+tentative : quatre refus, bandeau, aucun redémarrage), `exit-retry` (deux
+refus puis la sortie acceptée : le noyau démarre). Les six scénarios de
+refus du noyau (`corrupt-kernel`, `lowhalf-segment`, `wx-segment`,
+`la57`, `no-nx`, `outside-physmap`) attendent l'invite, envoient une
+touche et exigent le retour du menu. `gfx-blt` donne le mode pour
+`PixelBltOnly` : menu posé par `Blt`, avertissement « no screen for the
+kernel », le noyau démarre sans écran.
+
+## Limites connues (0.3.1)
+
+- Rien de ce qui suit le menu n'a été vu sur un vrai PC : étapes, erreur,
+  bandeau et refus de sortie ne sont prouvés que sous QEMU (OVMF). Un
+  micrologiciel qui arrête ses services au premier refus
+  d'`ExitBootServices` ne laisse que le bandeau, pas la ligne de console ;
+  sans tampon d'image (`PixelBltOnly`, pas de GOP), il n'y a pas de
+  bandeau, seulement la console.
+- Les lignes du chargement sont en anglais sur la console du
+  micrologiciel (sa police n'a pas forcément d'accents ; `Démarrage de
+  Silex...` perd le sien si elle le refuse) ; le bandeau est en français.
+- Après une erreur, le chargeur ne rend plus la main au micrologiciel :
+  l'option de démarrage suivante n'est plus essayée d'elle-même, il faut
+  la choisir dans le menu.
 
 - Écran de plus de 2 048 pixels de côté (2 560 × 1 600, 4K) : menu texte,
   le tampon arrière de `jaspe-boot` étant borné à 2 048 ; Galet ne change
@@ -284,8 +352,9 @@ retirées avant `apt-get update` (l'une d'elles avait répondu 403).
   redessiné en entier.
 - Titre et aide du menu graphique en français seulement (ceux de
   `jaspe-boot`) ; le menu texte reste en anglais.
-- Thème choisi à la construction seulement ; sur un écran de PC réel, le
-  menu graphique n'a été vu que sous QEMU (OVMF, VGA standard en BGR).
+- Thème choisi à la construction seulement. Le menu graphique de 0.3.0 a
+  été vu sur un portable réel (affichage et chaînage) ; les captures
+  comparées viennent de QEMU (OVMF, VGA standard en BGR).
 - Les scénarios graphiques démarrent une construction de test : elle ne
   diffère du chargeur de version que par les lignes `gfx: …` de la trace.
 

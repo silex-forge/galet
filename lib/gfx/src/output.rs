@@ -30,6 +30,65 @@ pub enum PixelKind {
     BltOnly,
 }
 
+impl PixelKind {
+    /// Format d'un mode `PixelBitMask` de masques `red`, `green`, `blue` :
+    /// huit bits par couleur rangés comme l'un des deux formats directs
+    /// (rouge ou bleu dans l'octet de poids faible), c'est ce format ; tout
+    /// autre rangement reste [`PixelKind::BitMask`], que ni le menu ni le
+    /// noyau ne savent écrire.
+    #[must_use]
+    pub const fn from_masks(red: u32, green: u32, blue: u32) -> Self {
+        match (red, green, blue) {
+            (0x0000_00FF, 0x0000_FF00, 0x00FF_0000) => Self::Rgb,
+            (0x00FF_0000, 0x0000_FF00, 0x0000_00FF) => Self::Bgr,
+            _ => Self::BitMask,
+        }
+    }
+}
+
+/// Pourquoi le noyau ne reçoit aucun tampon d'image ([`kernel_screen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoKernelScreen {
+    /// `PixelBltOnly` : le micrologiciel ne donne aucun tampon d'image.
+    BltOnly,
+    /// `PixelBitMask` aux masques qui ne sont ni RGB ni BGR sur huit bits.
+    BitMask,
+    /// Tampon d'image annoncé trop petit pour son mode, ou mode vide.
+    TooSmall,
+}
+
+impl NoKernelScreen {
+    /// La raison, telle que le chargeur l'affiche.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BltOnly => "the firmware gives no framebuffer (Blt only)",
+            Self::BitMask => "unsupported pixel masks",
+            Self::TooSmall => "framebuffer smaller than its mode",
+        }
+    }
+}
+
+/// Ce que le chargeur dit de l'écran au noyau : le format direct du mode
+/// si le noyau peut y écrire (tampon d'image qui contient tout le mode, en
+/// RGB ou BGR sur huit bits), sinon la raison pour laquelle il démarre
+/// sans écran — à afficher avant le saut, jamais passée sous silence.
+///
+/// # Errors
+/// [`NoKernelScreen`] : le noyau reçoit un tampon d'image vide.
+pub fn kernel_screen(mode: &Mode) -> Result<GopFormat, NoKernelScreen> {
+    let format = match mode.kind {
+        PixelKind::Rgb => GopFormat::Rgbx,
+        PixelKind::Bgr => GopFormat::Bgrx,
+        PixelKind::BitMask => return Err(NoKernelScreen::BitMask),
+        PixelKind::BltOnly => return Err(NoKernelScreen::BltOnly),
+    };
+    if mode.width == 0 || mode.height == 0 || !framebuffer_fits(mode) {
+        return Err(NoKernelScreen::TooSmall);
+    }
+    Ok(format)
+}
+
 /// Mode courant du GOP, tel que le micrologiciel le décrit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -252,5 +311,75 @@ mod tests {
             ..m
         };
         assert_eq!(arena_bytes(&absurd, Output::Blt), None);
+    }
+
+    #[test]
+    fn bit_masks_laid_out_as_a_direct_format_are_that_format() {
+        assert_eq!(
+            PixelKind::from_masks(0xFF, 0xFF00, 0xFF_0000),
+            PixelKind::Rgb
+        );
+        assert_eq!(
+            PixelKind::from_masks(0xFF_0000, 0xFF00, 0xFF),
+            PixelKind::Bgr
+        );
+        for masks in [
+            (0, 0, 0),
+            (0xF800, 0x07E0, 0x001F),
+            (0x3FF0_0000, 0x000F_FC00, 0x3FF),
+            (0xFF, 0xFF00, 0xFF00_0000),
+            (0xFF_0000, 0xFF00, 0xFE),
+            (0xFF, 0xFF, 0xFF),
+        ] {
+            assert_eq!(
+                PixelKind::from_masks(masks.0, masks.1, masks.2),
+                PixelKind::BitMask,
+                "{masks:x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_kernel_gets_a_screen_only_when_it_can_write_to_it() {
+        let mode = |kind, framebuffer_bytes| Mode {
+            width: 1280,
+            height: 800,
+            stride: 1280,
+            kind,
+            framebuffer_bytes,
+        };
+        let full = 1280 * 800 * 4;
+        assert_eq!(
+            kernel_screen(&mode(PixelKind::Rgb, full)),
+            Ok(GopFormat::Rgbx)
+        );
+        assert_eq!(
+            kernel_screen(&mode(PixelKind::Bgr, full)),
+            Ok(GopFormat::Bgrx)
+        );
+        assert_eq!(
+            kernel_screen(&mode(PixelKind::BltOnly, 0)),
+            Err(NoKernelScreen::BltOnly)
+        );
+        assert_eq!(
+            kernel_screen(&mode(PixelKind::BitMask, full)),
+            Err(NoKernelScreen::BitMask)
+        );
+        assert_eq!(
+            kernel_screen(&mode(PixelKind::Bgr, full - 4)),
+            Err(NoKernelScreen::TooSmall)
+        );
+        let empty = Mode {
+            width: 0,
+            ..mode(PixelKind::Bgr, full)
+        };
+        assert_eq!(kernel_screen(&empty), Err(NoKernelScreen::TooSmall));
+        for reason in [
+            NoKernelScreen::BltOnly,
+            NoKernelScreen::BitMask,
+            NoKernelScreen::TooSmall,
+        ] {
+            assert!(reason.as_str().is_ascii() && !reason.as_str().is_empty());
+        }
     }
 }

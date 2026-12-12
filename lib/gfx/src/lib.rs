@@ -12,6 +12,7 @@
 
 mod menu;
 mod output;
+mod plain;
 
 pub use jaspe_boot::{Action, BootError, BootIcon, GopFormat};
 pub use jaspe_geom::Rect;
@@ -20,6 +21,7 @@ pub use menu::{
     entry_icon, entry_icons, fingerprint, silex_label,
 };
 pub use output::{
-    MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, Output, PixelKind, TextReason, UI_BYTES, arena_bytes,
-    choose_output, framebuffer_fits,
+    MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,
+    arena_bytes, choose_output, framebuffer_fits, kernel_screen,
 };
+pub use plain::{BAND_BACKGROUND, BAND_TEXT, Surface, error_band};

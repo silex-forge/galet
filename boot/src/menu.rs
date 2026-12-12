@@ -6,6 +6,7 @@
 //! UEFI. Une entrée illisible est ignorée : le menu ne bloque jamais Silex.
 
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
 use galet_bootmenu::{
@@ -27,6 +28,7 @@ use uefi::runtime::{self, VariableVendor};
 use uefi::{CStr16, Handle, Status, cstr16, system};
 
 use crate::chainload;
+use crate::console;
 use crate::gfx;
 use crate::trace::trace;
 
@@ -46,6 +48,10 @@ const SLOTS: usize = MAX_OTHER_ENTRIES + 1;
 /// (qu'utilise aussi l'autre système lancé) : les emplacements de
 /// [`MAX_ENTRY_BYTES`] octets, puis le chemin développé d'un lancement.
 const STORAGE_BYTES: usize = SLOTS * MAX_ENTRY_BYTES + chainload::EXPANDED_PATH_MAX;
+
+/// Vrai dès que le menu graphique a cédé la place au menu texte : il le
+/// reste jusqu'à la fin, même au retour d'une erreur du chargement.
+static TEXT_ONLY: AtomicBool = AtomicBool::new(false);
 
 /// Attente de la fonctionnalité `selftest-early-keys` avant le premier
 /// affichage du menu.
@@ -117,27 +123,35 @@ impl<'d> Entries<'d> {
 /// Affiche le menu s'il existe d'autres systèmes et lance ceux choisis ;
 /// revient quand Silex est choisi (aussitôt, sans menu, s'il est seul ou
 /// si la mémoire des entrées ne peut être allouée).
-pub fn run(version: &str) {
+pub fn run(version: &str, back: Option<usize>) {
     let mut own_path = [0; FILE_PATH_MAX];
     let mut own_partition = [0; OWN_PARTITION_MAX];
     let own = own_image(&mut own_path, &mut own_partition);
     let _ = with_pool_buffer(STORAGE_BYTES, |storage| {
         let (data, expanded) = storage.split_at_mut(SLOTS * MAX_ENTRY_BYTES);
-        show(&mut Entries::new(data), expanded, &own, version);
+        show(&mut Entries::new(data), expanded, &own, version, back);
     });
 }
 
 /// Lit les entrées dans `entries` et, s'il y en a, affiche le menu
 /// jusqu'au choix de Silex ; `expanded` reçoit le chemin développé de
 /// chaque lancement.
-fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, version: &str) {
+fn show(
+    entries: &mut Entries<'_>,
+    expanded: &mut [u8],
+    own: &OwnImage<'_>,
+    version: &str,
+    back: Option<usize>,
+) {
     read_entries(own, entries);
-    if entries.kept.shown == 0 {
+    // Silex seul : pas de menu, sauf au retour d'une erreur du chargement
+    // (`back`), où il est montré sans compte à rebours.
+    if entries.kept.shown == 0 && back.is_none() {
         return;
     }
     // Entrées trop grandes : signalées avec le menu seulement, juste avant
     // lui (`KeptEntries::skipped_reports`).
-    system::with_stdout(|out| {
+    console::with_out(|out| {
         for entry in entries.kept.skipped_reports() {
             let _ = writeln!(out, "{entry}");
         }
@@ -166,9 +180,12 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
     let labels = labels.get(..count).unwrap_or_default();
     // Menu graphique tant qu'il fonctionne ; après un repli, texte jusqu'à
     // la fin (sans GOP, mode refusé, échec, ou Échap : console de secours).
-    let mut graphics = true;
-    let mut menu = Menu::new(count, MENU_TIMEOUT_TICKS);
-    let mut tried = None;
+    let mut graphics = !TEXT_ONLY.load(Ordering::Relaxed);
+    let mut tried = back.filter(|&index| index < count);
+    let mut menu = tried.map_or_else(
+        || Menu::new(count, MENU_TIMEOUT_TICKS),
+        |index| Menu::after_launch(count, index),
+    );
     loop {
         let choice = if graphics {
             let (default, seconds) = tried.map_or((0, TIMEOUT_SECONDS), |t| (t, 0));
@@ -176,8 +193,9 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
                 gfx::Outcome::Boot(index) => index,
                 gfx::Outcome::Text(reason, selected) => {
                     graphics = false;
+                    TEXT_ONLY.store(true, Ordering::Relaxed);
                     trace!("text menu ({})", reason.as_str());
-                    menu = text_menu_after(reason, count, selected.or(tried));
+                    menu = text_menu_after(reason, count, selected.or(tried), back.is_some());
                     choose(&mut menu, entries, version)
                 }
             }
@@ -188,7 +206,7 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
             return;
         };
         let launch = chainload::start(&option, expanded);
-        system::with_stdout(|out| {
+        console::with_out(|out| {
             if launch.resets_console() {
                 // Mode, curseur laissés par l'image : état par défaut,
                 // écran effacé. La réinitialisation d'EDK2 ne remet que le
@@ -209,14 +227,20 @@ fn show(entries: &mut Entries<'_>, expanded: &mut [u8], own: &OwnImage<'_>, vers
 
 /// Menu texte qui prend la suite du menu graphique : console effacée (le
 /// menu graphique occupait l'écran) ; sans compte à rebours si une touche
-/// l'avait arrêté (Échap) ou après un lancement, sinon le menu de départ.
-fn text_menu_after(reason: TextReason, count: usize, selected: Option<usize>) -> Menu {
+/// l'avait arrêté (Échap), après un lancement ou au retour d'une erreur du
+/// chargement (`stopped`), sinon le menu de départ.
+fn text_menu_after(
+    reason: TextReason,
+    count: usize,
+    selected: Option<usize>,
+    stopped: bool,
+) -> Menu {
     let shown = !matches!(
         reason,
         TextReason::NoGop | TextReason::BitMask | TextReason::TooSmall | TextReason::TooLarge
     );
     if shown {
-        system::with_stdout(|out| {
+        console::with_out(|out| {
             let _ = out.reset(false);
             let _ = out.set_color(Color::LightGray, Color::Black);
             let _ = out.enable_cursor(true);
@@ -224,7 +248,7 @@ fn text_menu_after(reason: TextReason, count: usize, selected: Option<usize>) ->
     }
     match (reason, selected) {
         (TextReason::Console, Some(index)) => Menu::after_launch(count, index),
-        (_, Some(index)) if index > 0 => Menu::after_launch(count, index),
+        (_, Some(index)) if index > 0 || stopped => Menu::after_launch(count, index),
         _ => Menu::new(count, MENU_TIMEOUT_TICKS),
     }
 }
@@ -383,7 +407,7 @@ fn choose(menu: &mut Menu, entries: &Entries<'_>, version: &str) -> usize {
         if discards_pending_keys(shown) {
             discard_pending_keys();
         }
-        system::with_stdout(|out| {
+        console::with_out(|out| {
             let _ = match redraw(shown, view) {
                 Redraw::Nothing => Ok(()),
                 Redraw::Countdown => render_countdown(out, menu),

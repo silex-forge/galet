@@ -6,6 +6,9 @@
 
 use alloc::vec::Vec;
 
+use crate::console;
+use crate::heap;
+use crate::trace::trace;
 use galet_bootmenu::{Event, RawKey};
 use galet_gfx::{
     Action, GfxMenu, GopFormat, Mode, Output, PixelKind, Rect, TextReason, Theme, arena_bytes,
@@ -13,10 +16,6 @@ use galet_gfx::{
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::console::gop::{self, BltOp, BltPixel, BltRegion, GraphicsOutput};
-use uefi::system;
-
-use crate::heap;
-use crate::trace::trace;
 
 /// Thème choisi à la construction.
 const THEME: Theme = if cfg!(feature = "theme-light") {
@@ -42,13 +41,12 @@ pub fn run(labels: &[&str], default: usize, seconds: u32) -> Outcome {
     let Some(mut gop) = open_gop() else {
         return Outcome::Text(TextReason::NoGop, None);
     };
-    let mode = mode_of(&mut gop);
+    let (mode, _) = mode_of(&mut gop);
     trace!(
         "mode {}x{} stride {} {:?} framebuffer {} bytes",
         mode.width, mode.height, mode.stride, mode.kind, mode.framebuffer_bytes
     );
     let output = match choose_output(Some(&mode)) {
-        Ok(_) if cfg!(feature = "selftest-gfx-blt") => Output::Blt,
         Ok(output) => output,
         Err(reason) => return Outcome::Text(reason, None),
     };
@@ -93,22 +91,43 @@ fn open_gop() -> Option<ScopedProtocol<GraphicsOutput>> {
     .ok()
 }
 
-/// Mode courant du GOP (jamais changé : le noyau reçoit le même).
-fn mode_of(gop: &mut GraphicsOutput) -> Mode {
+/// Mode courant du GOP (jamais changé : le noyau reçoit le même) et
+/// adresse de son tampon d'image (0 : aucun). Un mode `PixelBitMask` aux
+/// masques d'un format direct est ce format. Le tampon d'un mode
+/// `PixelBltOnly` n'est jamais demandé : `frame_buffer` de la crate `uefi`
+/// paniquerait.
+fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
     let info = gop.current_mode_info();
     let (width, height) = info.resolution();
-    Mode {
+    let kind = match info.pixel_format() {
+        _ if cfg!(feature = "selftest-gfx-blt") => PixelKind::BltOnly,
+        gop::PixelFormat::Rgb => PixelKind::Rgb,
+        gop::PixelFormat::Bgr => PixelKind::Bgr,
+        gop::PixelFormat::Bitmask => info.pixel_bitmask().map_or(PixelKind::BitMask, |m| {
+            PixelKind::from_masks(m.red, m.green, m.blue)
+        }),
+        gop::PixelFormat::BltOnly => PixelKind::BltOnly,
+    };
+    let (framebuffer_bytes, addr) = if kind == PixelKind::BltOnly {
+        (0, 0)
+    } else {
+        let mut framebuffer = gop.frame_buffer();
+        (framebuffer.size(), framebuffer.as_mut_ptr() as u64)
+    };
+    let mode = Mode {
         width,
         height,
         stride: info.stride(),
-        kind: match info.pixel_format() {
-            gop::PixelFormat::Rgb => PixelKind::Rgb,
-            gop::PixelFormat::Bgr => PixelKind::Bgr,
-            gop::PixelFormat::Bitmask => PixelKind::BitMask,
-            gop::PixelFormat::BltOnly => PixelKind::BltOnly,
-        },
-        framebuffer_bytes: gop.frame_buffer().size(),
-    }
+        kind,
+        framebuffer_bytes,
+    };
+    (mode, addr)
+}
+
+/// Mode courant du GOP et adresse de son tampon d'image, pour ce que le
+/// noyau reçoit de l'écran ; `None` sans GOP.
+pub fn current_mode() -> Option<(Mode, u64)> {
+    Some(mode_of(&mut *open_gop()?))
 }
 
 /// Le menu, de sa construction au choix ; l'interface et le tampon du
@@ -141,7 +160,7 @@ fn session(
         frames: 0,
     };
     // Ni curseur clignotant ni touche frappée avant le menu.
-    system::with_stdout(|out| {
+    console::with_out(|out| {
         let _ = out.enable_cursor(false);
     });
     crate::menu::discard_pending_keys();

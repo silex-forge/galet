@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod chainload;
+mod console;
 mod gfx;
 mod handoff;
 mod heap;
@@ -20,7 +21,7 @@ mod trace;
 use core::convert::Infallible;
 use core::fmt;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use basalte_boot_info::{
     BOOT_INFO_MAGIC, BOOT_INFO_UTC, BOOT_INFO_VERSION, BootInfo, EfiTime, FramebufferInfo,
@@ -28,12 +29,12 @@ use basalte_boot_info::{
 };
 use basalte_elf::{ElfError, ElfFile};
 use basalte_paging::{KernelRanges, MapError, MapFailure, Mapper};
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
-use uefi::proto::console::gop::{self, GraphicsOutput};
+use galet_gfx::{GopFormat, kernel_screen};
 use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
-use uefi::{Status, entry, println};
+use uefi::{Status, cstr16, entry};
 
+use console::{Text, say};
 use memory::{IdentityTables, LoadGuard, UefiFrames};
 
 /// Échec du chargement ; affiché `boot: error: <texte>`.
@@ -94,20 +95,48 @@ static TEST_BUILD: [u8; 29] = *b"GALET-TEST-BUILD: test loader";
 /// TSC lu à l'entrée du chargeur (trace du temps jusqu'au menu).
 pub static START_TSC: AtomicU64 = AtomicU64::new(0);
 
+/// Invite affichée sous une erreur du chargement : l'erreur reste à
+/// l'écran jusqu'à une touche, qui ramène au menu.
+const RETURN_PROMPT: &str = "Press any key to return to the menu";
+
 #[entry]
 fn main() -> Status {
     START_TSC.store(handoff::read_tsc(), Ordering::Relaxed);
-    menu::run(env!("CARGO_PKG_VERSION"));
-    let held_before = cfg!(feature = "selftest").then(memory::held_pages);
-    match boot() {
-        Ok(never) => match never {},
-        Err(err) => {
-            println!("boot: error: {err}");
-            if let Some(before) = held_before {
-                report_freed(before, memory::held_pages());
-            }
-            Status::LOAD_ERROR
+    // Entrée choisie au retour d'une erreur : le menu est alors montré
+    // même si Silex est seul, sans compte à rebours.
+    let mut back = None;
+    loop {
+        menu::run(env!("CARGO_PKG_VERSION"), back);
+        let held_before = cfg!(feature = "selftest").then(memory::held_pages);
+        // Le menu graphique occupait l'écran : la suite s'écrit en texte,
+        // sur la console du micrologiciel, en mode graphique comme en texte.
+        console::clear();
+        say!("{}", headline());
+        let err = match boot() {
+            Ok(never) => match never {},
+            Err(err) => err,
+        };
+        say!("boot: error: {err}");
+        if let Some(before) = held_before {
+            report_freed(before, memory::held_pages());
         }
+        // Les touches frappées pendant le chargement ne valent pas réponse :
+        // jetées avant l'invite, pas après (la réponse peut la suivre de près).
+        menu::discard_pending_keys();
+        say!("{RETURN_PROMPT}");
+        console::wait_key();
+        back = Some(0);
+    }
+}
+
+/// Première ligne après le choix de Silex ; sans accent si la console du
+/// micrologiciel ne sait pas l'écrire.
+fn headline() -> &'static str {
+    let accents = console::with_out(|out| out.test_string(cstr16!("\u{e9}")).unwrap_or(false));
+    if accents == Some(true) {
+        "D\u{e9}marrage de Silex..."
+    } else {
+        "Demarrage de Silex..."
     }
 }
 
@@ -117,7 +146,7 @@ fn main() -> Status {
 /// `boot: LEAKED <n> pages` ou `boot: OVERFREED <n> pages` (voir
 /// `basalte_boot_info::freed_verdict`).
 fn report_freed(before: Option<u64>, after: Option<u64>) {
-    println!("{}", freed_verdict(before, after));
+    say!("{}", freed_verdict(before, after));
 }
 
 /// Séquence complète ; ne revient qu'en cas d'échec.
@@ -126,12 +155,20 @@ fn boot() -> Result<Infallible, BootError> {
     if !handoff::cpu_supports_no_execute() {
         return Err(BootError::NoExecuteUnsupported);
     }
+    // L'écran d'abord : le bandeau d'erreur en dépend, et ce que le noyau
+    // en recevra est dit avant tout le reste.
+    let framebuffer = kernel_framebuffer();
+    if cfg!(feature = "selftest-panic") {
+        panic!("selftest: deliberate panic");
+    }
+    say!("boot: reading {}", basalte_boot_info::KERNEL_PATH);
     let file = load::read_kernel_file()?;
     // Noyau compilé avec une fonctionnalité de test (autotests, appels de
     // développement) : annoncé, jamais celui d'une archive de `dist`.
     if basalte_boot_info::is_test_build(file.bytes()) {
-        println!("boot: test kernel");
+        say!("boot: test kernel");
     }
+    say!("boot: loading the kernel ({} bytes)", file.bytes().len());
     let elf = ElfFile::parse(file.bytes()).map_err(BootError::Elf)?;
 
     // Déclaré avant le `Mapper` : détruit après lui, il rend toutes les
@@ -154,7 +191,12 @@ fn boot() -> Result<Infallible, BootError> {
     drop(file);
     // Avant la projection physique : ses pages y sont, comme toute
     // mémoire `LOADER_DATA` sous `LOADER_ALLOCATION_MAX`.
+    say!("boot: reading {}", basalte_boot_info::BOOT_IMAGE_PATH);
     let boot_image = load::read_boot_image()?;
+    if boot_image.is_none() {
+        say!("boot: warning: no boot image, the kernel will stop without init");
+    }
+    say!("boot: mapping memory");
     memory::map_stack(&mut mapper, &mut guard)?;
     let physical_memory = memory::physical_memory()?;
     // Pages du noyau, et l'image de démarrage en lecture seule : son alias
@@ -169,16 +211,18 @@ fn boot() -> Result<Infallible, BootError> {
     memory::map_physical_memory(&mut mapper, &physical_memory, aliases.as_slice())?;
     memory::check_stack_guard_unmapped(&mut mapper)?;
 
-    let framebuffer = framebuffer();
     let rsdp = rsdp();
+    say!("boot: measuring the clock");
     let tsc_hz = handoff::measured_tsc_hz();
     let cpuid_tsc_hz = handoff::cpuid_tsc_hz();
     let handoff = memory::allocate_handoff_area(&mut guard)?;
     handoff.check_mapped(&mut mapper)?;
+    let final_map = memory::allocate_final_map(&mut guard)?;
     // Le `Mapper` ne sert plus : ses tables sont relues une dernière fois.
     memory::check_reachable_by_kernel(&mut tables, root, &physical_memory, aliases.as_slice())?;
 
-    // Plus aucun échec possible : tout ce qui a été alloué revient au noyau.
+    // Plus aucun échec qui rende la main : tout ce qui a été alloué revient
+    // au noyau.
     guard.keep();
     let (image_phys, boot_image_len) = boot_image.map_or((0, 0), load::KernelFile::keep);
     // Image annoncée sur une page `Loader` du noyau (scénarios
@@ -196,16 +240,37 @@ fn boot() -> Result<Infallible, BootError> {
     } else {
         PHYS_OFFSET + image_phys
     };
+    // Dernière ligne écrite par la console : elle reste à l'écran après
+    // la sortie. Sans bandeau rouge au-dessus d'elle, le saut a eu lieu,
+    // et ce qui suit à l'écran est écrit par le noyau.
+    say!("boot: leaving the firmware, starting the kernel");
     // Heure UTC juste avant la sortie, TSC aussitôt après la lecture.
     let utc = utc_now();
     let utc_tsc = handoff::read_tsc();
+    console::leave_firmware();
     // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
-    // (ni affichage, ni allocation) ; la carte rendue est lue tout de suite.
-    let map = unsafe { boot::exit_boot_services(None) };
+    // (ni console, ni allocation : `leave_firmware` fait taire la console) ;
+    // la carte rendue est lue tout de suite.
+    let map = match unsafe { final_map.exit_boot_services() } {
+        Ok(map) => map,
+        Err(refused) => exit_refused(refused),
+    };
+    console::firmware_left();
+    #[cfg(feature = "test-build")]
+    handoff::com1_write(
+        Text::<64>::of(format_args!(
+            "gfx: firmware left at attempt {}\r\n",
+            map.attempt
+        ))
+        .as_bytes(),
+    );
+    if cfg!(feature = "selftest-panic-late") {
+        panic!("selftest: deliberate late panic");
+    }
     // Une région `Usable` qui en chevauche une autre est rognée : la
     // région non utilisable gagne (le noyau vérifie l'absence de
     // chevauchement à son entrée).
-    let regions = handoff.clip_usable(handoff.fill_regions(&map));
+    let regions = handoff.clip_usable(handoff.fill_regions(map.regions()));
     // La projection a été décidée sur une carte antérieure : une région
     // devenue mémoire vive depuis (mémoire « non acceptée » acceptée à la
     // sortie, par exemple) n'y est pas ; le noyau la reçoit `Reserved`.
@@ -256,9 +321,35 @@ fn utc_now() -> Option<(u64, u32)> {
     })
 }
 
-/// Tampon d'affichage du GOP ; tout à zéro s'il est absent ou sans pixels
-/// directement adressables.
-fn framebuffer() -> FramebufferInfo {
+/// Le micrologiciel a refusé de passer la main : plus aucun service de
+/// démarrage n'est sûr, rien à rendre ni menu où revenir. Le refus est
+/// écrit en bandeau dans le tampon d'image (et, au mieux, sur la console),
+/// puis le chargeur s'arrête, message à l'écran.
+fn exit_refused(refused: memory::ExitRefused) -> ! {
+    let detail = Text::<128>::of(format_args!(
+        "ExitBootServices refus\u{e9} {} fois, dernier statut {:#x}.",
+        memory::EXIT_ATTEMPTS,
+        refused.status
+    ));
+    console::last_words(
+        &[
+            "Galet : le micrologiciel n'a pas pass\u{e9} la main au noyau.",
+            detail.as_str(),
+            "\u{c9}teignez la machine par son bouton d'alimentation.",
+        ],
+        format_args!(
+            "boot: error: firmware refused to exit boot services {} times (status {:#x}); power the machine off",
+            memory::EXIT_ATTEMPTS,
+            refused.status
+        ),
+    );
+    handoff::halt()
+}
+
+/// Ce que le noyau reçoit de l'écran : le tampon d'image du mode courant
+/// du GOP s'il peut y écrire (`galet_gfx::kernel_screen`), retenu aussi
+/// pour le bandeau d'erreur ; sinon un tampon vide, et la raison affichée.
+fn kernel_framebuffer() -> FramebufferInfo {
     let absent = FramebufferInfo {
         addr: 0,
         width: 0,
@@ -266,38 +357,48 @@ fn framebuffer() -> FramebufferInfo {
         stride: 0,
         format: PixelFormat::Rgb,
     };
-    let Ok(handle) = boot::get_handle_for_protocol::<GraphicsOutput>() else {
+    console::forget_screen();
+    let Some((mode, addr)) = gfx::current_mode() else {
+        say!("boot: no screen for the kernel: no graphics output");
         return absent;
     };
-    // SAFETY: ouverture non exclusive (`GetProtocol`), sans déconnecter le
-    // pilote de la console ; le protocole n'est utilisé que pour lire le mode
-    // courant, avant la sortie des services de démarrage.
-    let opened = unsafe {
-        boot::open_protocol::<GraphicsOutput>(
-            OpenProtocolParams {
-                handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    };
-    let Ok(mut gop) = opened else {
-        return absent;
-    };
-    let mode = gop.current_mode_info();
-    let format = match mode.pixel_format() {
-        gop::PixelFormat::Rgb => PixelFormat::Rgb,
-        gop::PixelFormat::Bgr => PixelFormat::Bgr,
-        _ => return absent,
-    };
-    let (width, height) = mode.resolution();
-    FramebufferInfo {
-        addr: gop.frame_buffer().as_mut_ptr() as u64,
-        width: u32::try_from(width).unwrap_or(0),
-        height: u32::try_from(height).unwrap_or(0),
-        stride: u32::try_from(mode.stride()).unwrap_or(0),
-        format,
+    let sides = (
+        u32::try_from(mode.width),
+        u32::try_from(mode.height),
+        u32::try_from(mode.stride),
+    );
+    match (kernel_screen(&mode), sides) {
+        (Ok(format), (Ok(width), Ok(height), Ok(stride))) if addr != 0 => {
+            console::remember_screen(
+                addr,
+                mode.framebuffer_bytes,
+                (mode.width, mode.height, mode.stride),
+                format,
+            );
+            let (name, format) = match format {
+                GopFormat::Rgbx => ("RGB", PixelFormat::Rgb),
+                GopFormat::Bgrx => ("BGR", PixelFormat::Bgr),
+            };
+            say!("boot: screen: {width}x{height} {name}");
+            FramebufferInfo {
+                addr,
+                width,
+                height,
+                stride,
+                format,
+            }
+        }
+        (Err(reason), _) => {
+            say!(
+                "boot: warning: no screen for the kernel: {}",
+                reason.as_str()
+            );
+            absent
+        }
+        _ => {
+            say!("boot: warning: no screen for the kernel: mode out of range");
+            absent
+        }
     }
 }
 
@@ -311,9 +412,27 @@ fn rsdp() -> u64 {
     })
 }
 
-/// Aucun chemin du chargeur ne panique volontairement : en dernier recours,
-/// arrêt du processeur (la console n'est peut-être plus utilisable).
+/// Aucun chemin du chargeur ne panique volontairement. Si cela arrive
+/// (défaut du chargeur, d'une crate, allocation refusée), la panique est
+/// dite — bandeau rouge dans le tampon d'image, ligne sur la console tant
+/// qu'elle existe — puis le processeur est arrêté, message à l'écran.
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo) -> ! {
+    static PANICKING: AtomicBool = AtomicBool::new(false);
+    // Une panique pendant l'affichage d'une panique : arrêt sans un mot.
+    if !PANICKING.swap(true, Ordering::Relaxed) {
+        let message = Text::<256>::of(format_args!("{}", info.message()));
+        let place = info.location().map_or_else(Text::<128>::new, |at| {
+            Text::of(format_args!("{}:{}", at.file(), at.line()))
+        });
+        console::last_words(
+            &[
+                "Galet : panique du chargeur, machine arr\u{ea}t\u{e9}e.",
+                message.as_str(),
+                place.as_str(),
+            ],
+            format_args!("boot: panic: {} at {}", message.as_str(), place.as_str()),
+        );
+    }
     handoff::halt()
 }
