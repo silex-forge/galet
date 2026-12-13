@@ -6,6 +6,10 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.4.6 — 2026-12-13 · « Le tampon réservé a des voisines »
+
+- **Fonctionnalité d'essai `selftest-reserved-framebuffer`** : la région `FirmwareReserved` commence seize pages avant le tampon d'image annoncé (elle le suivait seulement de seize pages en 0.4.5). Le banc de Basalte peut ainsi exiger que la page d'avant le tampon, comme celle d'après, reste refusée : une mutation du noyau qui ouvrait la page d'avant survivait. Constructions de test seulement ; chargeur livré inchangé.
+
 ## 0.4.5 — 2026-12-13 · « Un tampon d'image en mémoire réservée, pour le banc du noyau »
 
 - **Contexte** : sur un portable réel le noyau démarre désormais en entier avec la 0.4.4, mais refuse le tampon d'écran au bureau : le micrologiciel y range le tampon du GOP dans une plage `EfiReservedMemoryType` de la carte (mémoire prise à la mémoire vive pour le processeur graphique intégré), alors que sous QEMU il est dans un trou de la carte. Le défaut et son correctif sont dans Basalte ; Galet fournit de quoi le reproduire.

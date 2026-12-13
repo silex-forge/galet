@@ -339,15 +339,18 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // région non utilisable gagne (le noyau vérifie l'absence de
     // chevauchement à son entrée).
     let owned = memory::owned_regions();
-    // Banc de test : le tampon d'image annoncé au noyau, et seize pages
-    // après lui, déclarés `FirmwareReserved` (une seule région).
+    // Banc de test : le tampon d'image annoncé au noyau, seize pages avant
+    // lui et seize pages après, déclarés `FirmwareReserved` (une seule
+    // région).
     #[cfg(feature = "selftest-reserved-framebuffer")]
-    let reserved_screen = (framebuffer.addr != 0).then(|| basalte_boot_info::MemoryRegion {
-        start: framebuffer.addr,
-        page_count: (u64::from(framebuffer.stride) * u64::from(framebuffer.height) * 4)
-            .div_ceil(4096)
-            + 16,
-        kind: basalte_boot_info::MemoryKind::FirmwareReserved,
+    let reserved_screen = (framebuffer.addr != 0).then(|| {
+        let start = framebuffer.addr.saturating_sub(16 * 4096);
+        let bytes = u64::from(framebuffer.stride) * u64::from(framebuffer.height) * 4;
+        basalte_boot_info::MemoryRegion {
+            start,
+            page_count: (framebuffer.addr - start) / 4096 + bytes.div_ceil(4096) + 16,
+            kind: basalte_boot_info::MemoryKind::FirmwareReserved,
+        }
     });
     #[cfg(not(feature = "selftest-reserved-framebuffer"))]
     let reserved_screen: Option<basalte_boot_info::MemoryRegion> = None;

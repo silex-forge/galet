@@ -95,7 +95,8 @@ selftest-exit-refused = ["test-build"]
 # tampon pour ses propres écritures.
 selftest-high-framebuffer = ["test-build"]
 # Tampon d'image annoncé au noyau placé dans une région `FirmwareReserved`
-# de la carte transmise (le tampon et seize pages après lui), comme la
+# de la carte transmise (le tampon, seize pages avant lui et seize pages
+# après), comme la
 # mémoire qu'un processeur graphique intégré prend à la mémoire vive et que
 # le micrologiciel déclare `EfiReservedMemoryType` sur du matériel réel ;
 # sous QEMU le tampon est dans un trou de la carte (scénario
