@@ -132,6 +132,8 @@ jobs:
 
       - name: qemu-test
         run: cargo run --locked --target-dir target -p xtask -- step qemu-test </dev/null
+      - name: qemu-test-tcg
+        run: cargo run --locked --target-dir target -p xtask -- step qemu-test-tcg </dev/null
 
       # Le seul scénario lent (environ 6 minutes, presque toutes à attendre),
       # que `check` ne lance pas.

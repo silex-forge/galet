@@ -1,4 +1,4 @@
-# Manuel de Galet (0.4.0)
+# Manuel de Galet (0.4.1)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -23,7 +23,11 @@ redémarrage, Galet écrit ce que le noyau avait dit dans le fichier
 `\silex\dmesg.log` de la clé ou du disque de démarrage (le précédent
 est gardé dans `\silex\dmesg.old`) : ce fichier se lit depuis n'importe
 quel système. Si la mémoire de la machine ne survit pas au redémarrage,
-le fichier n'est pas écrit ; rien d'autre n'est perdu.
+le fichier n'est pas écrit ; rien d'autre n'est perdu. Galet relit le
+fichier qu'il vient d'écrire : s'il ne retrouve pas exactement le journal
+vérifié, il le supprime et l'écrit à l'écran (`dmesg: warning: … NOT
+written … read back differs, file removed`) — un `dmesg.log` présent est
+un journal exact.
 
 ### Menu graphique (par défaut)
 
@@ -95,8 +99,13 @@ ce qui s'affiche ensuite vient du noyau.
   l'ancien devient `\silex\dmesg.old`. Lignes `dmesg: …` (voir le
   README) : `no previous kernel log` est l'état normal après une mise
   sous tension. Le volume doit être inscriptible ; sinon `dmesg: warning:
-  … NOT written`, sans autre conséquence.
-- **Taille** : 253 440 octets en 0.4.0 (245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
+  … NOT written`, sans autre conséquence. Depuis 0.4.1 le fichier écrit
+  est relu et comparé octet pour octet au journal vérifié ; différent ou
+  illisible, il est supprimé (`read back differs, file removed`,
+  `cannot read the file back, file removed`, `no memory to read the file
+  back, file removed`) et le journal reste en mémoire pour le démarrage
+  suivant du chargeur.
+- **Taille** : 254 464 octets en 0.4.1 (253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
   icônes pèsent 4 608 octets) ; plafond de 327 680 octets
   (320 Kio) vérifié par `cargo xtask size`, `check`, la CI et `dist`.

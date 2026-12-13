@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.4.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.4.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; le journal du noyau du démarrage
@@ -111,7 +111,11 @@ l'en-tête, bornes de chaque champ, somme du texte) ; rien de ce que la
 région contient ne dimensionne une allocation ni ne désigne une adresse.
 Intègre, le texte (65 472 octets au plus) est écrit dans
 `\silex\dmesg.log` sur le volume de démarrage, l'ancien fichier gardé
-sous `\silex\dmesg.old`, puis l'en-tête est effacé. Une ligne le dit,
+sous `\silex\dmesg.old`. Le fichier fermé est ensuite **relu et comparé
+octet pour octet** au texte vérifié (depuis 0.4.1) : s'il diffère, s'il
+ne se relit pas ou si la mémoire manque pour le relire, il est supprimé
+et la ligne `NOT written` le dit — jamais un `dmesg.log` dont le contenu
+n'est pas prouvé. Écrit et relu, l'en-tête est effacé. Une ligne le dit,
 avant le menu et de nouveau après le choix de Silex :
 
 | Ligne | Sens |
@@ -119,7 +123,7 @@ avant le menu et de nouveau après le choix de Silex :
 | `dmesg: no previous kernel log` | région réservée, rien à retrouver |
 | `dmesg: previous kernel log (N bytes[, M older bytes lost][, PANIC][, reached rest]) written to \silex\dmesg.log` | journal intègre, écrit |
 | `dmesg: warning: previous kernel log refused: <raison>` | région corrompue : rien n'est écrit, l'en-tête est effacé |
-| `dmesg: warning: previous kernel log (N bytes) NOT written to \silex\dmesg.log: <étape>` | écriture impossible : le démarrage continue, le journal reste dans la région |
+| `dmesg: warning: previous kernel log (N bytes) NOT written to \silex\dmesg.log: <étape>` | écriture impossible, ou fichier relu différent du journal vérifié (`read back differs, file removed`) : aucun `dmesg.log` faux n'est laissé, le démarrage continue, le journal reste dans la région |
 | `dmesg: warning: no memory kept for the kernel log` | aucune région : le noyau s'en passe |
 
 La région est transmise au noyau sous le genre `PreservedLog`, hors de la
@@ -272,7 +276,7 @@ son avis sont recopiés dans `LICENSE-ICONPARK` et `NOTICE-ICONPARK`
 parcourt l'arbre des dépendances de tout l'espace de travail —
 normales, de construction et de développement — pour l'hôte et pour la
 cible UEFI, et échoue sur toute crate `-sys`, `cc`, `cmake`, `bindgen`
-ou `pkg-config` (aujourd'hui : 39 crates, aucune).
+ou `pkg-config` (aujourd'hui : 41 crates, aucune).
 
 ### Mettre à jour la révision de Jaspe
 
@@ -302,8 +306,8 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu`, `miri-gfx`, `miri-heap` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test` ; exigée avant chaque commit |
-| `cargo xtask test [--jobs <n>] [--slow\|--list\|<scénario>…]` | scénarios QEMU |
+| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu`, `miri-gfx`, `miri-heap` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test`, `qemu-test-tcg` (les scénarios qui relisent le volume, de nouveau, sans KVM) ; exigée avant chaque commit |
+| `cargo xtask test [--jobs <n>] [--slow\|--list\|--volume-tcg\|<scénario>…]` | scénarios QEMU ; `--volume-tcg` : ceux qui relisent le volume après l'exécution, QEMU émulé (TCG) même si KVM est offert |
 | `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU (menu graphique) |
 | `cargo xtask step <étape>` | une seule étape de `check`, avec ses résultats attendus (ce que lance la CI) |
 | `cargo xtask no-c` | aucune crate de code C dans les dépendances, hôte et cible UEFI |
@@ -311,9 +315,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 38 scénarios QEMU (39 scénarios en tout, dont
+`cargo xtask test` lance 39 scénarios QEMU (40 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-27 variantes compilées du chargeur et de testos.
+28 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -341,15 +345,18 @@ clippy, un `test result: ok.` par exécutable de test (tests de l'hôte,
 Miri), les lignes de taille et de `no-c`, autant de scénarios réussis
 qu'annoncés ; sinon la porte échoue (sortie gardée, bornée à 64 Mio).
 
-**Menu texte** (les 26 autres, sans carte graphique : `-vga none`, donc
+**Menu texte** (les autres, sans carte graphique : `-vga none`, donc
 sans GOP, le menu texte est lu sur la série) : menu et compte à rebours,
 flèches, touches frappées trop tôt, chaînage vers testos (formes courte,
 complète et réduite au fichier, sans options, volume déconnecté), retour
 au menu, lancement manqué, `BootOrder` de plus de 128 entrées, entrées de
 Silex cachées, plus de sept systèmes, Silex seul (`silex-alone`), l'entrée
 de diagnostic (`diagnostic` : le drapeau lu dans le `BootInfo`), le
-journal préservé (`dmesg-recovered`, `dmesg-rotated`, `dmesg-corrupt` :
-deux démarrages enchaînés par un redémarrage à chaud), et les refus du chargeur (noyau
+journal préservé (`dmesg-recovered`, `dmesg-rotated`, `dmesg-corrupt`,
+`dmesg-unverified` — un octet du fichier faussé avant sa relecture, le
+fichier est supprimé et le refus dit : deux démarrages enchaînés par un
+redémarrage à chaud, sur une **image FAT** écrite et relue par le banc,
+voir plus bas), et les refus du chargeur (noyau
 invalide, segment dans la moitié basse ou inscriptible et exécutable,
 pagination à 5 niveaux, processeur sans NX, table du noyau hors de la
 projection physique), chacun avec la mémoire rendue au micrologiciel.
@@ -385,7 +392,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.4.0)
+## Limites connues (0.4.1)
 
 - **Journal préservé, au mieux.** La région est de la mémoire vive : elle
   ne survit ni à une coupure d'alimentation ni à un micrologiciel qui
@@ -396,11 +403,20 @@ suite et Silex démarre.
   suivant, le journal n'est pas retrouvé (`dmesg: no previous kernel
   log`), jamais lu de travers. Un volume de démarrage en lecture seule
   donne `dmesg: warning: … NOT written` et le démarrage continue.
-- Le disque FAT que QEMU tire d'un dossier ne reporte pas sur l'hôte la
-  nouvelle taille d'un fichier qui existait : le banc lit `dmesg.log`
-  créé (`dmesg-recovered`) et `dmesg.old` créé (`dmesg-rotated`), jamais
-  un fichier remplacé. La rotation complète a été vue sur une image FAT
-  réelle (mtools), hors du banc.
+- **Le disque FAT que QEMU tire d'un dossier (`fat:rw:`, vvfat) ment à
+  l'hôte sur ce que l'invité écrit.** Avec l'OVMF d'Ubuntu 24.04 (celui
+  de la CI), le `dmesg.log` créé par le chargeur recevait sur l'hôte les
+  55 premiers octets de la dernière grappe de `boot.img`, alors que
+  l'invité relisait le bon contenu et qu'une image FAT réelle le portait
+  (défaut de la CI de la 0.4.0, reproduit en local avec QEMU 11.1 ;
+  l'OVMF d'Arch n'y tombe pas). Depuis 0.4.1 les scénarios qui relisent le
+  volume démarrent sur une image FAT de 64 Mio sans table de partitions
+  (`xtask/src/fatimg.rs`, crate `fatfs`, Rust seul) et y relisent les
+  fichiers, remplacés compris ; les autres scénarios, qui n'écrivent
+  rien, gardent le dossier.
+- La relecture de `dmesg.log` passe par le pilote FAT du micrologiciel :
+  elle prouve ce que le micrologiciel rend du volume, pas ce que le
+  support a gravé (un cache du pilote peut répondre).
 - Le scénario `diagnostic` prouve le drapeau transmis ; le redémarrage du
   noyau en diagnostic n'est pas dans le banc tant que le noyau épinglé
   est Basalte 0.6.15 (il vient avec 0.6.20) : il a été vu à la main avec

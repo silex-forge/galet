@@ -137,11 +137,15 @@ pub struct EspFile {
     pub content: Option<&'static str>,
 }
 
-/// Vérifie les fichiers `expected` de l'ESP `esp` après l'exécution.
-pub fn verify_esp(esp: &std::path::Path, expected: &[EspFile]) -> Result<(), String> {
+/// Vérifie les fichiers `expected` de l'ESP après l'exécution ; `read` rend
+/// le contenu d'un fichier du volume, `None` s'il n'existe pas. Un volume
+/// illisible est un échec, jamais un fichier absent.
+pub fn verify_esp(
+    read: impl Fn(&str) -> Result<Option<Vec<u8>>, String>,
+    expected: &[EspFile],
+) -> Result<(), String> {
     for file in expected {
-        let found = std::fs::read(esp.join(file.path)).ok();
-        match (file.content, found) {
+        match (file.content, read(file.path)?) {
             (None, None) => {}
             (None, Some(_)) => return Err(format!("fichier inattendu sur l'ESP : {}", file.path)),
             (Some(_), None) => return Err(format!("fichier absent de l'ESP : {}", file.path)),
@@ -964,6 +968,7 @@ fn listed_scenarios() -> Vec<Scenario> {
         dmesg_recovered(),
         dmesg_rotated(),
         dmesg_corrupt(),
+        dmesg_unverified(),
         Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
@@ -1427,10 +1432,8 @@ fn dmesg_recovered() -> Scenario {
 
 /// Rotation : un `dmesg.log` plus ancien est d'abord copié dans
 /// `dmesg.old`, puis le fichier est recréé vide et reçoit le journal
-/// retrouvé. Le disque FAT que QEMU tire d'un dossier (`fat:rw:`) ne
-/// reporte pas sur l'hôte la nouvelle taille d'un fichier qui existait :
-/// `dmesg.old`, créé, est lu sur l'hôte ; que `dmesg.log` est recréé vide
-/// est lu dans l'invité.
+/// retrouvé. Les deux fichiers sont relus dans l'image de l'ESP ; que
+/// `dmesg.log` est recréé vide est lu dans l'invité.
 fn dmesg_rotated() -> Scenario {
     Scenario {
         expects: vec![
@@ -1446,10 +1449,16 @@ fn dmesg_rotated() -> Scenario {
         display: Display::NoGop,
         reboots: true,
         esp_before: &[("silex/dmesg.log", OLDER_LOG)],
-        esp_after: &[EspFile {
-            path: "silex/dmesg.old",
-            content: Some(OLDER_LOG),
-        }],
+        esp_after: &[
+            EspFile {
+                path: "silex/dmesg.old",
+                content: Some(OLDER_LOG),
+            },
+            EspFile {
+                path: "silex/dmesg.log",
+                content: Some(SELFTEST_LOG),
+            },
+        ],
         ..gfx_base(
             "dmesg-rotated",
             "un dmesg.log plus ancien est gardé sous dmesg.old avant l'écriture du journal retrouvé",
@@ -1483,6 +1492,51 @@ fn dmesg_corrupt() -> Scenario {
             &["selftest-dmesg-corrupt"],
         )
     }
+}
+
+/// Fichier relu différent de ce qui a été écrit (un octet faussé par la
+/// construction de test avant la relecture) : le chargeur le voit, supprime
+/// le fichier, le dit, et Silex démarre ; le journal plus ancien reste sous
+/// `dmesg.old`.
+fn dmesg_unverified() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(SEEDED),
+            contains(&unverified()),
+            contains(MENU_TITLE),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", ") written to"],
+        testos: None,
+        max_count: &[(SEEDED, 1), (MENU_TITLE, 1)],
+        display: Display::NoGop,
+        reboots: true,
+        esp_before: &[("silex/dmesg.log", OLDER_LOG)],
+        esp_after: &[
+            EspFile {
+                path: "silex/dmesg.log",
+                content: None,
+            },
+            EspFile {
+                path: "silex/dmesg.old",
+                content: Some(OLDER_LOG),
+            },
+        ],
+        ..gfx_base(
+            "dmesg-unverified",
+            "dmesg.log relu différent du journal vérifié : fichier supprimé, dit à l'écran, Silex démarre",
+            &["selftest-dmesg-readback"],
+        )
+    }
+}
+
+/// Ligne du chargeur quand le fichier relu diffère du journal semé.
+fn unverified() -> String {
+    LogReport::NotWritten {
+        bytes: SELFTEST_LOG.len(),
+        step: "read back differs, file removed",
+    }
+    .to_string()
 }
 
 /// Journal d'un démarrage plus ancien, posé sur l'ESP avant le scénario
@@ -1833,8 +1887,8 @@ mod tests {
 
     /// Les nombres de scénarios et de variantes écrits dans le README et le
     /// guide de l'administrateur viennent d'une seule source, `scenarios()`
-    /// (27 constructions littérales, 5 par `fault_scenario`, 4 par
-    /// `testos_started`, 3 par `reconnect` : 39 en tout dont 1 lent) :
+    /// (28 constructions littérales, 5 par `fault_scenario`, 4 par
+    /// `testos_started`, 3 par `reconnect` : 40 en tout dont 1 lent) :
     /// un scénario ajouté sans mettre les documents à jour fait échouer ce
     /// test.
     #[test]
@@ -1873,14 +1927,21 @@ mod tests {
     fn the_esp_is_checked_file_by_file() {
         let dir = crate::build::scratch_dir("esp-check");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("silex")).unwrap();
-        std::fs::write(dir.join("silex/a"), "text").unwrap();
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.join("silex")).unwrap();
+        std::fs::write(tree.join("silex/a"), "text").unwrap();
+        let image = dir.join("esp.img");
+        crate::fatimg::build(&tree, &image).unwrap();
+        let read = |path: &str| crate::fatimg::read(&image, path).map_err(|e| e.to_string());
         let file = |path, content| EspFile { path, content };
-        assert!(verify_esp(&dir, &[file("silex/a", Some("text"))]).is_ok());
-        assert!(verify_esp(&dir, &[file("silex/b", None)]).is_ok());
-        assert!(verify_esp(&dir, &[file("silex/a", Some("other"))]).is_err());
-        assert!(verify_esp(&dir, &[file("silex/a", None)]).is_err());
-        assert!(verify_esp(&dir, &[file("silex/b", Some("text"))]).is_err());
+        assert!(verify_esp(read, &[file("silex/a", Some("text"))]).is_ok());
+        assert!(verify_esp(read, &[file("silex/b", None)]).is_ok());
+        assert!(verify_esp(read, &[file("silex/a", Some("other"))]).is_err());
+        assert!(verify_esp(read, &[file("silex/a", None)]).is_err());
+        assert!(verify_esp(read, &[file("silex/b", Some("text"))]).is_err());
+        // Volume illisible : un échec, même pour un fichier attendu absent.
+        let unreadable = |_: &str| Err("volume illisible".to_string());
+        assert!(verify_esp(unreadable, &[file("silex/b", None)]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2051,7 +2112,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 16);
+        assert_eq!(count(Package::Boot), 17);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2124,6 +2185,7 @@ mod tests {
                 "dmesg-recovered",
                 "dmesg-rotated",
                 "dmesg-corrupt",
+                "dmesg-unverified",
                 "watchdog",
             ]
         );
@@ -2520,6 +2582,7 @@ mod tests {
                 "gfx-no-memory" => &["selftest-gfx-no-memory"],
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],
                 "dmesg-corrupt" => &["selftest-dmesg-corrupt"],
+                "dmesg-unverified" => &["selftest-dmesg-readback"],
                 "gfx-light" => &["test-build", "theme-light"],
                 "gfx-blt" => &["selftest-gfx-blt"],
                 "error-screen" => &["test-build"],

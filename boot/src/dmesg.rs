@@ -5,7 +5,8 @@
 //! démarrage précédent, le vérifie comme des octets hostiles
 //! (`dmesg::parse` : signature, version, bornes, deux sommes) et, intègre,
 //! l'écrit dans `\silex\dmesg.log` avant que le noyau ne réutilise la
-//! région. Rien de ce que la région contient ne pilote une allocation ni
+//! région, puis relit le fichier fermé et le compare au texte vérifié : un
+//! fichier qui diffère, ou qui ne se relit pas, est supprimé et dit. Rien de ce que la région contient ne pilote une allocation ni
 //! une adresse : seuls les octets que `parse` a bornés sont écrits, 65 472
 //! au plus.
 
@@ -109,17 +110,90 @@ const fn reason(refusal: LogError) -> &'static str {
 
 /// Écrit le texte du journal vérifié dans `DMESG_PATH`, sur le volume du
 /// chargeur, après avoir gardé le fichier précédent sous `DMESG_OLD_PATH`
-/// (rotation simple, au mieux) ; l'étape en échec sinon.
+/// (rotation simple, au mieux) ; l'étape en échec sinon. Après tout échec
+/// le fichier est supprimé : mieux vaut aucun journal qu'un journal
+/// tronqué ou faux.
 fn write_log(log: &Log<'_>) -> Result<(), &'static str> {
     let mut fs = boot::get_image_file_system(boot::image_handle()).map_err(|_| "no boot volume")?;
     let mut volume = fs
         .open_volume()
         .map_err(|_| "cannot open the boot volume")?;
     rotate(&mut volume);
-    let mut file = create(&mut volume, DMESG_PATH).ok_or("cannot create the file")?;
+    let stored = store(&mut volume, log);
+    if stored.is_err()
+        && let Some(wrong) = open(&mut volume, DMESG_PATH, FileMode::ReadWrite)
+    {
+        let _ = wrong.delete();
+    }
+    stored
+}
+
+/// Crée `DMESG_PATH`, y écrit le texte de `log`, puis relit le fichier
+/// fermé et le compare octet pour octet au texte ; l'étape en échec sinon.
+fn store(volume: &mut Directory, log: &Log<'_>) -> Result<(), &'static str> {
+    let mut file = create(volume, DMESG_PATH).ok_or("cannot create the file")?;
     file.write(log.first).map_err(|_| "write failed")?;
     file.write(log.second).map_err(|_| "write failed")?;
-    file.flush().map_err(|_| "flush failed")
+    file.flush().map_err(|_| "flush failed")?;
+    drop(file);
+    #[cfg(feature = "selftest-dmesg-readback")]
+    spoil(volume);
+    match with_pages(|buf| read(volume, DMESG_PATH, buf).map(|len| same(log, buf.get(..len)))) {
+        Some(Some(true)) => Ok(()),
+        Some(Some(false)) => Err("read back differs, file removed"),
+        Some(None) => Err("cannot read the file back, file removed"),
+        None => Err("no memory to read the file back, file removed"),
+    }
+}
+
+/// Vrai si `found`, relu du fichier, est exactement le texte de `log`.
+fn same(log: &Log<'_>, found: Option<&[u8]>) -> bool {
+    found
+        .and_then(|found| found.split_at_checked(log.first.len()))
+        .is_some_and(|(first, second)| first == log.first && second == log.second)
+}
+
+/// Fonctionnalité `selftest-dmesg-readback` : fausse un octet du fichier
+/// qui vient d'être écrit, comme le ferait un volume défaillant ; la
+/// relecture doit le voir.
+#[cfg(feature = "selftest-dmesg-readback")]
+fn spoil(volume: &mut Directory) {
+    if let Some(mut file) = open(volume, DMESG_PATH, FileMode::ReadWrite) {
+        let _ = file.set_position(7);
+        let _ = file.write(b"?");
+        let _ = file.flush();
+    }
+}
+
+/// Prête à `f` un tampon de `PRESERVED_LOG_BYTES` octets (plus que le plus
+/// long texte : un fichier trop long se voit), pages rendues aussitôt ;
+/// `None` si le micrologiciel les refuse.
+fn with_pages<R>(f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+    let pages =
+        boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, PAGES).ok()?;
+    // SAFETY: `PAGES` pages allouées à l'instant, à cette fonction seule
+    // jusqu'à `free_pages` ; tout octet est un `u8` valide.
+    let buf = unsafe { core::slice::from_raw_parts_mut(pages.as_ptr(), PRESERVED_LOG_BYTES) };
+    let result = f(buf);
+    // SAFETY: pages allouées plus haut ; la tranche `buf`, prêtée à `f`
+    // seule, n'est plus utilisée.
+    let _ = unsafe { boot::free_pages(pages, PAGES) };
+    Some(result)
+}
+
+/// Lit le fichier `path` dans `buf`, au plus `buf.len()` octets ; le nombre
+/// d'octets lus, `None` si le fichier ne s'ouvre pas ou si une lecture
+/// échoue.
+fn read(volume: &mut Directory, path: &str, buf: &mut [u8]) -> Option<usize> {
+    let mut file = open(volume, path, FileMode::Read)?;
+    let mut len = 0;
+    while let Some(room) = buf.get_mut(len..).filter(|room| !room.is_empty()) {
+        match file.read(room).ok()? {
+            0 => break,
+            read => len += read.min(room.len()),
+        }
+    }
+    Some(len)
 }
 
 /// Ouvre le fichier `path` de `volume`, s'il existe et en est un.
@@ -153,31 +227,15 @@ fn create(volume: &mut Directory, path: &str) -> Option<RegularFile> {
 /// `PRESERVED_LOG_BYTES` octets, par un tampon de pages rendu aussitôt.
 /// Tout échec laisse simplement l'ancien journal sans copie.
 fn rotate(volume: &mut Directory) {
-    let Some(mut current) = open(volume, DMESG_PATH, FileMode::Read) else {
-        return;
-    };
-    let Ok(pages) = boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, PAGES)
-    else {
-        return;
-    };
-    // SAFETY: `PAGES` pages allouées à l'instant, à cette fonction seule
-    // jusqu'à `free_pages` ; tout octet est un `u8` valide.
-    let buf = unsafe { core::slice::from_raw_parts_mut(pages.as_ptr(), PRESERVED_LOG_BYTES) };
-    let mut len = 0;
-    while let Some(room) = buf.get_mut(len..).filter(|room| !room.is_empty()) {
-        match current.read(room) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => len += read.min(room.len()),
+    with_pages(|buf| {
+        let Some(len) = read(volume, DMESG_PATH, buf) else {
+            return;
+        };
+        if let (Some(old), Some(mut copy)) = (buf.get(..len), create(volume, DMESG_OLD_PATH)) {
+            let _ = copy.write(old);
+            let _ = copy.flush();
         }
-    }
-    drop(current);
-    if let (Some(old), Some(mut copy)) = (buf.get(..len), create(volume, DMESG_OLD_PATH)) {
-        let _ = copy.write(old);
-        let _ = copy.flush();
-    }
-    // SAFETY: pages allouées plus haut, plus aucune tranche ne les emprunte
-    // (`buf` et `old` ne sont plus utilisés).
-    let _ = unsafe { boot::free_pages(pages, PAGES) };
+    });
 }
 
 /// Fonctionnalité `selftest-dmesg-seed` : écrit dans la région un journal

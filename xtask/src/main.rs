@@ -5,6 +5,7 @@
 mod build;
 mod check;
 mod env;
+mod fatimg;
 mod git;
 #[cfg(test)]
 mod memmap;
@@ -204,6 +205,7 @@ fn qemu_command(
         .vga(machine.display == Display::Vga)
         .kvm(kvm_enabled(settings))
         .reboots(machine.reboots)
+        .esp_image(esp.is_file())
         .memory_mib(machine.memory_mib)
         .cpu_flags(machine.cpu_flags)
         .monitor(monitor);
@@ -338,9 +340,11 @@ enum TestRequest {
     List,
     /// Exécuter ces scénarios, comptés rendus dans cet ordre, avec `jobs`
     /// tâches au plus (`--jobs`) ; `None` : `GALET_TEST_JOBS` ou le défaut.
+    /// `tcg` : QEMU émulé même si KVM est offert (`--volume-tcg`).
     Run {
         selected: Vec<Scenario>,
         jobs: Option<usize>,
+        tcg: bool,
     },
 }
 
@@ -361,18 +365,38 @@ fn test_request(args: &[String], all: Vec<Scenario>) -> Result<TestRequest, Stri
         }
         _ => (None, args),
     };
-    let run = |selected| Ok(TestRequest::Run { selected, jobs });
+    let run = |selected| {
+        Ok(TestRequest::Run {
+            selected,
+            jobs,
+            tcg: false,
+        })
+    };
     match args {
         [] => return run(all.into_iter().filter(|s| !s.slow).collect()),
         [flag] if flag == "--slow" => return run(all),
         [flag] if flag == "--list" && jobs.is_none() => return Ok(TestRequest::List),
+        // Les scénarios qui relisent le volume après l'exécution, sans
+        // KVM : ce que le chargeur écrit sur le disque est éprouvé aussi
+        // sur la machine émulée de la CI hébergée.
+        [flag] if flag == "--volume-tcg" => {
+            return Ok(TestRequest::Run {
+                selected: all
+                    .into_iter()
+                    .filter(|s| !s.esp_after.is_empty())
+                    .collect(),
+                jobs,
+                tcg: true,
+            });
+        }
         _ => {}
     }
     if let Some(option) = args.iter().find(|a| a.starts_with('-')) {
         return Err(format!(
-            "option de test refusée : « {option} » (seules --slow ou --list, \
-             employées seules, sont admises, --slow éventuellement après \
-             --jobs <n> ; sinon des noms de scénarios)"
+            "option de test refusée : « {option} » (seules --slow, --list ou \
+             --volume-tcg, employées seules, sont admises, --slow et \
+             --volume-tcg éventuellement après --jobs <n> ; sinon des noms \
+             de scénarios)"
         ));
     }
     let mut selected: Vec<Scenario> = Vec::new();
@@ -509,10 +533,17 @@ fn run_scenario(
     for (path, content) in scenario.esp_before {
         fs::write(esp.join(path), content).map_err(|e| format!("ESP, {path} : {e}"))?;
     }
+    // Un scénario qui relit l'ESP démarre sur un fichier image : le disque
+    // que QEMU tire d'un dossier ne rend pas fidèlement à l'hôte ce que
+    // l'invité écrit (`fatimg`).
+    let image_of_esp = (!scenario.esp_after.is_empty()).then(|| esp_dir.with_extension("img"));
+    if let Some(image) = &image_of_esp {
+        fatimg::build(&esp, image).map_err(|e| format!("image de l'ESP : {e}"))?;
+    }
     let cmd = qemu_command(
         settings,
         &firmware,
-        &esp,
+        image_of_esp.as_deref().unwrap_or(&esp),
         true,
         scenario.uses_monitor(),
         Machine::of(scenario, scenario.display),
@@ -542,7 +573,13 @@ fn run_scenario(
             let version = galet_bootmenu::kernel_version(kernel).unwrap_or_default();
             screen::verify(scenario, version)
         })
-        .and_then(|()| scenario::verify_esp(&esp, scenario.esp_after))
+        .and_then(|()| match &image_of_esp {
+            Some(image) => scenario::verify_esp(
+                |path| fatimg::read(image, path).map_err(|e| format!("ESP, {path} : {e}")),
+                scenario.esp_after,
+            ),
+            None => Ok(()),
+        })
         .map_err(|reason| failure_report(&reason, end, &output, timeout))?;
     // Mesures du menu graphique (constructions de test) : temps jusqu'à la
     // première image, pic de l'arène.
@@ -565,7 +602,11 @@ fn test(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Ok(TestRequest::Run { selected, jobs }) => test_scenarios(&selected, jobs),
+        Ok(TestRequest::Run {
+            selected,
+            jobs,
+            tcg,
+        }) => test_scenarios(&selected, jobs, tcg),
         Err(err) => report(Err(err)),
     }
 }
@@ -584,12 +625,16 @@ fn scenario_line(name: &str, result: &Result<(), String>, elapsed: Duration) -> 
 /// Exécute `selected` sans s'arrêter au premier échec, `jobs` scénarios
 /// au plus en même temps (`--jobs`, sinon `GALET_TEST_JOBS`, sinon
 /// `parallel::default_jobs`), les scénarios `serial` seuls ; une ligne par
-/// scénario, dans l'ordre de `selected`.
-fn test_scenarios(selected: &[Scenario], jobs: Option<usize>) -> ExitCode {
+/// scénario, dans l'ordre de `selected`. `tcg` impose l'émulation, comme
+/// `GALET_NO_KVM=1`.
+fn test_scenarios(selected: &[Scenario], jobs: Option<usize>, tcg: bool) -> ExitCode {
     // Toutes les variables `GALET_*` d'abord : une valeur refusée arrête
     // tout avant de compiler.
     let settings = match env::process_qemu_settings(true) {
-        Ok(settings) => settings,
+        Ok(settings) => QemuSettings {
+            tcg_forced: settings.tcg_forced || tcg,
+            ..settings
+        },
         Err(err) => {
             eprintln!("erreur : {err}");
             return ExitCode::FAILURE;
@@ -1023,6 +1068,38 @@ mod tests {
             names(&["--jobs", "2", "menu-default", "la57"]),
             ["menu-default", "la57"]
         );
+    }
+
+    #[test]
+    fn volume_tcg_selects_the_scenarios_that_read_the_volume_and_forces_emulation() {
+        let request = |raw: &[&str]| test_request(&args(raw), scenarios()).unwrap();
+        let TestRequest::Run {
+            selected,
+            jobs,
+            tcg,
+        } = request(&["--jobs", "2", "--volume-tcg"])
+        else {
+            panic!("pas une exécution");
+        };
+        assert!(tcg);
+        assert_eq!(jobs, Some(2));
+        assert_eq!(
+            selected.iter().map(|s| s.name).collect::<Vec<_>>(),
+            [
+                "dmesg-recovered",
+                "dmesg-rotated",
+                "dmesg-corrupt",
+                "dmesg-unverified"
+            ]
+        );
+        // Partout ailleurs, KVM s'il est offert.
+        for plain in [&[][..], &["--slow"], &["dmesg-recovered"]] {
+            assert!(matches!(
+                request(plain),
+                TestRequest::Run { tcg: false, .. }
+            ));
+        }
+        assert!(test_request(&args(&["--volume-tcg", "la57"]), scenarios()).is_err());
     }
 
     #[test]

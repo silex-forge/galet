@@ -46,6 +46,7 @@ pub struct QemuCommand {
     monitor: bool,
     vga: bool,
     reboots: bool,
+    esp_image: bool,
 }
 
 impl QemuCommand {
@@ -61,7 +62,15 @@ impl QemuCommand {
             monitor: false,
             vga: true,
             reboots: false,
+            esp_image: false,
         }
+    }
+
+    /// Vrai : l'ESP donnée est un fichier image, vrai disque ; sinon un
+    /// dossier, que QEMU présente en disque FAT (`fat:rw:`).
+    pub fn esp_image(mut self, yes: bool) -> Self {
+        self.esp_image = yes;
+        self
     }
 
     /// Vrai : une réinitialisation de la machine la redémarre (pas de
@@ -143,7 +152,11 @@ impl QemuCommand {
             "-drive".to_string(),
             format!("if=pflash,format=raw,file={}", self.ovmf_vars_copy),
             "-drive".to_string(),
-            format!("format=raw,file=fat:rw:{}", self.esp_dir),
+            if self.esp_image {
+                format!("format=raw,file={}", self.esp_dir)
+            } else {
+                format!("format=raw,file=fat:rw:{}", self.esp_dir)
+            },
             "-serial".to_string(),
             if self.monitor { "mon:stdio" } else { "stdio" }.to_string(),
             "-device".to_string(),

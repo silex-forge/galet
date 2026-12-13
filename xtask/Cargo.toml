@@ -18,6 +18,9 @@ galet-bootmenu = { path = "../lib/bootmenu", features = ["testos"] }
 galet-gfx = { path = "../lib/gfx" }
 basalte-elf = { workspace = true }
 basalte-paging = { workspace = true }
+# Volume FAT écrit et relu sur l'hôte (Rust seul, sans horloge) : ESP en
+# fichier image des scénarios qui relisent le volume après l'exécution.
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 
 [lints]
 workspace = true

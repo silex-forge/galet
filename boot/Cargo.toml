@@ -81,6 +81,9 @@ selftest-gfx-no-memory = ["test-build"]
 # somme (scénario `dmesg-corrupt`).
 selftest-dmesg-seed = ["test-build"]
 selftest-dmesg-corrupt = ["test-build", "selftest-dmesg-seed"]
+# Un octet du fichier écrit est faussé avant sa relecture : le chargeur le
+# voit, supprime le fichier et le dit (scénario `dmesg-unverified`).
+selftest-dmesg-readback = ["test-build", "selftest-dmesg-seed"]
 selftest-panic = ["test-build"]
 selftest-panic-late = ["test-build"]
 selftest-exit-retry = ["test-build"]

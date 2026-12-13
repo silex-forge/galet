@@ -276,6 +276,19 @@ pub fn steps(lib_dirs: &[String], target_dir: &Path) -> Vec<Step> {
         )
         .expecting(Expect::EveryScenario),
     );
+    // Les scénarios qui relisent le volume, de nouveau, sans KVM : la CI
+    // hébergée émule (TCG), la machine du développeur non.
+    steps.push(
+        plain_step(
+            "qemu-test-tcg",
+            cargo_args(
+                &["run"],
+                target_dir,
+                &["-p", "xtask", "--", "test", "--volume-tcg"],
+            ),
+        )
+        .expecting(Expect::EveryScenario),
+    );
     steps
 }
 
@@ -353,11 +366,11 @@ pub fn run_one(args: &[String]) -> ExitCode {
     run_steps(&[step], present)
 }
 
-/// Vrai si `steps` lance QEMU (étape `qemu-test`) : les variables
+/// Vrai si `steps` lance QEMU (étapes `qemu-test…`) : les variables
 /// `GALET_*` sont alors validées avant la première étape, pas après des
 /// minutes de compilation.
 pub fn launches_qemu(steps: &[Step]) -> bool {
-    steps.iter().any(|step| step.name == "qemu-test")
+    steps.iter().any(|step| step.name.starts_with("qemu-test"))
 }
 
 /// Groupes d'étapes, par indices dans `steps` : les étapes d'un groupe
@@ -764,7 +777,8 @@ mod tests {
                     "clippy-boot",
                     "clippy-testos",
                     "size-boot",
-                    "qemu-test"
+                    "qemu-test",
+                    "qemu-test-tcg"
                 ],
                 vec!["miri-elf"],
                 vec!["miri-heap"],
@@ -1045,7 +1059,8 @@ mod tests {
                 "clippy-boot",
                 "clippy-testos",
                 "size-boot",
-                "qemu-test"
+                "qemu-test",
+                "qemu-test-tcg"
             ]
         );
     }
