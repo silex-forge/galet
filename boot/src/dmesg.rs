@@ -21,11 +21,6 @@ use uefi::proto::media::file::{Directory, File, FileAttribute, FileMode, Regular
 
 use crate::trace::trace;
 
-/// Type UEFI des pages de la région : propre au chargeur, pour que la
-/// carte finale les montre seules et que le noyau les reçoive
-/// `MemoryKind::PreservedLog` (`memory::region_of`).
-pub const PRESERVED_LOG_MEMORY: MemoryType = MemoryType::custom(0x8000_0001);
-
 /// Pages de la région.
 const PAGES: usize = dmesg::PRESERVED_LOG_PAGES as usize;
 
@@ -90,8 +85,15 @@ fn reserve() -> Option<NonNull<u8>> {
             LOADER_ALLOCATION_MAX,
         )?
     };
-    let region =
-        boot::allocate_pages(AllocateType::Address(address), PRESERVED_LOG_MEMORY, PAGES).ok()?;
+    // Type standard : la région est reconnue par son adresse, inscrite
+    // dans `memory`, et le noyau la reçoit `MemoryKind::PreservedLog`.
+    let region = boot::allocate_pages(
+        AllocateType::Address(address),
+        MemoryType::LOADER_DATA,
+        PAGES,
+    )
+    .ok()?;
+    crate::memory::own_preserved_log(address);
     trace!("preserved log region at {address:#x}");
     Some(region)
 }

@@ -87,6 +87,15 @@ ce qui s'affiche ensuite vient du noyau.
   est le dernier, le noyau tourne mais n'arrive pas à ouvrir l'écran.
   Bleu seul, sans texte (démarrage de diagnostic) : le noyau a ouvert
   l'écran et y écrit sans que rien n'arrive. Photographier l'écran entier.
+- **Arrêt au pavé jaune** (depuis 0.4.3) : regarder la **rangée de petits
+  pavés juste au-dessus**, quatre cases par tentative de sortie. Blanc :
+  le chargeur demande la carte mémoire au micrologiciel. Bleu : il l'a
+  reçue (magenta : le micrologiciel a rendu une erreur). Jaune : il
+  demande à quitter le micrologiciel. Rouge : le micrologiciel a refusé,
+  et la tentative suivante commence à droite. Si la dernière case est
+  blanche, le micrologiciel n'est pas revenu de la lecture de la carte ;
+  si elle est jaune, il n'est pas revenu de la demande de sortie. Seize
+  cases et un bandeau rouge : il a refusé quatre fois.
 - **En démarrage de diagnostic**, la ligne `boot: cpu: cr0 … mtrr …` donne
   l'état du processeur laissé par le micrologiciel, et `boot: screen:`
   l'adresse physique du tampon d'image : à joindre à tout rapport.

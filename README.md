@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.4.2 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.4.3 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; le journal du noyau du démarrage
@@ -160,6 +160,42 @@ d'image ; le dernier pavé visible dit où le démarrage s'est arrêté :
 | 6 | cyan | noyau entré (peint par le noyau, Basalte 0.7.11 et suivants) |
 | 7 | vert | tables du noyau (GDT, IDT) en place |
 | 8 | bleu | en diagnostic : écran ouvert par la console du noyau, peint après son texte |
+
+**Au-dessus des jalons : les pavés de la sortie** (depuis 0.4.3). Entre
+le jaune et l'orange, le chargeur appelle deux fois le micrologiciel par
+tentative (`GetMemoryMap`, puis `ExitBootServices`), quatre tentatives au
+plus. Chaque appel est encadré de petits pavés, écrits dans le tampon
+d'image sans le micrologiciel, dans une seconde rangée juste au-dessus de
+la première : quatre cases par tentative, de gauche à droite.
+
+| Case | Couleur | Ce qu'elle dit |
+|---|---|---|
+| 1 | blanc | `GetMemoryMap` va être appelé |
+| 2 | bleu | `GetMemoryMap` a rendu la carte (magenta : il a rendu une erreur, la tentative s'arrête là) |
+| 3 | jaune | `ExitBootServices` va être appelé |
+| 4 | rouge | `ExitBootServices` a refusé ; la tentative suivante commence à droite |
+
+Lecture d'un gel : dernière case blanche, le micrologiciel n'est pas
+revenu de `GetMemoryMap` ; dernière case jaune, il n'est pas revenu
+d'`ExitBootServices` ; seize cases et un bandeau rouge, il a refusé quatre
+fois. Le bandeau du refus est écrit **sans la console du micrologiciel**,
+qui n'est plus appelée dès la première tentative (la spécification UEFI
+ne permet alors plus que ces deux appels).
+
+**Aucun type de mémoire propre au chargeur** (depuis 0.4.3). Jusqu'à la
+0.4.2, Galet allouait les pages du noyau et la région du journal préservé
+avec des types de la plage réservée aux chargeurs (`0x8000_0000`,
+`0x8000_0001`). La spécification UEFI le permet, mais des micrologiciels
+du commerce se figent dans `ExitBootServices` devant un tel type, comparé
+comme un nombre signé (défaut décrit pour le cœur DXE d'EDK2,
+tianocore/edk2 nº 13451 ; même symptôme, « fige sur une machine réelle,
+passe sous QEMU », dans rust-osdev/uefi-rs nº 1375). Galet n'alloue plus
+qu'en `EfiLoaderData` et reconnaît ses propres régions par leur
+**adresse**, tenue dans une table du chargeur
+(`galet_bootmenu::split_owned`) : le noyau reçoit la même carte
+(`Kernel`, `PreservedLog`), le contrat de démarrage ne change pas. Les
+scénarios `handoff-marks` et `exit-retry` exigent qu'aucun descripteur de
+la carte finale ne porte un type de `0x7000_0000` ou plus.
 
 Le chargeur **projette le tampon d'image dans les tables du noyau** : des
 pages de 2 Mio inscriptibles et non exécutables à partir de
@@ -416,10 +452,14 @@ l'erreur s'écrit, reste, une touche ramène au menu graphique sans compte
 à rebours), `panic-shown` et `panic-late` (panique voulue avant et après
 la sortie des services de démarrage : la capture d'écran doit porter le
 bandeau rouge et son texte), `exit-refused` (clé faussée à chaque
-tentative : quatre refus, bandeau, aucun redémarrage), `exit-retry` (deux
-refus puis la sortie acceptée : le noyau démarre), `handoff-marks` (le
-chargeur s'arrête juste avant le saut, tables du noyau chargées : la
-capture doit porter ses cinq pavés, chacun plein de sa couleur, et le
+tentative : quatre refus, bandeau écrit sans la console du micrologiciel,
+les seize petits pavés des quatre tentatives à la capture, aucun
+redémarrage), `exit-retry` (deux refus puis la sortie acceptée : le noyau
+démarre ; aucun type de mémoire propre au chargeur dans la carte finale),
+`handoff-marks` (le chargeur s'arrête juste avant le saut, tables du
+noyau chargées : la capture doit porter ses cinq pavés, chacun plein de
+sa couleur, les trois petits pavés d'une sortie acceptée du premier coup,
+aucun type de mémoire propre au chargeur dans la carte finale, et le
 contrat annoncer la fenêtre du tampon d'image, `boot: flags 0x14`). Les six scénarios de
 refus du noyau (`corrupt-kernel`, `lowhalf-segment`, `wx-segment`,
 `la57`, `no-nx`, `outside-physmap`) attendent l'invite, envoient une
@@ -429,13 +469,17 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.4.2)
+## Limites connues (0.4.3)
 
-- **Jalons jamais vus sur matériel réel.** Les pavés du passage de relais
-  et la fenêtre du tampon d'image dans les tables du noyau sont prouvés
-  sous QEMU seulement. Le gel observé sur un portable réel après
-  `starting the kernel` (trois essais) n'a **pas** été reproduit ni
-  expliqué : les jalons servent à le situer au prochain essai.
+- **Cause du gel non prouvée.** Sur un portable réel, la 0.4.2 s'arrête
+  au pavé jaune : le micrologiciel ne revient pas de `GetMemoryMap` ou
+  d'`ExitBootServices`. Sous QEMU tout passe. La 0.4.3 retire ce qui est
+  la cause la plus probable à la lecture (les types de mémoire propres
+  au chargeur), mais rien ne le **prouve** tant que l'essai n'est pas
+  refait sur cette machine ; les petits pavés de la sortie diront, si le
+  gel demeure, lequel des deux appels ne revient pas. Le noyau n'a jamais
+  été atteint sur matériel réel : la fenêtre du tampon d'image dans ses
+  tables n'est prouvée que sous QEMU.
 
 - **Journal préservé, au mieux.** La région est de la mémoire vive : elle
   ne survit ni à une coupure d'alimentation ni à un micrologiciel qui

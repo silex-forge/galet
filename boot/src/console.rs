@@ -10,7 +10,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use galet_bootmenu::Event;
 use galet_gfx::{
-    GopFormat, MARK_COLOURS, ScreenWindow, Surface, error_band, handoff_mark, paint_mark,
+    ExitStep, GopFormat, MARK_COLOURS, ScreenWindow, Surface, error_band, handoff_mark,
+    paint_exit_mark, paint_mark,
 };
 
 use crate::handoff::KernelMark;
@@ -20,9 +21,6 @@ use uefi::proto::console::text::{Color, Output};
 /// plus aucun appel au micrologiciel n'est permis ensuite, hors
 /// `GetMemoryMap` et `ExitBootServices`.
 static LEAVING: AtomicBool = AtomicBool::new(false);
-/// Vrai une fois les services de démarrage quittés : la console du
-/// micrologiciel n'existe plus, y écrire planterait la machine.
-static LEFT: AtomicBool = AtomicBool::new(false);
 
 /// Tampon d'image retenu pour le bandeau : adresse (0 : aucun), octets,
 /// largeur, hauteur, pas, et vrai si le rouge est dans l'octet de poids
@@ -39,11 +37,6 @@ pub fn leave_firmware() {
     LEAVING.store(true, Ordering::Relaxed);
 }
 
-/// Les services de démarrage sont quittés.
-pub fn firmware_left() {
-    LEFT.store(true, Ordering::Relaxed);
-}
-
 /// Vrai tant que la console du micrologiciel peut être appelée.
 pub fn firmware_alive() -> bool {
     !LEAVING.load(Ordering::Relaxed)
@@ -53,16 +46,11 @@ pub fn firmware_alive() -> bool {
 /// de démarrage sont là ; sinon ne fait rien (là où
 /// `uefi::system::with_stdout` paniquerait).
 pub fn with_out<R>(f: impl FnOnce(&mut Output) -> R) -> Option<R> {
+    // Dès la première tentative de sortie, même refusée, la console du
+    // micrologiciel n'est plus appelée : la spécification UEFI ne permet
+    // alors plus que `GetMemoryMap` et `ExitBootServices` (les pilotes ont
+    // reçu l'avis de sortie), et un appel pourrait ne jamais revenir.
     if !firmware_alive() {
-        return None;
-    }
-    forced_out(f)
-}
-
-/// Comme [`with_out`], même pendant la sortie des services de démarrage
-/// (dernier recours d'un chargeur qui va s'arrêter) ; jamais après.
-fn forced_out<R>(f: impl FnOnce(&mut Output) -> R) -> Option<R> {
-    if LEFT.load(Ordering::Relaxed) {
         return None;
     }
     let table = uefi::table::system_table_raw()?;
@@ -197,10 +185,10 @@ pub fn forget_screen() {
     BAND_ADDR.store(0, Ordering::Relaxed);
 }
 
-/// Écrit `lines` en bandeau rouge en haut de l'écran, directement dans le
-/// tampon d'image retenu ; sans tampon, rien. Aucun appel au
-/// micrologiciel : utilisable après la sortie des services de démarrage.
-pub fn band(lines: &[&str]) {
+/// Prête à `f` le tampon d'image retenu et son format ; sans tampon,
+/// rien. Aucun appel au micrologiciel : utilisable pendant et après la
+/// sortie des services de démarrage.
+fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     let addr = BAND_ADDR.load(Ordering::Relaxed);
     let pixels = BAND_BYTES.load(Ordering::Relaxed) / 4;
     let base = addr as *mut u32;
@@ -227,37 +215,30 @@ pub fn band(lines: &[&str]) {
         BAND_HEIGHT.load(Ordering::Relaxed),
     );
     if let Some(mut surface) = surface {
-        error_band(&mut surface, format, lines);
+        f(&mut surface, format);
     }
 }
 
+/// Écrit `lines` en bandeau rouge en haut de l'écran, directement dans le
+/// tampon d'image retenu ; sans tampon, rien. Aucun appel au
+/// micrologiciel : utilisable après la sortie des services de démarrage.
+pub fn band(lines: &[&str]) {
+    with_screen(|surface, format| {
+        error_band(surface, format, lines);
+    });
+}
+
 /// Peint le jalon `step` du passage de relais (`galet_gfx::paint_mark`),
-/// directement dans le tampon d'image retenu, comme [`band`] : aucun appel
-/// au micrologiciel, utilisable après la sortie des services de démarrage.
+/// directement dans le tampon d'image retenu, comme [`band`].
 pub fn mark(step: usize) {
-    let addr = BAND_ADDR.load(Ordering::Relaxed);
-    let pixels = BAND_BYTES.load(Ordering::Relaxed) / 4;
-    let base = addr as *mut u32;
-    if addr == 0 || pixels == 0 || base.align_offset(4) != 0 {
-        return;
-    }
-    // SAFETY: comme `band` : tampon d'image du mode courant, projeté à
-    // l'identique jusqu'au saut, adresse non nulle et alignée, un seul fil.
-    let pixels = unsafe { core::slice::from_raw_parts_mut(base, pixels) };
-    let format = if BAND_RGB.load(Ordering::Relaxed) {
-        GopFormat::Rgbx
-    } else {
-        GopFormat::Bgrx
-    };
-    let surface = Surface::new(
-        pixels,
-        BAND_STRIDE.load(Ordering::Relaxed),
-        BAND_WIDTH.load(Ordering::Relaxed),
-        BAND_HEIGHT.load(Ordering::Relaxed),
-    );
-    if let Some(mut surface) = surface {
-        paint_mark(&mut surface, format, step);
-    }
+    with_screen(|surface, format| paint_mark(surface, format, step));
+}
+
+/// Peint le petit pavé de l'étape `step` de la tentative `attempt` de
+/// sortie des services de démarrage (`galet_gfx::paint_exit_mark`), comme
+/// [`mark`] : aucun appel au micrologiciel.
+pub fn exit_mark(attempt: usize, step: ExitStep) {
+    with_screen(|surface, format| paint_exit_mark(surface, format, attempt, step));
 }
 
 /// Jalon `step` tel que `enter_kernel` le peint par la fenêtre `window`
@@ -293,10 +274,11 @@ pub fn mark_through(window: &ScreenWindow, step: usize) -> Option<KernelMark> {
 }
 
 /// Derniers mots d'un chargeur qui s'arrête : `band` en bandeau rouge dans
-/// le tampon d'image, et `console` sur la console du micrologiciel si les
-/// services de démarrage ne sont pas quittés (au mieux pendant leur
-/// sortie : le chargeur s'arrête de toute façon). Dans les constructions
-/// de test, `console` part aussi sur COM1, par ses ports.
+/// le tampon d'image, d'abord et sans le micrologiciel ; puis `console`
+/// sur la console du micrologiciel, seulement si aucune sortie des
+/// services de démarrage n'a été tentée (après une tentative, même
+/// refusée, elle n'est plus appelée : voir [`with_out`]). Dans les
+/// constructions de test, `console` part aussi sur COM1, par ses ports.
 pub fn last_words(band_lines: &[&str], console: fmt::Arguments<'_>) {
     band(band_lines);
     #[cfg(feature = "test-build")]
@@ -304,7 +286,7 @@ pub fn last_words(band_lines: &[&str], console: fmt::Arguments<'_>) {
         let text = Text::<256>::of(format_args!("{console}\r\n"));
         crate::handoff::com1_write(text.as_bytes());
     }
-    forced_out(|out| {
+    with_out(|out| {
         let _ = out.write_fmt(console);
         let _ = out.write_str("\n");
     });

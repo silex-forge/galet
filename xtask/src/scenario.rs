@@ -197,6 +197,11 @@ pub struct Screen {
     /// droite de l'écran (`galet_gfx::handoff_mark`), et aucun de ceux du
     /// noyau ; le reste n'est pas comparé.
     pub marks: bool,
+    /// `Some(n)` : la capture doit montrer les petits pavés de la sortie
+    /// des services de démarrage (`galet_gfx::exit_mark`) pour `n`
+    /// tentatives refusées, puis ceux d'une tentative acceptée s'il en
+    /// reste une.
+    pub exit_marks: Option<usize>,
 }
 
 /// Chemin d'une capture d'écran de `scenario`.
@@ -935,6 +940,7 @@ fn listed_scenarios() -> Vec<Scenario> {
                     seconds: 0,
                     band: false,
                     marks: false,
+                    exit_marks: None,
                 },
             },
         ),
@@ -959,13 +965,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             ],
             "boot: panic: selftest: deliberate late panic",
         ),
-        band_scenario(
-            "exit-refused",
-            "ExitBootServices refusé quatre fois : le refus s'écrit à l'écran, ni panique ni redémarrage",
-            &["selftest-exit-refused"],
-            &["boot: error: firmware refused to exit boot services 4 times"],
-            "boot: error: firmware refused to exit boot services",
-        ),
+        exit_refused(),
         exit_retry(),
         handoff_marks(),
         gfx_no_memory(),
@@ -1028,6 +1028,7 @@ const WAITING_DARK: Screen = Screen {
     seconds: 0,
     band: false,
     marks: false,
+    exit_marks: None,
 };
 
 /// Flèches (séquences VT100 que le terminal série du micrologiciel
@@ -1296,16 +1297,41 @@ fn band_scenario(
     }
 }
 
+/// Sortie des services de démarrage refusée quatre fois (clé faussée) :
+/// le bandeau, et au-dessus des jalons les petits pavés des quatre
+/// tentatives, chacune jusqu'à son refus. Le bandeau est écrit sans la
+/// console du micrologiciel, qui n'est plus appelée après une tentative.
+fn exit_refused() -> Scenario {
+    let mut scenario = band_scenario(
+        "exit-refused",
+        "ExitBootServices refusé quatre fois : le refus s'écrit à l'écran sans le micrologiciel, chaque tentative y laisse ses pavés, ni panique ni redémarrage",
+        &["selftest-exit-refused"],
+        &["boot: error: firmware refused to exit boot services 4 times"],
+        "boot: error: firmware refused to exit boot services",
+    );
+    for shot in &mut scenario.shots {
+        shot.screen.exit_marks = Some(4);
+    }
+    // Une seule fois : par COM1, jamais par la console du micrologiciel.
+    scenario.max_count = &[("boot: error: firmware refused to exit boot services", 1)];
+    scenario
+}
+
 /// Sortie des services de démarrage refusée deux fois (clé faussée) puis
 /// acceptée : le noyau démarre.
 fn exit_retry() -> Scenario {
     Scenario {
         expects: vec![
             contains("boot: leaving the firmware, starting the kernel"),
+            contains("descriptors, 0 of a custom type"),
             contains("gfx: firmware left at attempt 3"),
             contains("init: all checks passed"),
         ],
-        forbids: vec!["boot: error", "boot: panic"],
+        forbids: vec![
+            "boot: error",
+            "boot: panic",
+            "boot: final map: 0 descriptors",
+        ],
         testos: None,
         display: Display::NoGop,
         ..gfx_base(
@@ -1325,11 +1351,17 @@ fn handoff_marks() -> Scenario {
     Scenario {
         expects: vec![
             contains("boot: leaving the firmware, starting the kernel"),
+            contains("descriptors, 0 of a custom type"),
             contains("gfx: firmware left at attempt 1"),
             contains("boot: flags 0x14"),
         ],
         exit_code: None,
-        forbids: vec!["boot: error", "boot: panic", "init: all checks passed"],
+        forbids: vec![
+            "boot: error",
+            "boot: panic",
+            "init: all checks passed",
+            "boot: final map: 0 descriptors",
+        ],
         testos: None,
         input: vec![
             shot_input("boot: flags 0x14", "handoff-marks", "jalons")
@@ -1339,6 +1371,7 @@ fn handoff_marks() -> Scenario {
             name: "jalons",
             screen: Screen {
                 marks: true,
+                exit_marks: Some(0),
                 ..WAITING_DARK
             },
         }],

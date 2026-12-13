@@ -17,6 +17,7 @@ mod kernel;
 mod launch;
 mod load_option;
 mod menu;
+mod owned;
 mod preserved;
 mod render;
 // Aide aux tests : hors de la crate compilée pour le chargeur, mais
@@ -53,6 +54,7 @@ pub use menu::{
     MenuView, Outcome, RawKey, Redraw, TICK_MS, choice, discards_pending_keys, entry_count,
     key_from_uefi, redraw,
 };
+pub use owned::{Owned, Pieces, split_owned};
 pub use preserved::{
     DMESG_OLD_PATH, DMESG_PATH, EFI_CONVENTIONAL_MEMORY, LOG_FLOOR, LogReport, SELFTEST_LOG,
     log_address,

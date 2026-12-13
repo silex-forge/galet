@@ -313,8 +313,17 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
         Ok(map) => map,
         Err(refused) => exit_refused(refused),
     };
-    console::firmware_left();
     console::mark(MARK_FIRMWARE_LEFT);
+    #[cfg(feature = "test-build")]
+    {
+        let (descriptors, custom) = map.custom_types();
+        handoff::com1_write(
+            Text::<96>::of(format_args!(
+                "boot: final map: {descriptors} descriptors, {custom} of a custom type\r\n"
+            ))
+            .as_bytes(),
+        );
+    }
     #[cfg(feature = "test-build")]
     handoff::com1_write(
         Text::<64>::of(format_args!(
@@ -329,7 +338,8 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // Une région `Usable` qui en chevauche une autre est rognée : la
     // région non utilisable gagne (le noyau vérifie l'absence de
     // chevauchement à son entrée).
-    let regions = handoff.clip_usable(handoff.fill_regions(map.regions()));
+    let owned = memory::owned_regions();
+    let regions = handoff.clip_usable(handoff.fill_regions(map.regions(owned.as_slice())));
     // La projection a été décidée sur une carte antérieure : une région
     // devenue mémoire vive depuis (mémoire « non acceptée » acceptée à la
     // sortie, par exemple) n'y est pas ; le noyau la reçoit `Reserved`.
@@ -398,8 +408,9 @@ fn utc_now() -> Option<(u64, u32)> {
 
 /// Le micrologiciel a refusé de passer la main : plus aucun service de
 /// démarrage n'est sûr, rien à rendre ni menu où revenir. Le refus est
-/// écrit en bandeau dans le tampon d'image (et, au mieux, sur la console),
-/// puis le chargeur s'arrête, message à l'écran.
+/// écrit en bandeau dans le tampon d'image, sans aucun appel au
+/// micrologiciel (sa console n'est plus sûre), puis le chargeur s'arrête,
+/// message à l'écran.
 fn exit_refused(refused: memory::ExitRefused) -> ! {
     let detail = Text::<128>::of(format_args!(
         "ExitBootServices refus\u{e9} {} fois, dernier statut {:#x}.",

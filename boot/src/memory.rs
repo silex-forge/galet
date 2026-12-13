@@ -3,6 +3,7 @@
 
 use core::mem::size_of;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use basalte_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use basalte_boot_info::{
@@ -11,11 +12,12 @@ use basalte_boot_info::{
     fill_regions, memory_kind_from_uefi, normalize, region_capacity, reserve_unmapped,
 };
 use basalte_paging::{
-    CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MAX_RAM_RANGES,
-    MapFailure, Mapper, PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange,
-    TableAccess, VirtAddr, check_stack_guard, uses_five_level_paging, visit_tables,
+    CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MAX_KERNEL_RANGES,
+    MAX_RAM_RANGES, MapFailure, Mapper, PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage,
+    RamRange, TableAccess, VirtAddr, check_stack_guard, uses_five_level_paging, visit_tables,
 };
-use galet_gfx::ScreenWindow;
+use galet_bootmenu::{Owned, split_owned};
+use galet_gfx::{ExitStep, ScreenWindow};
 use uefi::Status;
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
@@ -24,8 +26,89 @@ use crate::BootError;
 use crate::console::say;
 use crate::handoff;
 
-/// Type de mémoire UEFI propre au noyau (segments et pile), signalé `Kernel`.
-pub const KERNEL_MEMORY: MemoryType = MemoryType::custom(0x8000_0000);
+/// Régions que le chargeur alloue pour le noyau et que la carte transmise
+/// doit nommer : les segments et la pile (`Kernel`), le journal préservé
+/// (`PreservedLog`). Toutes sont allouées `LOADER_DATA`, type standard, et
+/// reconnues par leur ADRESSE, tenue ici : aucun type de mémoire propre au
+/// chargeur n'entre dans la carte du micrologiciel (des micrologiciels du
+/// commerce se figent dans `ExitBootServices` devant un type de
+/// `0x8000_0000` ou plus, voir `galet_bootmenu::split_owned`).
+static LOG_START: AtomicU64 = AtomicU64::new(0);
+static KERNEL_STARTS: [AtomicU64; MAX_KERNEL_RANGES] =
+    [const { AtomicU64::new(0) }; MAX_KERNEL_RANGES];
+static KERNEL_PAGES: [AtomicU64; MAX_KERNEL_RANGES] =
+    [const { AtomicU64::new(0) }; MAX_KERNEL_RANGES];
+static KERNEL_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Plus de régions que le chargeur n'en inscrit jamais.
+const OWNED_MAX: usize = MAX_KERNEL_RANGES + 1;
+
+/// Inscrit la région du journal préservé, allouée à `start`.
+pub fn own_preserved_log(start: u64) {
+    LOG_START.store(start, Ordering::Relaxed);
+}
+
+/// Inscrit `pages` pages du noyau à `start` ; sans place (jamais :
+/// `KernelRanges` refuse avant), la plage resterait `Loader`.
+fn own_kernel(start: u64, pages: u64) {
+    let index = KERNEL_COUNT.load(Ordering::Relaxed);
+    if let (Some(starts), Some(counts)) = (KERNEL_STARTS.get(index), KERNEL_PAGES.get(index)) {
+        starts.store(start, Ordering::Relaxed);
+        counts.store(pages, Ordering::Relaxed);
+        KERNEL_COUNT.store(index + 1, Ordering::Relaxed);
+    }
+}
+
+/// Les pages du noyau sont rendues au micrologiciel : plus aucune inscrite.
+fn disown_kernel() {
+    KERNEL_COUNT.store(0, Ordering::Relaxed);
+}
+
+/// Copie des régions inscrites, pour traduire une carte.
+pub struct OwnedRegions {
+    regions: [Owned<MemoryKind>; OWNED_MAX],
+    len: usize,
+}
+
+impl OwnedRegions {
+    pub fn as_slice(&self) -> &[Owned<MemoryKind>] {
+        self.regions.get(..self.len).unwrap_or_default()
+    }
+}
+
+/// Régions inscrites à cet instant. Aucun service du micrologiciel :
+/// utilisable après la sortie des services de démarrage.
+pub fn owned_regions() -> OwnedRegions {
+    let mut owned = OwnedRegions {
+        regions: [Owned {
+            start: 0,
+            pages: 0,
+            kind: MemoryKind::Reserved,
+        }; OWNED_MAX],
+        len: 0,
+    };
+    let log = LOG_START.load(Ordering::Relaxed);
+    let log = (log != 0).then_some(Owned {
+        start: log,
+        pages: basalte_boot_info::dmesg::PRESERVED_LOG_PAGES,
+        kind: MemoryKind::PreservedLog,
+    });
+    let count = KERNEL_COUNT.load(Ordering::Relaxed);
+    let kernel = KERNEL_STARTS
+        .iter()
+        .zip(&KERNEL_PAGES)
+        .take(count)
+        .map(|(start, pages)| Owned {
+            start: start.load(Ordering::Relaxed),
+            pages: pages.load(Ordering::Relaxed),
+            kind: MemoryKind::Kernel,
+        });
+    for (slot, region) in owned.regions.iter_mut().zip(log.into_iter().chain(kernel)) {
+        *slot = region;
+        owned.len += 1;
+    }
+    owned
+}
 
 /// Nombre de pages pour `bytes` octets.
 pub fn page_count(bytes: u64) -> usize {
@@ -259,12 +342,13 @@ impl LoadGuard {
     /// `MAX_KERNEL_RANGES` plages, avant toute allocation.
     pub fn allocate_kernel(&mut self, len: u64, writable: bool) -> Result<NonNull<u8>, BootError> {
         self.kernel.check_room()?;
-        let start = allocate_pages(KERNEL_MEMORY, page_count(len))?;
+        let start = allocate_pages(MemoryType::LOADER_DATA, page_count(len))?;
         self.kernel.push(KernelRange {
             start: PhysAddr::new(start.as_ptr() as u64),
             len,
             writable,
         })?;
+        own_kernel(start.as_ptr() as u64, page_count(len) as u64);
         Ok(start)
     }
 
@@ -325,6 +409,7 @@ impl Drop for LoadGuard {
         if let Some((start, pages)) = self.final_map {
             free(start, pages);
         }
+        disown_kernel();
     }
 }
 
@@ -382,11 +467,12 @@ const DATA: PageFlags = PageFlags {
 pub fn physical_memory() -> Result<PhysicalMemory, BootError> {
     let mut map = boot::memory_map(MemoryType::LOADER_DATA).map_err(|_| BootError::OutOfMemory)?;
     map.sort();
+    let owned = owned_regions();
     // Morceaux de mémoire vive sous la limite, comptés avant d'être
     // retenus : le nombre est affiché, que la carte tienne ou non.
     let ram = || {
         map.entries()
-            .map(region_of)
+            .flat_map(|desc| regions_of(desc, owned.as_slice()))
             .filter(|r| r.kind.is_ram_like() && r.start < PHYSMAP_LIMIT)
     };
     let (mut pieces, mut end) = (0usize, None);
@@ -427,13 +513,19 @@ pub fn held_pages() -> Option<u64> {
     ))
 }
 
-fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
-    // La région du journal préservé a son propre type UEFI : le noyau la
-    // reçoit `PreservedLog`, hors de la projection physique.
-    let kind = if desc.ty == crate::dmesg::PRESERVED_LOG_MEMORY {
-        MemoryKind::PreservedLog
-    } else {
-        memory_kind_from_uefi(desc.ty.0, KERNEL_MEMORY.0)
+/// Régions du noyau pour le descripteur `desc` : son type UEFI traduit,
+/// sauf les pages que le chargeur a allouées lui-même, reconnues par leur
+/// adresse dans `owned` (`Kernel`, et `PreservedLog`, que le noyau reçoit
+/// hors de la projection physique). Le micrologiciel fusionne les pages
+/// voisines de même type : un descripteur peut donner plusieurs régions.
+fn regions_of<'a>(
+    desc: &MemoryDescriptor,
+    owned: &'a [Owned<MemoryKind>],
+) -> impl Iterator<Item = MemoryRegion> + 'a {
+    // Aucun type UEFI ne désigne le noyau.
+    let kind = match desc.ty.0 {
+        u32::MAX => MemoryKind::Firmware,
+        ty => memory_kind_from_uefi(ty, u32::MAX),
     };
     // Banc de test : tables ACPI laissées hors de la projection physique.
     #[cfg(feature = "selftest-acpi-reserved")]
@@ -441,11 +533,13 @@ fn region_of(desc: &MemoryDescriptor) -> MemoryRegion {
         MemoryKind::AcpiReclaimable | MemoryKind::AcpiNvs => MemoryKind::Reserved,
         other => other,
     };
-    MemoryRegion {
-        start: desc.phys_start,
-        page_count: desc.page_count,
-        kind,
-    }
+    split_owned(desc.phys_start, desc.page_count, owned).map(move |(start, page_count, own)| {
+        MemoryRegion {
+            start,
+            page_count,
+            kind: own.unwrap_or(kind),
+        }
+    })
 }
 
 /// Pages `LOADER_DATA` qui reçoivent le `BootInfo` puis le tableau des régions.
@@ -478,7 +572,8 @@ pub fn allocate_handoff_area(guard: &mut LoadGuard) -> Result<HandoffArea, BootE
     let capacity = if cfg!(feature = "selftest-truncate") {
         SELFTEST_REGION_CAPACITY
     } else {
-        region_capacity(entries)
+        // Chaque région du chargeur peut couper un descripteur en trois.
+        region_capacity(entries).saturating_add(2 * OWNED_MAX)
     };
     let bytes = REGIONS_OFFSET + (capacity * size_of::<MemoryRegion>()) as u64;
     let pages = page_count(bytes);
@@ -651,8 +746,8 @@ pub struct ExitedMap {
 }
 
 impl ExitedMap {
-    /// Régions de la carte, dans l'ordre du micrologiciel.
-    pub fn regions(&self) -> impl Iterator<Item = MemoryRegion> + '_ {
+    /// Descripteurs de la carte, dans l'ordre du micrologiciel.
+    fn descriptors(&self) -> impl Iterator<Item = &MemoryDescriptor> + '_ {
         // Un descripteur plus court que la structure, ou mal aligné, ne
         // peut pas être lu : carte vide.
         let readable = self.desc_size >= size_of::<MemoryDescriptor>()
@@ -669,14 +764,36 @@ impl ExitedMap {
             // entier dans les `len` octets écrits par `GetMemoryMap` dans
             // des pages alignées ; `desc_size` multiple de l'alignement
             // (vérifié) ; plus personne n'écrit dans ce tampon.
-            region_of(unsafe {
+            unsafe {
                 &*self
                     .buf
                     .as_ptr()
                     .add(index * self.desc_size)
                     .cast::<MemoryDescriptor>()
-            })
+            }
         })
+    }
+
+    /// Régions de la carte, dans l'ordre du micrologiciel, celles du
+    /// chargeur (`owned`) reconnues par leur adresse.
+    pub fn regions<'a>(
+        &'a self,
+        owned: &'a [Owned<MemoryKind>],
+    ) -> impl Iterator<Item = MemoryRegion> + 'a {
+        self.descriptors()
+            .flat_map(move |desc| regions_of(desc, owned))
+    }
+
+    /// Nombre de descripteurs, et combien portent un type hors des types
+    /// standard (plages réservées aux fabricants, `0x7000_0000`, et aux
+    /// chargeurs, `0x8000_0000`) ; tracé par les constructions de test.
+    #[cfg(feature = "test-build")]
+    pub fn custom_types(&self) -> (usize, usize) {
+        let custom = self
+            .descriptors()
+            .filter(|desc| desc.ty.0 >= 0x7000_0000)
+            .count();
+        (self.descriptors().count(), custom)
     }
 }
 
@@ -702,6 +819,10 @@ impl FinalMap {
         for attempt in 1..=EXIT_ATTEMPTS {
             let (mut size, mut key, mut desc_size, mut version) =
                 (self.bytes, 0usize, 0usize, 0u32);
+            // Chaque appel au micrologiciel est encadré de petits pavés,
+            // écrits dans le tampon d'image sans lui : s'il ne revient pas,
+            // le dernier pavé dit de quel appel.
+            crate::console::exit_mark(attempt, ExitStep::MapAsked);
             // SAFETY: table système valide (posée par l'entrée de `uefi`),
             // services de démarrage présents (jamais quittés avant) ; le
             // tampon fait `size` octets, à nous seuls.
@@ -716,12 +837,15 @@ impl FinalMap {
                 )
             };
             if read.is_error() {
+                crate::console::exit_mark(attempt, ExitStep::MapFailed);
                 status = read;
                 continue;
             }
+            crate::console::exit_mark(attempt, ExitStep::MapRead);
             let wrong = cfg!(feature = "selftest-exit-refused")
                 || (cfg!(feature = "selftest-exit-retry") && attempt <= 2);
             let key = if wrong { key ^ 0x5A5A_5A5A } else { key };
+            crate::console::exit_mark(attempt, ExitStep::ExitAsked);
             // SAFETY: comme ci-dessus ; `key` vient de la carte lue à
             // l'instant ; contrat de la fonction : plus aucun service de
             // démarrage n'est utilisé ensuite.
@@ -737,6 +861,7 @@ impl FinalMap {
                     attempt,
                 });
             }
+            crate::console::exit_mark(attempt, ExitStep::Refused);
             status = left;
         }
         Err(ExitRefused { status: status.0 })

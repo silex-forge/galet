@@ -155,6 +155,10 @@ pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
         let bytes = crate::build::read_regular_bounded(&path, MAX_PPM_BYTES)
             .map_err(|e| format!("capture {} : {e}", path.display()))?;
         let actual = read_ppm(&bytes).map_err(|e| format!("capture {} : {e}", shot.name))?;
+        if let Some(refused) = shot.screen.exit_marks {
+            shows_exit_marks(&actual, refused)
+                .map_err(|e| format!("capture {} : {e}", shot.name))?;
+        }
         if shot.screen.band {
             shows_band(&actual).map_err(|e| format!("capture {} : {e}", shot.name))?;
             continue;
@@ -232,10 +236,99 @@ pub fn shows_marks(image: &Image) -> Result<(), String> {
     Ok(())
 }
 
+/// Vérifie que `image` porte, au-dessus des jalons, les petits pavés de
+/// la sortie des services de démarrage (`galet_gfx::exit_mark`) : pour
+/// chacune des `refused` premières tentatives, carte demandée, carte lue,
+/// sortie demandée, refus ; pour la suivante (s'il y en a une), les trois
+/// premiers sans le refus ; rien pour les autres.
+pub fn shows_exit_marks(image: &Image, refused: usize) -> Result<(), String> {
+    use galet_gfx::ExitStep::{ExitAsked, MapAsked, MapRead, Refused};
+    for attempt in 1..=galet_gfx::EXIT_MARK_ATTEMPTS {
+        for step in [MapAsked, MapRead, ExitAsked, Refused] {
+            let mark = galet_gfx::exit_mark(image.width, image.height, attempt, step)
+                .ok_or("écran trop petit pour les pavés de la sortie")?;
+            let painted = attempt <= refused || (attempt == refused + 1 && step != Refused);
+            let want = if painted { step.colour() } else { 0 };
+            for y in mark.y..mark.y + mark.side {
+                for x in mark.x..mark.x + mark.side {
+                    let got = image.pixels[y * image.width + x] & 0x00ff_ffff;
+                    if got != want {
+                        return Err(format!(
+                            "sortie, tentative {attempt}, case {} : {got:#08x} en ({x}, {y}), {want:#08x} attendu",
+                            step.cell() + 1
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use galet_gfx::Theme;
+
+    #[test]
+    fn the_exit_marks_are_recognised_attempt_by_attempt() {
+        use galet_gfx::ExitStep::{ExitAsked, MapAsked, MapFailed, MapRead, Refused};
+        let (width, height) = (800, 600);
+        let painted = |marks: &[(usize, galet_gfx::ExitStep)]| {
+            let mut image = Image {
+                width,
+                height,
+                pixels: vec![0; width * height],
+            };
+            let mut surface =
+                galet_gfx::Surface::new(&mut image.pixels, width, width, height).unwrap();
+            for &(attempt, step) in marks {
+                galet_gfx::paint_exit_mark(&mut surface, GopFormat::Bgrx, attempt, step);
+            }
+            image
+        };
+        let accepted = [(1, MapAsked), (1, MapRead), (1, ExitAsked)];
+        assert!(shows_exit_marks(&painted(&accepted), 0).is_ok());
+        // Figé dans `ExitBootServices`, vu comme tel ; figé avant, dit.
+        assert!(
+            shows_exit_marks(&painted(&accepted[..2]), 0)
+                .unwrap_err()
+                .contains("case 3")
+        );
+        assert!(
+            shows_exit_marks(&painted(&[]), 0)
+                .unwrap_err()
+                .contains("case 1")
+        );
+        // Carte refusée : la case 2 n'a pas la couleur d'une carte lue.
+        let failed = [(1, MapAsked), (1, MapFailed)];
+        assert!(
+            shows_exit_marks(&painted(&failed), 0)
+                .unwrap_err()
+                .contains("case 2")
+        );
+        let mut all = Vec::new();
+        for attempt in 1..=4 {
+            all.extend([MapAsked, MapRead, ExitAsked, Refused].map(|step| (attempt, step)));
+        }
+        assert!(shows_exit_marks(&painted(&all), 4).is_ok());
+        assert!(
+            shows_exit_marks(&painted(&all), 0)
+                .unwrap_err()
+                .contains("tentative 1, case 4")
+        );
+        assert!(shows_exit_marks(&painted(&all[..11]), 2).is_ok());
+        assert!(
+            shows_exit_marks(&painted(&all[..11]), 3)
+                .unwrap_err()
+                .contains("tentative 3, case 4")
+        );
+        assert!(
+            shows_exit_marks(&painted(&accepted), 4)
+                .unwrap_err()
+                .contains("tentative 1, case 4")
+        );
+    }
 
     #[test]
     fn a_qemu_ppm_is_read_with_comments_and_refused_when_truncated() {
@@ -340,6 +433,7 @@ mod tests {
                     seconds,
                     band: false,
                     marks: false,
+                    exit_marks: None,
                 },
                 "0.0.0",
                 640,

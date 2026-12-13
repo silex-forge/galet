@@ -116,6 +116,106 @@ pub fn paint_mark(surface: &mut Surface<'_>, format: GopFormat, step: usize) {
     surface.fill(mark.x, mark.y, mark.side, mark.side, format.convert(colour));
 }
 
+/// Tentatives de sortie des services de démarrage qui ont leurs pavés.
+pub const EXIT_MARK_ATTEMPTS: usize = 4;
+
+/// Cases d'une tentative dans la rangée de la sortie.
+const EXIT_CELLS: usize = 4;
+
+/// Étape d'une tentative de sortie des services de démarrage. Chacune
+/// laisse un petit pavé dans une seconde rangée, au-dessus de celle des
+/// jalons : quatre cases par tentative, de gauche à droite. Le dernier
+/// petit pavé visible dit dans quel appel le micrologiciel n'est pas
+/// revenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitStep {
+    /// Juste avant `GetMemoryMap` (case 1, blanc).
+    MapAsked,
+    /// `GetMemoryMap` a rendu la carte (case 2, bleu).
+    MapRead,
+    /// `GetMemoryMap` a rendu une erreur (case 2, magenta) ; la tentative
+    /// s'arrête là.
+    MapFailed,
+    /// Juste avant `ExitBootServices` (case 3, jaune).
+    ExitAsked,
+    /// `ExitBootServices` a refusé (case 4, rouge).
+    Refused,
+}
+
+impl ExitStep {
+    /// Toutes les étapes.
+    pub const ALL: [Self; 5] = [
+        Self::MapAsked,
+        Self::MapRead,
+        Self::MapFailed,
+        Self::ExitAsked,
+        Self::Refused,
+    ];
+
+    /// Case de l'étape dans sa tentative (0 à gauche).
+    #[must_use]
+    pub const fn cell(self) -> usize {
+        match self {
+            Self::MapAsked => 0,
+            Self::MapRead | Self::MapFailed => 1,
+            Self::ExitAsked => 2,
+            Self::Refused => 3,
+        }
+    }
+
+    /// Couleur du petit pavé (`0x00RRGGBB`).
+    #[must_use]
+    pub const fn colour(self) -> u32 {
+        match self {
+            Self::MapAsked => 0x00FF_FFFF,
+            Self::MapRead => 0x0040_80FF,
+            Self::MapFailed => 0x00FF_40FF,
+            Self::ExitAsked => 0x00FF_E000,
+            Self::Refused => 0x00FF_2020,
+        }
+    }
+}
+
+/// Petit pavé de l'étape `step` de la tentative `attempt` (1 pour la
+/// première) sur un écran de `width` × `height` pixels : côté moitié de
+/// celui d'un jalon, rangée de seize cases de la largeur de la rangée des
+/// jalons, un demi-côté au-dessus d'elle. `None` hors des
+/// [`EXIT_MARK_ATTEMPTS`] tentatives ou si l'écran est trop petit.
+#[must_use]
+pub fn exit_mark(width: usize, height: usize, attempt: usize, step: ExitStep) -> Option<Mark> {
+    let row = handoff_mark(width, height, 0)?;
+    let side = row.side / 2;
+    let y = row.y.checked_sub(side + side / 2)?;
+    if !(1..=EXIT_MARK_ATTEMPTS).contains(&attempt) {
+        return None;
+    }
+    Some(Mark {
+        x: row.x + ((attempt - 1) * EXIT_CELLS + step.cell()) * side,
+        y,
+        side,
+    })
+}
+
+/// Peint le petit pavé de `step` pour la tentative `attempt` ; rien s'il
+/// n'a pas de place.
+pub fn paint_exit_mark(
+    surface: &mut Surface<'_>,
+    format: GopFormat,
+    attempt: usize,
+    step: ExitStep,
+) {
+    let (width, height) = surface.size();
+    if let Some(mark) = exit_mark(width, height, attempt, step) {
+        surface.fill(
+            mark.x,
+            mark.y,
+            mark.side,
+            mark.side,
+            format.convert(step.colour()),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate alloc;
@@ -123,6 +223,76 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+
+    #[test]
+    fn the_exit_marks_form_a_second_row_above_the_marks_four_cells_an_attempt() {
+        // 800 × 600 : jalons de 18, petits pavés de 9, un demi-pavé d'écart.
+        let row = handoff_mark(800, 600, 0).unwrap();
+        let first = exit_mark(800, 600, 1, ExitStep::MapAsked).unwrap();
+        assert_eq!(
+            first,
+            Mark {
+                x: row.x,
+                y: row.y - 4 - 9,
+                side: 9
+            }
+        );
+        for attempt in 1..=EXIT_MARK_ATTEMPTS {
+            for step in ExitStep::ALL {
+                let mark = exit_mark(800, 600, attempt, step).unwrap();
+                assert_eq!(mark.x, row.x + ((attempt - 1) * 4 + step.cell()) * 9);
+                assert_eq!((mark.y, mark.side), (first.y, 9));
+                assert!(mark.x + mark.side <= 800);
+                // Jamais sur la rangée des jalons.
+                assert!(mark.y + mark.side <= row.y);
+            }
+        }
+        assert_eq!(
+            exit_mark(2880, 1800, 4, ExitStep::Refused).unwrap().side,
+            28
+        );
+    }
+
+    #[test]
+    fn no_exit_mark_beyond_the_attempts_or_without_room() {
+        assert_eq!(exit_mark(800, 600, 0, ExitStep::MapAsked), None);
+        assert_eq!(exit_mark(800, 600, 5, ExitStep::MapAsked), None);
+        assert_eq!(exit_mark(63, 600, 1, ExitStep::MapAsked), None);
+        assert_eq!(exit_mark(800, 13, 1, ExitStep::MapAsked), None);
+        assert!(exit_mark(64, 14, 1, ExitStep::MapAsked).is_some());
+        assert_eq!(exit_mark(0, 0, 1, ExitStep::MapAsked), None);
+    }
+
+    #[test]
+    fn the_exit_steps_are_told_apart_by_cell_or_by_colour() {
+        for (i, a) in ExitStep::ALL.iter().enumerate() {
+            assert_ne!(a.colour(), 0);
+            for b in &ExitStep::ALL[i + 1..] {
+                assert!(a.cell() != b.cell() || a.colour() != b.colour());
+            }
+        }
+        // Lecture réussie et lecture en échec : même case, deux couleurs.
+        assert_eq!(ExitStep::MapRead.cell(), ExitStep::MapFailed.cell());
+        assert_ne!(ExitStep::MapRead.colour(), ExitStep::MapFailed.colour());
+    }
+
+    #[test]
+    fn a_painted_exit_mark_fills_its_cell_only() {
+        let (width, height, stride) = (100, 64, 104);
+        let mut pixels = vec![7u32; stride * height];
+        let mut surface = Surface::new(&mut pixels, stride, width, height).unwrap();
+        paint_exit_mark(&mut surface, GopFormat::Rgbx, 2, ExitStep::Refused);
+        paint_exit_mark(&mut surface, GopFormat::Rgbx, 9, ExitStep::Refused);
+        let mark = exit_mark(width, height, 2, ExitStep::Refused).unwrap();
+        for y in 0..height {
+            for x in 0..stride {
+                let inside = (mark.x..mark.x + mark.side).contains(&x)
+                    && (mark.y..mark.y + mark.side).contains(&y);
+                let want = if inside { 0x0020_20FF } else { 7 };
+                assert_eq!(pixels[y * stride + x], want, "{x},{y}");
+            }
+        }
+    }
 
     #[test]
     fn the_marks_form_a_row_at_the_bottom_right() {
