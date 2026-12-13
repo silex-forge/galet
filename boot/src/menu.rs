@@ -162,14 +162,12 @@ fn show(
     read_entries(own, entries);
     // Entrées trop grandes : signalées avec le menu seulement, juste avant
     // lui (`KeptEntries::skipped_reports`).
-    console::with_out(|out| {
-        for entry in entries.kept.skipped_reports() {
-            let _ = writeln!(out, "{entry}");
-        }
-        if let Some(more) = entries.kept.more_skipped() {
-            let _ = writeln!(out, "{more}");
-        }
-    });
+    for entry in entries.kept.skipped_reports() {
+        console::line(format_args!("{entry}"));
+    }
+    if let Some(more) = entries.kept.more_skipped() {
+        console::line(format_args!("{more}"));
+    }
     // Le menu peut attendre indéfiniment une touche : pas de réinitialisation
     // de la machine par le chien de garde armé par le micrologiciel.
     chainload::disable_watchdog();
@@ -222,10 +220,16 @@ fn show(
             diagnostic,
         };
         let other = match galet_bootmenu::choice(choice, others) {
-            Choice::Silex => return started(false),
-            Choice::Diagnostic => return started(true),
+            silex @ (Choice::Silex | Choice::Diagnostic) => {
+                // Silex démarre dans le mode d'écran du menu graphique.
+                gfx::keep_mode_for_silex();
+                return started(silex == Choice::Diagnostic);
+            }
             Choice::Other(index) => index,
         };
+        // Un autre système reçoit l'écran tel que le micrologiciel l'avait
+        // laissé, et les messages de son lancement passent par sa console.
+        gfx::restore_firmware_mode();
         // Entrée illisible entre-temps : Silex, démarrage ordinaire.
         let Some((option, label)) = entries.get(other) else {
             return started(false);

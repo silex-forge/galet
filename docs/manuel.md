@@ -1,4 +1,4 @@
-# Manuel de Galet (0.4.2)
+# Manuel de Galet (0.5.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -36,12 +36,26 @@ un journal exact.
 | ↑ / ↓ | ligne précédente / suivante ; la liste **boucle** (↑ sur la première ligne va à la dernière, ↓ sur la dernière à la première) |
 | Début / Fin | première / dernière ligne |
 | Entrée | démarre la ligne choisie |
-| Échap | passe au menu texte (console de secours), même ligne choisie |
+| Échap | **mode sûr** : remet le mode d'écran du micrologiciel et passe au menu texte (console de secours), même ligne choisie |
 | toute autre touche | arrête le compte à rebours |
 
 La première touche arrête le compte à rebours et remplace sa ligne par
 l'aide du clavier. Si un autre système rend la main (ou n'a pas pu être
 lancé), le menu revient, sur la même ligne, sans compte à rebours.
+
+### Mode d'écran, et mode sûr
+
+Avant le menu graphique, Galet choisit le mode d'écran : la résolution
+native de la dalle (lue dans son EDID), sinon le plus grand mode que le
+micrologiciel offre, sans dépasser 2 880 × 1 800. Sur un écran de
+1 200 lignes ou plus, le menu et les lignes du démarrage sont agrandis
+deux fois (trois à partir de 2 400 lignes). Silex démarre dans ce mode.
+
+**Si l'écran reste noir ou illisible au menu** : appuyer sur **Échap**
+(plusieurs fois dès l'allumage si besoin : les touches frappées avant le
+menu sont jetées, le menu attend trois secondes). Galet remet le mode
+d'écran du micrologiciel et affiche le menu texte ; `1` ou Entrée y
+démarre Silex, dans ce mode. Le choix ne dure que ce démarrage.
 
 ### Menu texte (secours)
 
@@ -49,10 +63,11 @@ Le menu texte d'avant 0.2.0, inchangé : `Silex boot menu`, une ligne
 numérotée par système, `>` devant la ligne choisie, touches `1` à `9`
 pour démarrer directement, flèches (qui bouclent) et Entrée. Galet le
 prend quand le menu graphique n'est pas possible : pas de sortie
-graphique (GOP), écran plus petit que 640 × 400 ou plus grand que
-2 048 pixels de côté, format de pixels à masques, mémoire refusée par le
+graphique (GOP), écran plus petit que 640 × 400 ou trop grand même
+réduit par l'échelle, format de pixels à masques, mémoire refusée par le
 micrologiciel, erreur du dessin ; et sur Échap. Une fois en texte, Galet
-y reste jusqu'au démarrage.
+y reste jusqu'au démarrage, et l'écran reste dans le mode du
+micrologiciel.
 
 La première ligne porte le nom du système et la version de son noyau
 (`Silex 0.6.0`), lue dans `\silex\kernel.elf` ; si elle ne peut pas être
@@ -97,8 +112,17 @@ ce qui s'affiche ensuite vient du noyau.
   si elle est jaune, il n'est pas revenu de la demande de sortie. Seize
   cases et un bandeau rouge : il a refusé quatre fois.
 - **En démarrage de diagnostic**, la ligne `boot: cpu: cr0 … mtrr …` donne
-  l'état du processeur laissé par le micrologiciel, et `boot: screen:`
-  l'adresse physique du tampon d'image : à joindre à tout rapport.
+  l'état du processeur laissé par le micrologiciel : à joindre à tout
+  rapport.
+- **`boot: screen: <largeur>x<hauteur> <RGB|BGR> at <adresse>, <raison>`**
+  (à chaque démarrage) : le mode d'écran retenu, l'adresse physique du
+  tampon d'image, et pourquoi ce mode — `native mode of the panel
+  (EDID)`, `largest mode offered (no EDID)`, `largest mode offered
+  within the panel and 2880x1800`, ou `firmware mode kept (…)` avec la
+  cause (menu texte ou mode sûr, aucun autre mode utilisable, `SetMode`
+  refusé, pas de tampon d'image dans le mode choisi). Suivi de
+  `, firmware had <largeur>x<hauteur>` quand Galet a changé le mode. À
+  joindre à tout rapport.
 - **`boot: warning: no screen for the kernel: …`** : le mode d'écran du
   micrologiciel n'est pas de ceux où le noyau sait écrire ; il démarre
   sans écran.
@@ -205,6 +229,16 @@ périmée passait auparavant pour neuve) et chaque capture est relue comme
 fichier ordinaire de taille bornée.
 Les empreintes des images de référence en 1 280 × 800 sont figées dans
 `galet-gfx` (`the_reference_images_are_unchanged`).
+
+Le choix du mode d'écran est décidé dans `galet-gfx` (`modes.rs` :
+`edid_native`, `select`, `scale_for`, testés sur l'hôte et sous Miri) ;
+`boot/src/gfx.rs` énumère, pose le mode et le remet. Scénarios :
+`gfx-default` (plus grand mode de la liste d'OVMF, échelle 2),
+`mode-small-list` (autre liste : VGA à 8 Mio de mémoire vidéo),
+`mode-edid` (`selftest-edid`), `mode-refused`
+(`selftest-setmode-refused`), `gfx-escape` (mode sûr), `gfx-keys`
+(mode du micrologiciel remis avant un autre système), `handoff-marks`
+(lignes écrites par le chargeur, vues à la capture).
 
 ### Mettre à jour Jaspe
 

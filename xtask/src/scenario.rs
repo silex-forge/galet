@@ -169,6 +169,24 @@ pub enum Display {
     NoGop,
     /// La VGA standard de QEMU : GOP au format BGR, menu graphique.
     Vga,
+    /// La même, avec cette mémoire vidéo en Mio : OVMF n'offre que les
+    /// modes qui y tiennent, une autre liste de modes que [`Self::Vga`].
+    VgaMemory(u32),
+}
+
+impl Display {
+    /// Vrai avec une carte graphique (GOP, menu graphique).
+    pub const fn is_graphic(self) -> bool {
+        !matches!(self, Self::NoGop)
+    }
+
+    /// Mémoire vidéo demandée, en Mio ; `None` : celle de QEMU.
+    pub const fn video_memory_mib(self) -> Option<u32> {
+        match self {
+            Self::VgaMemory(mib) => Some(mib),
+            Self::NoGop | Self::Vga => None,
+        }
+    }
 }
 
 /// Une capture d'écran attendue : nom du fichier et état du menu.
@@ -202,6 +220,10 @@ pub struct Screen {
     /// tentatives refusées, puis ceux d'une tentative acceptée s'il en
     /// reste une.
     pub exit_marks: Option<usize>,
+    /// Vrai : la capture doit montrer des lignes écrites par le chargeur
+    /// lui-même dans le tampon d'image (`galet_gfx::console_line`), ce
+    /// qu'il fait dans le mode d'écran qu'il a posé.
+    pub lines: bool,
 }
 
 /// Chemin d'une capture d'écran de `scenario`.
@@ -944,12 +966,16 @@ fn listed_scenarios() -> Vec<Scenario> {
                     band: false,
                     marks: false,
                     exit_marks: None,
+                    lines: false,
                 },
             },
         ),
         gfx_blt(),
         gfx_keys(),
         gfx_escape(),
+        mode_small_list(),
+        mode_edid(),
+        mode_refused(),
         error_screen(),
         band_scenario(
             "panic-shown",
@@ -1033,6 +1059,7 @@ const WAITING_DARK: Screen = Screen {
     band: false,
     marks: false,
     exit_marks: None,
+    lines: false,
 };
 
 /// Flèches (séquences VT100 que le terminal série du micrologiciel
@@ -1107,13 +1134,20 @@ fn gfx_default() -> Scenario {
     let name = "gfx-default";
     Scenario {
         expects: vec![
-            contains("gfx: mode "),
+            contains("gfx: screen "),
+            contains("gfx: mode 2560x1600 "),
             contains("gfx: output Framebuffer(Bgrx)"),
             contains(frame(1)),
             contains("gfx: first frame "),
             Expect::AllOf(vec![frame(2).to_string(), "countdown Some(2)".to_string()]),
             Expect::AllOf(vec![frame(3).to_string(), "countdown Some(1)".to_string()]),
             contains("gfx: arena freed"),
+            // Sans EDID (OVMF n'en donne pas) : le plus grand mode de la
+            // liste, et non celui qu'OVMF avait choisi.
+            Expect::AllOf(vec![
+                "boot: screen: 2560x1600 BGR at ".to_string(),
+                ", largest mode offered (no EDID), firmware had ".to_string(),
+            ]),
             contains("init: all checks passed"),
         ],
         forbids: vec![
@@ -1164,6 +1198,8 @@ fn gfx_keys() -> Scenario {
             contains(&gfx_key(0x2, 0)),
             contains(&gfx_key(0x2, 1)),
             contains("gfx: arena freed"),
+            // L'autre système reçoit l'écran du micrologiciel.
+            contains(FIRMWARE_MODE_AGAIN),
             contains(testos::STARTED_OK),
         ],
         forbids: vec![
@@ -1202,12 +1238,19 @@ fn gfx_escape() -> Scenario {
             contains(frame(1)),
             contains(&gfx_key(0x2, 1)),
             contains("gfx: arena freed"),
+            // Mode sûr : l'écran revient au mode du micrologiciel avant le
+            // menu texte, et Silex démarre dans ce mode.
+            contains(FIRMWARE_MODE_AGAIN),
             contains("gfx: text menu (console)"),
             contains(MENU_TITLE),
             contains(&TESTOS_SELECTED),
+            Expect::AllOf(vec![
+                "boot: screen: ".to_string(),
+                ", firmware mode kept (text menu, safe mode)".to_string(),
+            ]),
             contains("init: all checks passed"),
         ],
-        forbids: vec!["gfx: arena KEPT", testos::STARTED],
+        forbids: vec!["gfx: arena KEPT", testos::STARTED, ", firmware had "],
         input: vec![
             Input::on(frame(1), ARROW_DOWN),
             Input::on(frame(2), "\x1b"),
@@ -1219,6 +1262,93 @@ fn gfx_escape() -> Scenario {
             &["test-build"],
         )
     }
+}
+
+/// Trace du retour au mode d'écran du micrologiciel, réussi.
+const FIRMWARE_MODE_AGAIN: &str = "gfx: screen firmware mode set again: true";
+
+/// Scénario du choix du mode d'écran : menu graphique capturé dans le mode
+/// retenu, puis Silex démarré, la ligne `boot: screen:` disant ce mode
+/// (`screen`) et pourquoi (`why`).
+fn mode_scenario(
+    name: &'static str,
+    purpose: &'static str,
+    features: &'static [&'static str],
+    display: Display,
+    screen: &str,
+    why: &str,
+) -> Scenario {
+    let mut scenario = gfx_scenario(
+        name,
+        purpose,
+        features,
+        &format!("gfx: mode {screen} "),
+        Shot {
+            name: "menu",
+            screen: WAITING_DARK,
+        },
+    );
+    scenario.display = display;
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        Expect::AllOf(vec![
+            format!("boot: screen: {screen} BGR at "),
+            format!(", {why}"),
+        ]),
+    );
+    scenario
+}
+
+/// Autre liste de modes : avec 8 Mio de mémoire vidéo, OVMF n'offre rien
+/// au-delà de 1 920 × 1 080, que le chargeur prend (le plus grand, sans
+/// EDID) ; menu à l'échelle 1.
+fn mode_small_list() -> Scenario {
+    mode_scenario(
+        "mode-small-list",
+        "autre liste de modes (8 Mio de mémoire vidéo) : le plus grand mode offert est pris, 1920x1080, et dit",
+        &["test-build"],
+        Display::VgaMemory(8),
+        "1920x1080",
+        "largest mode offered (no EDID), firmware had ",
+    )
+}
+
+/// Dalle de 1 024 × 768 selon l'EDID (`selftest-edid`) : son mode natif est
+/// pris, ni celui d'OVMF ni le plus grand.
+fn mode_edid() -> Scenario {
+    mode_scenario(
+        "mode-edid",
+        "EDID d'une dalle de 1024x768 : son mode natif est pris, ni celui du micrologiciel ni le plus grand",
+        &["selftest-edid"],
+        Display::Vga,
+        "1024x768",
+        "native mode of the panel (EDID), firmware had ",
+    )
+}
+
+/// `SetMode` refusé (`selftest-setmode-refused`) : le mode du micrologiciel
+/// est gardé, le menu graphique s'y affiche, et la ligne le dit.
+fn mode_refused() -> Scenario {
+    let mut scenario = gfx_scenario(
+        "mode-refused",
+        "SetMode refusé : le mode du micrologiciel est gardé, menu graphique compris, et la ligne de l'écran le dit",
+        &["selftest-setmode-refused"],
+        "gfx: screen SetMode refused",
+        Shot {
+            name: "menu",
+            screen: WAITING_DARK,
+        },
+    );
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        Expect::AllOf(vec![
+            "boot: screen: ".to_string(),
+            ", firmware mode kept (SetMode refused)".to_string(),
+        ]),
+    );
+    scenario.forbids.push(", firmware had ");
+    scenario.forbids.push("gfx: mode 2560x1600");
+    scenario
 }
 
 /// Mode donné pour `PixelBltOnly` : le menu est posé par `Blt` (même image
@@ -1413,6 +1543,9 @@ fn handoff_marks() -> Scenario {
             screen: Screen {
                 marks: true,
                 exit_marks: Some(0),
+                // Les lignes du démarrage, écrites par le chargeur dans le
+                // mode qu'il a posé.
+                lines: true,
                 ..WAITING_DARK
             },
         }],
@@ -2227,7 +2360,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 18);
+        assert_eq!(count(Package::Boot), 20);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2235,7 +2368,7 @@ mod tests {
     fn every_shot_is_taken_by_an_input_and_only_graphic_scenarios_have_shots() {
         for s in scenarios() {
             if !s.shots.is_empty() {
-                assert_eq!(s.display, Display::Vga, "{}", s.name);
+                assert!(s.display.is_graphic(), "{}", s.name);
             }
             for shot in &s.shots {
                 let path = shot_path(s.name, shot.name).display().to_string();
@@ -2251,6 +2384,7 @@ mod tests {
             // Le menu graphique n'existe qu'avec une carte graphique ; les
             // scénarios du menu texte n'en ont pas.
             let graphic = s.name.starts_with("gfx-")
+                || s.name.starts_with("mode-")
                 || [
                     "error-screen",
                     "panic-shown",
@@ -2260,7 +2394,7 @@ mod tests {
                     "gfx-chainload-fail",
                 ]
                 .contains(&s.name);
-            assert_eq!(s.display == Display::Vga, graphic, "{}", s.name);
+            assert_eq!(s.display.is_graphic(), graphic, "{}", s.name);
         }
     }
 
@@ -2297,6 +2431,9 @@ mod tests {
                 "gfx-blt",
                 "gfx-keys",
                 "gfx-escape",
+                "mode-small-list",
+                "mode-edid",
+                "mode-refused",
                 "error-screen",
                 "panic-shown",
                 "panic-late",
@@ -2718,7 +2855,9 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
-                "gfx-chainload-fail" => &["test-build"],
+                "gfx-chainload-fail" | "mode-small-list" => &["test-build"],
+                "mode-edid" => &["selftest-edid"],
+                "mode-refused" => &["selftest-setmode-refused"],
                 "diagnostic" | "silex-alone" => &["test-build"],
                 "gfx-no-memory" => &["selftest-gfx-no-memory"],
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],

@@ -171,7 +171,8 @@ fn kernel_version_into(buf: &mut [u8; KERNEL_VERSION_MAX]) -> &str {
 /// micrologiciel ne sait pas l'écrire.
 fn headline() -> &'static str {
     let accents = console::with_out(|out| out.test_string(cstr16!("\u{e9}")).unwrap_or(false));
-    if accents == Some(true) {
+    // Le chargeur qui écrit lui-même a la police du menu, accents compris.
+    if accents == Some(true) || console::owns_screen() {
         "D\u{e9}marrage de Silex..."
     } else {
         "Demarrage de Silex..."
@@ -449,7 +450,8 @@ fn exit_refused(refused: memory::ExitRefused) -> ! {
 }
 
 /// Ce que le noyau reçoit de l'écran : le tampon d'image du mode courant
-/// du GOP s'il peut y écrire (`galet_gfx::kernel_screen`), retenu aussi
+/// du GOP (celui que Galet a choisi avant le menu graphique, ou celui du
+/// micrologiciel) s'il peut y écrire (`galet_gfx::kernel_screen`), retenu aussi
 /// pour le bandeau d'erreur ; sinon un tampon vide, et la raison affichée.
 fn kernel_framebuffer() -> FramebufferInfo {
     let absent = FramebufferInfo {
@@ -481,7 +483,15 @@ fn kernel_framebuffer() -> FramebufferInfo {
                 GopFormat::Rgbx => ("RGB", PixelFormat::Rgb),
                 GopFormat::Bgrx => ("BGR", PixelFormat::Bgr),
             };
-            say!("boot: screen: {width}x{height} {name} at {addr:#x}");
+            // Le mode retenu et pourquoi ; s'il a changé, celui d'avant.
+            let (why, firmware) = gfx::screen_choice();
+            let why = why.as_str();
+            match firmware {
+                Some((w, h)) => say!(
+                    "boot: screen: {width}x{height} {name} at {addr:#x}, {why}, firmware had {w}x{h}"
+                ),
+                None => say!("boot: screen: {width}x{height} {name} at {addr:#x}, {why}"),
+            }
             FramebufferInfo {
                 addr: if cfg!(feature = "selftest-high-framebuffer") {
                     0x40_0000_0000

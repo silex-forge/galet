@@ -84,6 +84,13 @@ selftest-dmesg-corrupt = ["test-build", "selftest-dmesg-seed"]
 # Un octet du fichier écrit est faussé avant sa relecture : le chargeur le
 # voit, supprime le fichier et le dit (scénario `dmesg-unverified`).
 selftest-dmesg-readback = ["test-build", "selftest-dmesg-seed"]
+# Dalle de 1 024 × 768 annoncée par un EDID que le chargeur porte en lui
+# (OVMF n'en donne pas) : le mode natif de la dalle est pris même s'il
+# n'est ni celui du micrologiciel ni le plus grand (scénario `mode-edid`).
+selftest-edid = ["test-build"]
+# `SetMode` donné pour refusé : le mode du micrologiciel est gardé, et dit
+# (scénario `mode-refused`).
+selftest-setmode-refused = ["test-build"]
 selftest-panic = ["test-build"]
 selftest-panic-late = ["test-build"]
 selftest-exit-retry = ["test-build"]

@@ -10,8 +10,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 mod handoff;
 mod menu;
+mod modes;
 mod output;
 mod plain;
 
@@ -27,8 +30,13 @@ pub use menu::{
     DIAGNOSTIC_LABEL, EntryIcons, GfxMenu, MAX_ICONS, SILEX_LABEL_MAX, TICKS_PER_SECOND,
     TIMEOUT_SECONDS, Theme, entry_icon, entry_icons, fingerprint, silex_label,
 };
+pub use modes::{
+    Candidate, Kept, MAX_HEIGHT, MAX_MODES, MAX_WIDTH, Why, edid_native, scale_for, select,
+};
 pub use output::{
     MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,
     arena_bytes, choose_output, framebuffer_fits, kernel_screen,
 };
-pub use plain::{BAND_BACKGROUND, BAND_TEXT, Surface, error_band};
+pub use plain::{
+    BAND_BACKGROUND, BAND_TEXT, CONSOLE_TEXT, Surface, console_clear, console_line, error_band,
+};

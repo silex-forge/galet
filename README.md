@@ -1,9 +1,11 @@
 # Galet
 
-**État : 0.4.6 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.5.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
-entrée « Silex — diagnostic » ; le journal du noyau du démarrage
+entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
+résolution native de la dalle, jusqu'à 2 880 × 1 800) et agrandit menu
+et texte sur les écrans à haute densité ; le journal du noyau du démarrage
 précédent est retrouvé et écrit dans `\silex\dmesg.log` ; Galet suit
 Basalte 0.6.15 (contrat de démarrage 11) et Jaspe 0.41.5.**
 
@@ -23,8 +25,8 @@ même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
 même palette (schéma Galet, accent bleu-vert), **le logo de Silex** en
 regard de son entrée et une icône d'écran devant chaque autre système —
 mis en page et rastérisés par le même code que les applications. Tout
-cela tient dans un binaire de **222 208 octets** (plafond de 320 Kio
-vérifié à chaque commit : 105 472 octets de marge). Le menu apparaît en
+cela tient dans un binaire de **267 776 octets** en 0.5.0 (plafond de
+320 Kio vérifié à chaque commit : 59 904 octets de marge). Le menu apparaît en
 **12 à 26 ms** après l'entrée du chargeur sous QEMU avec KVM, scénarios
 graphiques lancés un à un (premier rendu plein écran en 1 280 × 800 :
 6 à 18 ms), puis seul ce qui change est redessiné.
@@ -74,11 +76,14 @@ de lire ce que le noyau a dit. Galet l'annonce avant de passer la main
   sur la première ligne va à la dernière, bas sur la dernière à la
   première, comme le menu texte), Début et Fin, Entrée démarre,
   Échap passe au menu texte (console de secours) ; toute touche arrête le
-  compte à rebours et affiche l'aide. Dessiné dans le mode d'écran courant
-  du micrologiciel (jamais changé : le noyau reçoit le même), de
-  640 × 400 à 2 048 × 2 048, pixels RGB ou BGR écrits directement dans le
-  tampon d'image, ou posés par `Blt` (mode `PixelBltOnly`, tampon d'image
-  annoncé trop petit). Thème sombre de la charte, ou clair si le chargeur
+  compte à rebours et affiche l'aide. Dessiné dans le mode d'écran que
+  Galet a choisi (voir « Mode d'écran » plus bas ; le noyau reçoit le
+  même), à partir de 640 × 400, pixels RGB ou BGR écrits directement
+  dans le tampon d'image, ou posés par `Blt` (mode `PixelBltOnly`,
+  tampon d'image annoncé trop petit). Sur un écran de 1 200 lignes ou
+  plus, le menu est dessiné réduit puis agrandi un nombre entier de fois
+  (2 à partir de 1 200 lignes, 3 à partir de 2 400) : police et icônes
+  gardent leur taille à l'œil. Thème sombre de la charte, ou clair si le chargeur
   est construit avec la fonctionnalité `theme-light` : rien n'est lu au
   démarrage pour le choisir. Chaque entrée porte une icône de tête :
   le logo de Silex pour Silex, l'icône « autre système » pour un
@@ -88,7 +93,31 @@ de lire ce que le noyau a dit. Galet l'annonce avant de passer la main
   flèches qui bouclent), quand il n'y a pas de GOP, que le mode est en
   `PixelBitMask`, trop petit ou trop grand, que l'arène ne peut être
   prise, que Jaspe rend une erreur ou que `Blt` échoue, ou sur Échap ;
-  après un repli, le menu reste en texte.
+  après un repli, le menu reste en texte, et l'écran dans le mode du
+  micrologiciel.
+
+**Mode d'écran.** Avant le menu graphique, Galet énumère les modes de la
+sortie graphique (GOP) et prend la **résolution native de la dalle**,
+lue dans son EDID (`EFI_EDID_ACTIVE_PROTOCOL`, sinon
+`EFI_EDID_DISCOVERED_PROTOCOL`) ; sans EDID lisible, le plus grand mode
+offert. Seuls comptent les modes directs de 32 bits (RGB ou BGR), d'au
+moins 640 × 400 et d'au plus **2 880 × 1 800** (ce que le bureau de Silex
+couvre), jamais plus grands que la dalle ; si le mode natif n'est pas
+offert ou dépasse cette limite, le plus grand qui reste, de préférence
+aux proportions de la dalle. Le menu, les lignes du démarrage et le
+noyau suivent ce mode. Si `SetMode` le refuse, ou si le mode n'a pas de
+tampon d'image où écrire, le mode du micrologiciel est gardé (ou remis).
+La ligne `boot: screen:` dit le mode retenu et pourquoi.
+
+**Mode sûr : Échap.** Si l'écran reste noir ou illisible dans le mode
+choisi, appuyer sur **Échap** pendant le menu (trois secondes, puis
+Silex démarre ; les touches frappées avant le menu sont jetées, on peut
+donc appuyer plusieurs fois dès l'allumage) : Galet remet le mode
+d'écran du micrologiciel, affiche le menu texte, et Silex démarre dans
+ce mode (`boot: screen: …, firmware mode kept (text menu, safe mode)`).
+Le menu texte, la console de secours et le lancement d'un autre système
+se font toujours dans le mode du micrologiciel : sa console texte ne
+connaît que celui-là.
 
 **Nom de l'entrée.** La première ligne nomme le système et la version de
 son **noyau** : `Silex 0.6.0`. La version est lue dans le fichier que le
@@ -130,10 +159,21 @@ La région est transmise au noyau sous le genre `PreservedLog`, hors de la
 projection physique. Aucun de ces cas ne bloque le démarrage.
 
 **Après le choix de Silex : plus aucun silence.** L'écran est effacé et
-le chargement s'écrit en clair sur la console du micrologiciel, en mode
-graphique comme en texte : `Démarrage de Silex...`, puis l'étape en cours
-(`boot: screen: 1280x800 BGR at 0x80000000` — le mode et l'adresse
-physique du tampon d'image transmis au noyau —, `boot: reading \silex\kernel.elf`,
+le chargement s'écrit en clair : sur la console du micrologiciel tant
+que l'écran est dans son mode ; dans le mode que Galet a posé, par Galet
+lui-même, dans le tampon d'image (police du menu, à la même échelle), et
+sur le port série du micrologiciel s'il en a un — la console du
+micrologiciel ne suit pas un mode qu'elle n'a pas choisi, et la
+réinitialiser remettrait le sien. `Démarrage de Silex...`, puis l'étape
+en cours (`boot: screen: 2880x1800 BGR at 0x80000000, native mode of the
+panel (EDID), firmware had 800x600` — le mode, l'adresse physique du
+tampon d'image transmis au noyau, la raison du choix et, s'il a changé,
+le mode qu'avait le micrologiciel ; les raisons : `native mode of the
+panel (EDID)`, `largest mode offered (no EDID)`, `largest mode offered
+within the panel and 2880x1800`, `firmware mode kept (text menu, safe
+mode)`, `firmware mode kept (no other usable mode)`, `firmware mode kept
+(SetMode refused)`, `firmware mode kept (no framebuffer in the chosen
+mode)` —, `boot: reading \silex\kernel.elf`,
 `boot: loading the kernel (<n> bytes)`, `boot: reading \silex\boot.img`,
 `boot: mapping memory`, `boot: memory map: <n> entries, <m> RAM ranges
 (limit 256)`, `boot: measuring the clock`), et pour finir `boot: leaving
@@ -395,9 +435,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 41 scénarios QEMU (42 scénarios en tout, dont
+`cargo xtask test` lance 44 scénarios QEMU (45 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-29 variantes compilées du chargeur et de testos.
+31 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -407,9 +447,26 @@ puis une seconde plus tard ; le compte à rebours démarre le **vrai noyau
 de Basalte**), `gfx-light` (thème clair), `gfx-blt` (même image posée par
 `Blt`), `gfx-keys` (bas, capture, deux fois haut — la seconde boucle
 vers la dernière ligne —, deux fois bas — la première boucle vers la
-première ligne —, Entrée lance testos), `gfx-escape` (Échap rend le menu texte, même
-entrée choisie), `menu-text-fallback` (sans carte graphique : le menu
-texte, Silex démarré). Les constructions de test écrivent sur le port
+première ligne —, Entrée lance testos, après le retour au mode du
+micrologiciel), `gfx-escape` (Échap rend le menu texte, même entrée
+choisie, dans le mode du micrologiciel remis : le mode sûr),
+`menu-text-fallback` (sans carte graphique : le menu texte, Silex
+démarré).
+
+**Mode d'écran** (trois scénarios, et ceux du menu graphique) : sous
+QEMU, OVMF offre une liste de modes qui dépend de la mémoire vidéo de la
+carte et ne donne pas d'EDID. `gfx-default` exige le plus grand mode de la liste
+(`boot: screen: 2560x1600 … largest mode offered (no EDID), firmware had
+…`), menu à l'échelle 2 comparé au pixel près ; `mode-small-list` donne
+une autre liste (8 Mio de mémoire vidéo : rien au-delà de 1 920 × 1 080,
+qui est pris, menu à l'échelle 1) ; `mode-edid` (`selftest-edid` : une
+dalle de 1 024 × 768 annoncée par un EDID que le chargeur de test porte
+en lui) exige le mode natif de la dalle, ni celui d'OVMF ni le plus
+grand ; `mode-refused` (`selftest-setmode-refused`) exige le mode du
+micrologiciel gardé, menu graphique compris, et la raison dite ;
+`handoff-marks` exige à la capture les lignes du démarrage écrites par
+le chargeur dans le mode qu'il a posé. Rien de cela n'est prouvé sur
+matériel réel. Les constructions de test écrivent sur le port
 série, par `EFI_SERIAL_IO_PROTOCOL`, des lignes `gfx: …` (mode, sortie,
 chaque image rendue, touches, temps jusqu'à la première image, pic de
 l'arène rendue) qui synchronisent les captures ; le chargeur de version
@@ -532,9 +589,22 @@ suite et Silex démarre.
   l'option de démarrage suivante n'est plus essayée d'elle-même, il faut
   la choisir dans le menu.
 
-- Écran de plus de 2 048 pixels de côté (2 560 × 1 600, 4K) : menu texte,
-  le tampon arrière de `jaspe-boot` étant borné à 2 048 ; Galet ne change
-  pas de mode (le noyau reçoit celui du micrologiciel).
+- **Choix du mode d'écran non éprouvé sur matériel réel.** Sous QEMU,
+  OVMF ne donne pas d'EDID : le chemin de l'EDID n'est éprouvé qu'avec
+  un EDID que le chargeur de test porte en lui, et la lecture des
+  protocoles EDID d'un vrai micrologiciel ne l'est pas. Sans EDID, le
+  plus grand mode offert n'est pas forcément celui de la dalle. Un écran
+  noir ou illisible se rattrape par Échap (mode sûr), à l'aveugle.
+- L'échelle du menu et du texte est entière et ne dépend que de la
+  taille de l'écran en pixels (2 à partir de 1 200 lignes), pas de sa
+  taille physique : l'agrandissement répète les pixels, sans lissage.
+- Dans le mode posé par Galet, les lignes du démarrage ne passent plus
+  par la console du micrologiciel : une console redirigée par le
+  micrologiciel ailleurs que sur son port série
+  (`EFI_SERIAL_IO_PROTOCOL`) ne les reçoit pas.
+- Aucun mode de plus de 2 880 × 1 800 n'est choisi ; si le micrologiciel
+  n'offre rien d'autre, son mode est gardé, et un écran qui, réduit par
+  l'échelle, dépasse encore 2 048 pixels de côté a le menu texte.
 - Le menu graphique n'a pas les touches `1` à `9` du menu texte, ni de
   ligne pour les messages (lancement manqué, entrées trop grandes ou en
   trop) : ils passent par la console texte avant que le menu soit

@@ -6,6 +6,7 @@
 //! au démarrage. Aucune panique, quelle que soit la géométrie reçue : ce
 //! qui ne tient pas n'est pas dessiné.
 
+use crate::modes::scale_for;
 use jaspe_atlas::{Atlas, Face};
 use jaspe_boot::GopFormat;
 
@@ -172,63 +173,135 @@ fn draw_glyph(
     }
 }
 
-/// Peint en haut de l'écran un bandeau rouge qui porte `lines`, une ligne
-/// de texte par élément, coupée à la largeur de l'écran et continuée sur
-/// la ligne suivante ; ce qui dépasse le bas de l'écran n'est pas écrit.
-/// Rend la hauteur du bandeau en pixels (0 : rien n'a pu être dessiné).
-pub fn error_band(surface: &mut Surface<'_>, format: GopFormat, lines: &[&str]) -> usize {
-    let atlas = &jaspe_atlas::BOOT;
-    let Some(face) = atlas.face(FACE.0, FACE.1).and_then(|f| atlas.faces.get(f)) else {
-        return 0;
-    };
-    let scale = if surface.height >= DOUBLE_FROM_HEIGHT {
-        2
-    } else {
-        1
-    };
-    let size = usize::from(face.size);
-    let upem = usize::from(atlas.upem.max(1));
-    let ascent = usize::try_from(atlas.ascender.max(0)).unwrap_or(0) * size / upem;
-    let line_height = (size + size / 2) * scale;
-    let margin = MARGIN * scale;
-    let (fg, bg) = (format.convert(BAND_TEXT), format.convert(BAND_BACKGROUND));
-    let right = surface.width.saturating_sub(margin);
+/// Mise en page d'un texte dans la face du chargeur, à une échelle.
+struct Typeset<'a> {
+    atlas: &'a Atlas<'a>,
+    face: &'a Face<'a>,
+    scale: usize,
+}
 
-    // Première passe : nombre de lignes après coupure ; seconde : dessin.
-    let mut rows = 0;
-    for pass in 0..2 {
-        if pass == 1 {
-            let height = (rows * line_height + 2 * margin).min(surface.height);
-            for y in 0..height {
-                for x in 0..surface.width {
-                    surface.put(x, y, bg);
-                }
-            }
-            rows = 0;
-        }
+impl<'a> Typeset<'a> {
+    /// `None` si l'atlas n'a pas la face du chargeur.
+    fn new(scale: usize) -> Option<Self> {
+        let atlas = &jaspe_atlas::BOOT;
+        let face = atlas
+            .face(FACE.0, FACE.1)
+            .and_then(|f| atlas.faces.get(f))?;
+        Some(Self { atlas, face, scale })
+    }
+
+    /// Hauteur d'une ligne, en pixels de l'écran.
+    fn line_height(&self) -> usize {
+        let size = usize::from(self.face.size);
+        (size + size / 2) * self.scale
+    }
+
+    /// Marge à gauche et à droite du texte, en pixels de l'écran.
+    const fn margin(&self) -> usize {
+        MARGIN * self.scale
+    }
+
+    /// Met en page `lines` (une ligne par élément, coupée à la largeur de
+    /// l'écran et continuée dessous) à partir de l'ordonnée `top`, et rend
+    /// le nombre de lignes occupées ; avec `colours` (texte, fond), les
+    /// dessine, sauf ce qui dépasserait le bas de l'écran.
+    fn lines(
+        &self,
+        surface: &mut Surface<'_>,
+        lines: &[&str],
+        top: usize,
+        colours: Option<(u32, u32)>,
+    ) -> usize {
+        let (scale, margin, line_height) = (self.scale, self.margin(), self.line_height());
+        let size = usize::from(self.face.size);
+        let upem = usize::from(self.atlas.upem.max(1));
+        let ascent = usize::try_from(self.atlas.ascender.max(0)).unwrap_or(0) * size / upem;
+        let right = surface.width.saturating_sub(margin);
+        let mut rows = 0usize;
         for text in lines {
             let mut x = margin;
             for c in text.chars() {
-                let Some(g) = atlas.glyph(c).or_else(|| atlas.glyph('?')) else {
+                let Some(g) = self.atlas.glyph(c).or_else(|| self.atlas.glyph('?')) else {
                     continue;
                 };
-                let step = advance(atlas, face, g) * scale;
+                let step = advance(self.atlas, self.face, g) * scale;
                 if x + step > right && x > margin {
                     rows += 1;
                     x = margin;
                 }
-                if pass == 1 {
-                    let baseline = margin + rows * line_height + ascent * scale;
-                    if baseline + line_height <= surface.height + ascent * scale {
-                        draw_glyph(surface, face, g, (x, baseline), scale, (fg, bg));
+                if let Some(colours) = colours {
+                    let baseline = top
+                        .saturating_add(rows.saturating_mul(line_height))
+                        .saturating_add(ascent * scale);
+                    if baseline.saturating_add(line_height) <= surface.height + ascent * scale {
+                        draw_glyph(surface, self.face, g, (x, baseline), scale, colours);
                     }
                 }
                 x += step;
             }
             rows += 1;
         }
+        rows
     }
-    (rows * line_height + 2 * margin).min(surface.height)
+}
+
+/// Peint en haut de l'écran un bandeau rouge qui porte `lines`, une ligne
+/// de texte par élément, coupée à la largeur de l'écran et continuée sur
+/// la ligne suivante ; ce qui dépasse le bas de l'écran n'est pas écrit.
+/// Rend la hauteur du bandeau en pixels (0 : rien n'a pu être dessiné).
+pub fn error_band(surface: &mut Surface<'_>, format: GopFormat, lines: &[&str]) -> usize {
+    let scale = if surface.height >= DOUBLE_FROM_HEIGHT {
+        2
+    } else {
+        1
+    };
+    let Some(typeset) = Typeset::new(scale) else {
+        return 0;
+    };
+    let margin = typeset.margin();
+    let (fg, bg) = (format.convert(BAND_TEXT), format.convert(BAND_BACKGROUND));
+    let rows = typeset.lines(surface, lines, margin, None);
+    let height = (rows * typeset.line_height() + 2 * margin).min(surface.height);
+    surface.fill(0, 0, surface.width, height, bg);
+    typeset.lines(surface, lines, margin, Some((fg, bg)));
+    height
+}
+
+/// Texte des lignes du chargeur (gris clair, celui de la console du
+/// micrologiciel), en 0x00RRGGBB ; le fond est noir.
+pub const CONSOLE_TEXT: u32 = 0x00AA_AAAA;
+
+/// Efface l'écran : tout en noir.
+pub fn console_clear(surface: &mut Surface<'_>) {
+    surface.fill(0, 0, surface.width, surface.height, 0);
+}
+
+/// Écrit `text` en gris clair sur noir à partir de la ligne de pixels `y`,
+/// coupé à la largeur de l'écran et continué dessous, à l'échelle de
+/// l'écran ([`scale_for`]) ; rend l'ordonnée de la ligne suivante. Sans
+/// place jusqu'au bas de l'écran, celui-ci est effacé et le texte reprend
+/// en haut. Ce que le chargeur écrit lui-même quand il a changé le mode
+/// d'écran : la console du micrologiciel ne suit pas ce mode.
+pub fn console_line(surface: &mut Surface<'_>, format: GopFormat, y: usize, text: &str) -> usize {
+    let Some(typeset) = Typeset::new(scale_for(surface.width, surface.height)) else {
+        return y;
+    };
+    let rows = typeset.lines(surface, &[text], 0, None);
+    let height = rows.saturating_mul(typeset.line_height());
+    let top = if y.saturating_add(height) > surface.height {
+        console_clear(surface);
+        0
+    } else {
+        y
+    };
+    surface.fill(0, top, surface.width, height, 0);
+    typeset.lines(
+        surface,
+        &[text],
+        top,
+        Some((format.convert(CONSOLE_TEXT), 0)),
+    );
+    top.saturating_add(height)
 }
 
 #[cfg(test)]
@@ -325,6 +398,77 @@ mod tests {
         let low = band(&mut screen(48, 48, 1080), 48, 48, 1080, &["x"]);
         let high = band(&mut screen(48, 48, 1600), 48, 48, 1600, &["x"]);
         assert_eq!(high, 2 * low);
+    }
+
+    fn line(pixels: &mut [u32], side: (usize, usize, usize), y: usize, text: &str) -> usize {
+        let (stride, width, height) = side;
+        let mut surface = Surface::new(pixels, stride, width, height).unwrap();
+        console_line(&mut surface, GopFormat::Bgrx, y, text)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
+    fn console_lines_follow_one_another_light_on_black() {
+        let side = (330, 320, 200);
+        let mut pixels = screen(330, 320, 200);
+        let first = line(&mut pixels, side, 0, "boot: reading \\silex\\kernel.elf");
+        assert!((16..40).contains(&first), "{first}");
+        let second = line(&mut pixels, side, first, "boot: é");
+        assert_eq!(second, 2 * first);
+        for (y, row) in pixels.chunks(330).enumerate() {
+            assert!(row[320..].iter().all(|&p| p == PAD), "remplissage, {y}");
+            if y < second {
+                assert!(row[..320].iter().all(|&p| p != OLD), "ligne {y} effacée");
+            } else {
+                assert!(row[..320].iter().all(|&p| p == OLD), "sous le texte, {y}");
+            }
+        }
+        assert!(pixels.contains(&CONSOLE_TEXT));
+        assert!(pixels.contains(&0), "fond noir");
+        // Une ligne longue continue sur la suivante.
+        let long = "0123456789 ".repeat(20);
+        let after = line(&mut pixels, side, second, &long);
+        assert!(after > second + first, "{after}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
+    fn a_full_screen_is_cleared_and_the_text_starts_again_at_the_top() {
+        let side = (64, 64, 50);
+        let mut pixels = screen(64, 64, 50);
+        let first = line(&mut pixels, side, 0, "a");
+        let second = line(&mut pixels, side, first, "b");
+        assert_eq!(second, 2 * first);
+        // Plus de place pour une troisième ligne : écran effacé, reprise en
+        // haut ; rien de l'ancien texte ne reste.
+        let third = line(&mut pixels, side, second, "");
+        assert_eq!(third, first);
+        assert!(pixels.iter().all(|&p| p == 0));
+        // Ordonnée absurde : pareil, jamais de panique.
+        assert_eq!(line(&mut pixels, side, usize::MAX, "c"), first);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "écrans trop grands pour Miri")]
+    fn a_high_screen_doubles_the_console_text() {
+        // L'échelle du menu : il faut aussi la largeur de deux menus.
+        let low = line(&mut screen(1280, 1280, 1080), (1280, 1280, 1080), 0, "x");
+        let high = line(&mut screen(1280, 1280, 1600), (1280, 1280, 1600), 0, "x");
+        assert_eq!(high, 2 * low);
+    }
+
+    #[test]
+    fn clearing_blackens_the_screen_and_a_tiny_one_is_never_overrun() {
+        let mut pixels = screen(10, 8, 4);
+        console_clear(&mut Surface::new(&mut pixels, 10, 8, 4).unwrap());
+        for row in pixels.chunks(10) {
+            assert!(row[..8].iter().all(|&p| p == 0));
+            assert!(row[8..].iter().all(|&p| p == PAD));
+        }
+        // Écran minuscule : rien n'est écrit dehors.
+        let mut tiny = screen(3, 1, 1);
+        line(&mut tiny, (3, 1, 1), 0, "Wy@ é");
+        assert_eq!(tiny[1..], [PAD, PAD]);
     }
 
     #[test]

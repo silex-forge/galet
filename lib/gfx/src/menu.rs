@@ -2,6 +2,9 @@
 //! ticks de Galet ([`TICK_MS`]), libellés pris tels que Galet les a
 //! validés.
 
+use alloc::vec::Vec;
+
+use crate::modes::scale_for;
 use galet_bootmenu::{MAX_ENTRIES, MENU_TIMEOUT_TICKS, TICK_MS};
 use jaspe_boot::{Action, BootError, BootIcon, BootMenu, GopFormat, Key};
 use jaspe_geom::{Rect, Size};
@@ -130,6 +133,13 @@ pub struct GfxMenu {
     menu: BootMenu<'static, 'static>,
     /// Ticks écoulés dans la seconde en cours.
     ticks: u32,
+    /// Écran, en pixels.
+    screen: (usize, usize),
+    /// Échelle entière du menu sur cet écran ([`scale_for`]).
+    scale: usize,
+    /// À une échelle de 2 ou plus : le menu réduit, tel que Jaspe le
+    /// recopie, avant agrandissement (vide à l'échelle 1).
+    small: Vec<u32>,
 }
 
 impl core::fmt::Debug for GfxMenu {
@@ -141,11 +151,15 @@ impl core::fmt::Debug for GfxMenu {
 impl GfxMenu {
     /// Menu des `labels` (Silex d'abord), `default` choisie, démarrée au
     /// bout de `seconds` secondes sans touche (0 : pas de compte à
-    /// rebours), sur un écran de `width` × `height`.
+    /// rebours), sur un écran de `width` × `height`. Sur un écran à haute
+    /// densité, le menu est dessiné réduit puis agrandi un nombre entier
+    /// de fois ([`scale_for`]) : police et icônes gardent leur taille à
+    /// l'œil.
     ///
     /// # Errors
     /// Celles de `jaspe-boot` (écran vide ou trop grand, cœur
-    /// d'interface).
+    /// d'interface) ; [`BootError::Memory`] si le tampon du menu réduit
+    /// est refusé.
     pub fn new(
         labels: &[&str],
         default: usize,
@@ -156,6 +170,18 @@ impl GfxMenu {
     ) -> Result<Self, BootError> {
         let side = |v: usize| u32::try_from(v).map_err(|_| BootError::Size);
         let icons = entry_icons(labels.len());
+        let scale = scale_for(width, height);
+        let (small_width, small_height) = (width / scale, height / scale);
+        let mut small = Vec::new();
+        if scale > 1 {
+            let pixels = small_width
+                .checked_mul(small_height)
+                .ok_or(BootError::Size)?;
+            small
+                .try_reserve_exact(pixels)
+                .map_err(|_| BootError::Memory)?;
+            small.resize(pixels, 0);
+        }
         let mut menu = BootMenu::with_icons(
             Fonts {
                 atlas: &jaspe_atlas::BOOT,
@@ -164,12 +190,18 @@ impl GfxMenu {
             icons.as_slice(),
             default,
             seconds,
-            Size::new(side(width)?, side(height)?),
+            Size::new(side(small_width)?, side(small_height)?),
             theme.palette(),
         )?;
         // Les flèches bouclent, comme dans le menu texte.
         menu.set_wrap(true);
-        Ok(Self { menu, ticks: 0 })
+        Ok(Self {
+            menu,
+            ticks: 0,
+            screen: (width, height),
+            scale,
+            small,
+        })
     }
 
     /// Une touche d'`EFI_INPUT_KEY` (code de balayage, caractère UCS-2).
@@ -207,7 +239,27 @@ impl GfxMenu {
         stride: usize,
         format: GopFormat,
     ) -> Result<Rect, BootError> {
-        self.menu.render(out, stride, format)
+        if self.scale == 1 {
+            return self.menu.render(out, stride, format);
+        }
+        let (width, height) = self.screen;
+        let need = stride
+            .checked_mul(height.saturating_sub(1))
+            .and_then(|n| n.checked_add(width));
+        if stride < width || need.is_none_or(|n| out.len() < n) {
+            return Err(BootError::Buffer);
+        }
+        let small = (width / self.scale, height / self.scale);
+        let rect = self.menu.render(&mut self.small, small.0, format)?;
+        Ok(enlarge(
+            &self.small,
+            small,
+            rect,
+            self.scale,
+            out,
+            stride,
+            self.screen,
+        ))
     }
 
     /// Entrée choisie.
@@ -221,6 +273,64 @@ impl GfxMenu {
     pub const fn countdown(&self) -> Option<u32> {
         self.menu.countdown()
     }
+}
+
+/// Recopie dans `dst` (écran de `width` × `height`, `stride` pixels par
+/// ligne) le rectangle `rect` de `src` (image de `small_width` ×
+/// `small_height`), chaque pixel agrandi `scale` fois ; ce qui touche le
+/// bord droit ou le bas de l'image est prolongé jusqu'au bord de l'écran
+/// (le reste de la division). Rend le rectangle écrit.
+fn enlarge(
+    src: &[u32],
+    (small_width, small_height): (usize, usize),
+    rect: Rect,
+    scale: usize,
+    dst: &mut [u32],
+    stride: usize,
+    (width, height): (usize, usize),
+) -> Rect {
+    let empty = Rect::from_ltrb(0, 0, 0, 0);
+    let clamp = |v: i32, max: usize| usize::try_from(v).unwrap_or(0).min(max);
+    let (x0, x1) = (clamp(rect.x0(), small_width), clamp(rect.x1(), small_width));
+    let (y0, y1) = (
+        clamp(rect.y0(), small_height),
+        clamp(rect.y1(), small_height),
+    );
+    if x0 >= x1 || y0 >= y1 || scale == 0 {
+        return empty;
+    }
+    // Jusqu'au bord de l'écran quand le rectangle touche celui de l'image.
+    let end = |small_end: usize, small_side: usize, side: usize| {
+        if small_end == small_side {
+            side
+        } else {
+            small_end.saturating_mul(scale).min(side)
+        }
+    };
+    let (left, right) = (
+        x0.saturating_mul(scale).min(width),
+        end(x1, small_width, width),
+    );
+    let (top, bottom) = (
+        y0.saturating_mul(scale).min(height),
+        end(y1, small_height, height),
+    );
+    for y in top..bottom {
+        let from = (y / scale)
+            .min(small_height - 1)
+            .saturating_mul(small_width);
+        let row = src.get(from..).unwrap_or_default();
+        let line = dst.get_mut(y.saturating_mul(stride)..).unwrap_or_default();
+        for x in left..right {
+            if let (Some(to), Some(pixel)) =
+                (line.get_mut(x), row.get((x / scale).min(small_width - 1)))
+            {
+                *to = *pixel;
+            }
+        }
+    }
+    let side = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    Rect::from_ltrb(side(left), side(top), side(right), side(bottom))
 }
 
 /// Empreinte FNV-1a sur 64 bits des pixels `pixels` (octets de chaque
@@ -410,6 +520,84 @@ mod tests {
         assert!(GfxMenu::new(&["Silex"], 0, 0, 0, 400, Theme::Dark).is_err());
         assert!(GfxMenu::new(&["Silex"], 0, 0, 4096, 400, Theme::Dark).is_err());
         assert!(GfxMenu::new(&["Silex"], 0, 0, usize::MAX, 400, Theme::Dark).is_err());
+    }
+
+    #[test]
+    fn a_rectangle_is_enlarged_pixel_by_pixel_up_to_the_edges_of_the_screen() {
+        // Écran de 7 × 5 (pas de 9) : 3 × 2 à l'échelle 2, une colonne et
+        // une ligne de reste, qui répètent le bord.
+        let src = [1, 2, 3, 4, 5, 6];
+        let mut dst = [0; 9 * 5];
+        let all = Rect::from_ltrb(0, 0, 3, 2);
+        let done = enlarge(&src, (3, 2), all, 2, &mut dst, 9, (7, 5));
+        assert_eq!(done, Rect::from_ltrb(0, 0, 7, 5));
+        let rows: std::vec::Vec<&[u32]> = dst.chunks(9).collect();
+        assert_eq!(rows[0], [1, 1, 2, 2, 3, 3, 3, 0, 0]);
+        assert_eq!(rows[1], rows[0]);
+        assert_eq!(rows[2], [4, 4, 5, 5, 6, 6, 6, 0, 0]);
+        assert_eq!(rows[3], rows[2]);
+        assert_eq!(rows[4], rows[2]);
+        // Un rectangle intérieur : lui seul, agrandi.
+        let mut dst = [0; 9 * 5];
+        let inner = Rect::from_ltrb(1, 0, 2, 1);
+        let done = enlarge(&src, (3, 2), inner, 2, &mut dst, 9, (7, 5));
+        assert_eq!(done, Rect::from_ltrb(2, 0, 4, 2));
+        assert_eq!(dst.iter().filter(|&&p| p == 2).count(), 4);
+        assert_eq!(dst.iter().filter(|&&p| p != 0).count(), 4);
+        // Rien à recopier, rectangle hors de l'image, tampons trop courts :
+        // rien n'est écrit hors des bornes, jamais de panique.
+        let nothing = Rect::from_ltrb(0, 0, 0, 0);
+        assert!(enlarge(&src, (3, 2), nothing, 2, &mut dst, 9, (7, 5)).is_empty());
+        let outside = Rect::from_ltrb(-5, -5, 40, 40);
+        assert_eq!(
+            enlarge(&src, (3, 2), outside, 2, &mut dst, 9, (7, 5)),
+            Rect::from_ltrb(0, 0, 7, 5)
+        );
+        enlarge(&src[..2], (3, 2), all, 2, &mut dst[..11], 9, (7, 5));
+        assert!(enlarge(&src, (0, 0), all, 2, &mut dst, 9, (7, 5)).is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
+    fn a_high_screen_shows_the_small_menu_enlarged() {
+        // 1 281 × 1 201 : échelle 2, menu de 640 × 600, un pixel de reste.
+        let (w, h) = (1281, 1201);
+        let labels = ["Silex 0.2.0", "autre"];
+        let mut big = GfxMenu::new(&labels, 0, 3, w, h, Theme::Dark).unwrap();
+        let mut small = GfxMenu::new(&labels, 0, 3, 640, 600, Theme::Dark).unwrap();
+        let (mut out, mut reference) = (vec![0; (w + 3) * h], vec![0; 640 * 600]);
+        let check = |out: &[u32], reference: &[u32]| {
+            for y in 0..h {
+                for x in 0..w {
+                    let want = reference[(y / 2).min(599) * 640 + (x / 2).min(639)];
+                    assert_eq!(out[y * (w + 3) + x], want, "({x}, {y})");
+                }
+            }
+        };
+        let whole = big.render(&mut out, w + 3, GopFormat::Bgrx).unwrap();
+        small.render(&mut reference, 640, GopFormat::Bgrx).unwrap();
+        assert_eq!(whole, Rect::from_ltrb(0, 0, 1281, 1201));
+        check(&out, &reference);
+        assert!(out.chunks(w + 3).all(|row| row[w..] == [0, 0, 0]));
+        // Une touche : seul le rectangle changé est recopié, agrandi.
+        big.key(0x02, 0).unwrap();
+        small.key(0x02, 0).unwrap();
+        let part = big.render(&mut out, w + 3, GopFormat::Bgrx).unwrap();
+        let small_part = small.render(&mut reference, 640, GopFormat::Bgrx).unwrap();
+        assert!(!part.is_empty() && part.area() < whole.area());
+        assert_eq!(part.x0(), 2 * small_part.x0());
+        assert_eq!(part.y0(), 2 * small_part.y0());
+        check(&out, &reference);
+        // Tampon trop court ou pas trop étroit : refusé.
+        let mut short = vec![0; (w + 3) * (h - 1) + w - 1];
+        assert_eq!(
+            big.render(&mut short, w + 3, GopFormat::Bgrx),
+            Err(BootError::Buffer)
+        );
+        assert_eq!(
+            big.render(&mut out, w - 1, GopFormat::Bgrx),
+            Err(BootError::Buffer)
+        );
     }
 
     /// Empreinte du menu neuf de trois entrées en 1 280 × 800 (la taille

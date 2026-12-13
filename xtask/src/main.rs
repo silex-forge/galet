@@ -202,7 +202,8 @@ fn qemu_command(
 ) -> Command {
     let qemu = QemuCommand::new(&firmware.code, &firmware.vars, esp)
         .headless(headless)
-        .vga(machine.display == Display::Vga)
+        .vga(machine.display.is_graphic())
+        .vga_memory_mib(machine.display.video_memory_mib())
         .kvm(kvm_enabled(settings))
         .reboots(machine.reboots)
         .esp_image(esp.is_file())

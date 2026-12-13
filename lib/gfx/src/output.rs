@@ -1,13 +1,15 @@
 //! Choix de la sortie du menu : tampon d'image du GOP, `Blt`, ou repli en
 //! texte ; taille de l'arène à prendre d'avance.
 
+use crate::modes::scale_for;
 use jaspe_boot::GopFormat;
 
 /// Plus petit mode graphique accepté (en dessous : menu texte).
 pub const MIN_WIDTH: usize = 640;
 /// Voir [`MIN_WIDTH`].
 pub const MIN_HEIGHT: usize = 400;
-/// Plus grand côté accepté : celui de `jaspe-boot` (tampon arrière borné).
+/// Plus grand côté du menu tel qu'il est dessiné, avant agrandissement
+/// (`crate::scale_for`) : celui de `jaspe-boot` (tampon arrière borné).
 pub const MAX_SIDE: usize = jaspe_boot::MAX_SIDE as usize;
 /// Mémoire de l'interface (arbre, paragraphes, cache de glyphes, listes
 /// d'affichage) prévue dans l'arène en plus des tampons d'image, comme le
@@ -124,7 +126,8 @@ pub enum TextReason {
     BitMask,
     /// Mode plus petit que [`MIN_WIDTH`] × [`MIN_HEIGHT`].
     TooSmall,
-    /// Mode plus grand que [`MAX_SIDE`] de côté.
+    /// Mode plus grand que [`MAX_SIDE`] de côté, même réduit par l'échelle
+    /// du menu.
     TooLarge,
     /// L'arène n'a pas pu être prise.
     NoArena,
@@ -191,7 +194,8 @@ pub fn choose_output(mode: Option<&Mode>) -> Result<Output, TextReason> {
     if mode.width < MIN_WIDTH || mode.height < MIN_HEIGHT {
         return Err(TextReason::TooSmall);
     }
-    if mode.width > MAX_SIDE || mode.height > MAX_SIDE {
+    let scale = scale_for(mode.width, mode.height);
+    if mode.width / scale > MAX_SIDE || mode.height / scale > MAX_SIDE {
         return Err(TextReason::TooLarge);
     }
     let format = match mode.kind {
@@ -207,16 +211,27 @@ pub fn choose_output(mode: Option<&Mode>) -> Result<Output, TextReason> {
     })
 }
 
-/// Octets de l'arène, pris d'avance : le tampon arrière de Jaspe (largeur
-/// × hauteur × 4), le tampon du `Blt` s'il en faut un, et [`UI_BYTES`].
+/// Octets de l'arène, pris d'avance : le tampon arrière de Jaspe (le menu
+/// tel qu'il est dessiné : l'écran divisé par l'échelle, 4 octets par
+/// pixel), à une échelle de 2 ou plus le tampon du menu réduit (autant),
+/// le tampon du `Blt` s'il en faut un (l'écran entier), et [`UI_BYTES`].
 #[must_use]
 pub fn arena_bytes(mode: &Mode, output: Output) -> Option<usize> {
     let screen = mode.width.checked_mul(mode.height)?.checked_mul(4)?;
-    let buffers = match output {
-        Output::Framebuffer(_) => 1,
-        Output::Blt => 2,
+    let scale = scale_for(mode.width, mode.height);
+    let small = (mode.width / scale)
+        .checked_mul(mode.height / scale)?
+        .checked_mul(4)?;
+    let drawn = if scale > 1 {
+        small.checked_mul(2)?
+    } else {
+        small
     };
-    screen.checked_mul(buffers)?.checked_add(UI_BYTES)
+    let blt = match output {
+        Output::Framebuffer(_) => 0,
+        Output::Blt => screen,
+    };
+    drawn.checked_add(blt)?.checked_add(UI_BYTES)
 }
 
 #[cfg(test)]
@@ -308,8 +323,14 @@ mod tests {
             choose_output(Some(&mode(640, 399, PixelKind::Bgr))),
             Err(TextReason::TooSmall)
         );
+        // Un grand écran est réduit par l'échelle du menu ; trop large et
+        // trop bas pour l'être : refusé.
         assert_eq!(
             choose_output(Some(&mode(2560, 1600, PixelKind::Bgr))),
+            Ok(Output::Framebuffer(GopFormat::Bgrx))
+        );
+        assert_eq!(
+            choose_output(Some(&mode(4096, 700, PixelKind::Bgr))),
             Err(TextReason::TooLarge)
         );
         assert!(choose_output(Some(&mode(640, 400, PixelKind::Bgr))).is_ok());
@@ -325,11 +346,22 @@ mod tests {
             Some(screen + UI_BYTES)
         );
         assert_eq!(arena_bytes(&m, Output::Blt), Some(2 * screen + UI_BYTES));
-        // Au plus grand mode : 16 Mio par tampon, jamais de débordement.
+        // Écran à l'échelle 2 : le tampon arrière et le tampon du menu
+        // réduit (un quart d'écran chacun), le tampon du `Blt` entier.
+        let high = mode(2560, 1600, PixelKind::Bgr);
+        let small = 1280 * 800 * 4;
+        assert_eq!(
+            arena_bytes(&high, Output::Framebuffer(GopFormat::Bgrx)),
+            Some(2 * small + UI_BYTES)
+        );
+        assert_eq!(
+            arena_bytes(&high, Output::Blt),
+            Some(2 * small + 4 * small + UI_BYTES)
+        );
         let big = mode(MAX_SIDE, MAX_SIDE, PixelKind::BltOnly);
         assert_eq!(
             arena_bytes(&big, Output::Blt),
-            Some(32 * 1024 * 1024 + UI_BYTES)
+            Some(24 * 1024 * 1024 + UI_BYTES)
         );
         let absurd = Mode {
             width: usize::MAX,

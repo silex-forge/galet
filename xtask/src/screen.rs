@@ -141,8 +141,9 @@ pub fn differences(actual: &Image, expected: &Image) -> (usize, Option<(usize, u
 }
 
 /// Taille au plus d'une capture relue : en-tête et pixels d'un écran de
-/// `MAX_SIDE` × `MAX_SIDE` (au-delà, le menu graphique n'est pas montré).
-pub const MAX_PPM_BYTES: u64 = 64 + 3 * (galet_gfx::MAX_SIDE as u64) * (galet_gfx::MAX_SIDE as u64);
+/// `MAX_WIDTH` × `MAX_HEIGHT` (le chargeur ne choisit aucun mode plus grand).
+pub const MAX_PPM_BYTES: u64 =
+    64 + 3 * (galet_gfx::MAX_WIDTH as u64) * (galet_gfx::MAX_HEIGHT as u64);
 
 /// Compare chaque capture de `scenario` au menu attendu ; une capture qui
 /// diffère laisse l'image attendue à côté (`<nom>.attendu.ppm`). Chaque
@@ -158,6 +159,9 @@ pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
         if let Some(refused) = shot.screen.exit_marks {
             shows_exit_marks(&actual, refused)
                 .map_err(|e| format!("capture {} : {e}", shot.name))?;
+        }
+        if shot.screen.lines {
+            shows_lines(&actual).map_err(|e| format!("capture {} : {e}", shot.name))?;
         }
         if shot.screen.band {
             shows_band(&actual).map_err(|e| format!("capture {} : {e}", shot.name))?;
@@ -180,6 +184,26 @@ pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
                 path.display()
             ));
         }
+    }
+    Ok(())
+}
+
+/// Vérifie que `image` porte des lignes écrites par le chargeur lui-même
+/// (`galet_gfx::console_line`) : au moins deux cents pixels du gris plein
+/// de son texte, sur fond noir en haut à gauche.
+pub fn shows_lines(image: &Image) -> Result<(), String> {
+    let text = image
+        .pixels
+        .iter()
+        .filter(|&&p| p & 0x00ff_ffff == galet_gfx::CONSOLE_TEXT)
+        .count();
+    if text < 200 {
+        return Err(format!(
+            "pas de lignes du chargeur à l'écran ({text} pixels de son texte)"
+        ));
+    }
+    if image.pixels.first().is_some_and(|p| p & 0x00ff_ffff != 0) {
+        return Err("les lignes du chargeur ne sont pas sur fond noir".to_string());
     }
     Ok(())
 }
@@ -424,6 +448,23 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_of_the_loader_are_recognised_by_their_grey_on_black() {
+        let mut image = Image {
+            width: 100,
+            height: 100,
+            pixels: vec![0; 100 * 100],
+        };
+        assert!(shows_lines(&image).is_err(), "écran noir");
+        image.pixels[500..700].fill(galet_gfx::CONSOLE_TEXT);
+        assert!(shows_lines(&image).is_ok());
+        image.pixels[699] = 0;
+        assert!(shows_lines(&image).is_err(), "trop peu de texte");
+        image.pixels[699] = galet_gfx::CONSOLE_TEXT;
+        image.pixels[0] = 0x0012_3456;
+        assert!(shows_lines(&image).is_err(), "fond du menu resté");
+    }
+
+    #[test]
     fn the_expected_menu_follows_keys_seconds_and_theme() {
         let still = |theme, keys, seconds| {
             expected(
@@ -434,6 +475,7 @@ mod tests {
                     band: false,
                     marks: false,
                     exit_marks: None,
+                    lines: false,
                 },
                 "0.0.0",
                 640,

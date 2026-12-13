@@ -2,6 +2,10 @@
 //! micrologiciel tant que les services de démarrage existent (elle dessine
 //! aussi sur l'écran graphique), bandeau rouge écrit directement dans le
 //! tampon d'image quand elle n'existe plus (services quittés, panique).
+//! Quand Galet a posé son propre mode d'écran, la console du micrologiciel
+//! ne le suit pas (elle garde la géométrie du sien, et sa réinitialisation
+//! le remettrait) : le chargeur écrit alors ses lignes lui-même dans le
+//! tampon d'image, et sur le port série du micrologiciel s'il en a un.
 //! Rien ici ne panique : une console absente ou qui refuse d'écrire est
 //! ignorée, jamais une raison d'arrêter le chargeur.
 
@@ -10,11 +14,13 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use galet_bootmenu::Event;
 use galet_gfx::{
-    ExitStep, GopFormat, MARK_COLOURS, ScreenWindow, Surface, error_band, handoff_mark,
-    paint_exit_mark, paint_mark,
+    ExitStep, GopFormat, MARK_COLOURS, ScreenWindow, Surface, console_clear, console_line,
+    error_band, handoff_mark, paint_exit_mark, paint_mark,
 };
 
 use crate::handoff::KernelMark;
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::proto::console::serial::Serial;
 use uefi::proto::console::text::{Color, Output};
 
 /// Vrai dès la première tentative de sortie des services de démarrage :
@@ -31,6 +37,13 @@ static BAND_WIDTH: AtomicUsize = AtomicUsize::new(0);
 static BAND_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 static BAND_STRIDE: AtomicUsize = AtomicUsize::new(0);
 static BAND_RGB: AtomicBool = AtomicBool::new(false);
+
+/// Vrai quand le chargeur écrit ses lignes lui-même dans le tampon d'image
+/// retenu (mode d'écran posé par Galet) ; la console du micrologiciel n'est
+/// alors plus appelée.
+static OWN: AtomicBool = AtomicBool::new(false);
+/// Ordonnée, en pixels, de la prochaine ligne écrite par le chargeur.
+static OWN_ROW: AtomicUsize = AtomicUsize::new(0);
 
 /// Les services de démarrage vont être quittés : la console se tait.
 pub fn leave_firmware() {
@@ -50,7 +63,9 @@ pub fn with_out<R>(f: impl FnOnce(&mut Output) -> R) -> Option<R> {
     // micrologiciel n'est plus appelée : la spécification UEFI ne permet
     // alors plus que `GetMemoryMap` et `ExitBootServices` (les pilotes ont
     // reçu l'avis de sortie), et un appel pourrait ne jamais revenir.
-    if !firmware_alive() {
+    // Dans le mode d'écran de Galet, elle dessinerait avec la géométrie du
+    // sien.
+    if !firmware_alive() || owns_screen() {
         return None;
     }
     let table = uefi::table::system_table_raw()?;
@@ -70,8 +85,66 @@ pub fn with_out<R>(f: impl FnOnce(&mut Output) -> R) -> Option<R> {
     Some(f(unsafe { &mut *stdout.cast::<Output>() }))
 }
 
-/// Écrit `args` et une fin de ligne sur la console ; un échec est ignoré.
+/// Le chargeur écrit désormais ses lignes lui-même, dans ce tampon d'image
+/// (celui du mode que Galet a posé), à partir du haut.
+pub fn own_screen(addr: u64, bytes: usize, sides: (usize, usize, usize), format: GopFormat) {
+    remember_screen(addr, bytes, sides, format);
+    OWN_ROW.store(0, Ordering::Relaxed);
+    OWN.store(true, Ordering::Relaxed);
+}
+
+/// Les lignes repassent par la console du micrologiciel.
+pub fn release_screen() {
+    OWN.store(false, Ordering::Relaxed);
+}
+
+/// Vrai quand le chargeur écrit ses lignes lui-même.
+pub fn owns_screen() -> bool {
+    OWN.load(Ordering::Relaxed)
+}
+
+/// Écrit `bytes` sur le port série du micrologiciel, s'il en a un et que
+/// les services de démarrage sont là ; un échec est ignoré.
+fn serial_write(bytes: &[u8]) {
+    if !firmware_alive() {
+        return;
+    }
+    let Ok(handle) = boot::get_handle_for_protocol::<Serial>() else {
+        return;
+    };
+    // SAFETY: ouverture non exclusive (`GetProtocol`), sans déconnecter le
+    // terminal que le micrologiciel a posé sur ce port ; le protocole est
+    // refermé avant de revenir.
+    let serial = unsafe {
+        boot::open_protocol::<Serial>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    };
+    if let Ok(mut serial) = serial {
+        let _ = serial.write(bytes);
+    }
+}
+
+/// Écrit `args` et une fin de ligne : sur la console du micrologiciel, ou,
+/// dans le mode d'écran de Galet, dans le tampon d'image et sur le port
+/// série ; un échec est ignoré.
 pub fn line(args: fmt::Arguments<'_>) {
+    if owns_screen() {
+        let text = Text::<512>::of(args);
+        with_screen(|surface, format| {
+            let row = OWN_ROW.load(Ordering::Relaxed);
+            let next = console_line(surface, format, row, text.as_str());
+            OWN_ROW.store(next, Ordering::Relaxed);
+        });
+        serial_write(text.as_bytes());
+        serial_write(b"\r\n");
+        return;
+    }
     with_out(|out| {
         let _ = out.write_fmt(args);
         let _ = out.write_str("\n");
@@ -91,6 +164,11 @@ pub(crate) use say;
 /// Écran effacé, gris clair sur noir, curseur au début : le menu graphique
 /// occupait l'écran, la suite s'écrit en texte.
 pub fn clear() {
+    if owns_screen() {
+        with_screen(|surface, _| console_clear(surface));
+        OWN_ROW.store(0, Ordering::Relaxed);
+        return;
+    }
     with_out(|out| {
         let _ = out.reset(false);
         let _ = out.set_color(Color::LightGray, Color::Black);
@@ -199,7 +277,8 @@ fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     // mode courant du GOP (`FrameBufferSize` octets à `FrameBufferBase`,
     // projetés à l'identique par le micrologiciel et que ses tables,
     // recopiées dans la moitié basse, gardent projetés jusqu'au saut) ;
-    // adresse non nulle et alignée (vérifié). Le mode n'est jamais changé.
+    // adresse non nulle et alignée (vérifié). Le mode n'est changé que par
+    // le menu, qui fait oublier ou retenir à nouveau le tampon ensuite.
     // Le chargeur n'a qu'un fil : pas d'autre tranche sur ce tampon
     // pendant l'appel (le menu a rendu la sienne).
     let pixels = unsafe { core::slice::from_raw_parts_mut(base, pixels) };

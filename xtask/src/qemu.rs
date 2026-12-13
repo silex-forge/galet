@@ -45,6 +45,7 @@ pub struct QemuCommand {
     cpu_flags: &'static [&'static str],
     monitor: bool,
     vga: bool,
+    vga_memory_mib: Option<u32>,
     reboots: bool,
     esp_image: bool,
 }
@@ -61,6 +62,7 @@ impl QemuCommand {
             cpu_flags: &[],
             monitor: false,
             vga: true,
+            vga_memory_mib: None,
             reboots: false,
             esp_image: false,
         }
@@ -90,6 +92,14 @@ impl QemuCommand {
     /// Moniteur de QEMU multiplexé sur le port série (`-serial mon:stdio`) :
     /// `Ctrl-A c` écrit sur l'entrée bascule vers lui et en revient (le
     /// scénario `nmi-user` y envoie `nmi`).
+    /// Mémoire vidéo de la VGA, en Mio (`vgamem_mb`) : OVMF n'offre que
+    /// les modes qui y tiennent, la liste des modes du GOP en dépend ;
+    /// `None` : celle de QEMU (16 Mio).
+    pub fn vga_memory_mib(mut self, mib: Option<u32>) -> Self {
+        self.vga_memory_mib = mib;
+        self
+    }
+
     pub fn monitor(mut self, yes: bool) -> Self {
         self.monitor = yes;
         self
@@ -173,6 +183,11 @@ impl QemuCommand {
         }
         if !self.vga {
             args.extend(["-vga", "none"].map(String::from));
+        } else if let Some(mib) = self.vga_memory_mib {
+            // La carte par défaut retirée et la même posée à la main : un
+            // `-global VGA.…` suffit à QEMU pour ne plus créer la sienne.
+            args.extend(["-vga", "none", "-device"].map(String::from));
+            args.push(format!("VGA,vgamem_mb={mib}"));
         }
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
@@ -248,6 +263,16 @@ mod tests {
         let joined = |c: QemuCommand| c.args().join(" ");
         assert!(joined(cmd().vga(false)).contains("-vga none"));
         assert!(!joined(cmd()).contains("-vga"));
+    }
+
+    #[test]
+    fn the_video_memory_is_set_only_when_asked_and_only_with_a_card() {
+        let joined = |cmd: QemuCommand| cmd.args().join(" ");
+        assert!(!joined(cmd()).contains("vgamem_mb"));
+        assert!(
+            joined(cmd().vga_memory_mib(Some(8))).contains("-vga none -device VGA,vgamem_mb=8")
+        );
+        assert!(!joined(cmd().vga(false).vga_memory_mib(Some(8))).contains("vgamem_mb"));
     }
 
     #[test]
