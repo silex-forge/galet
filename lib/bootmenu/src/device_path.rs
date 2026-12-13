@@ -21,6 +21,61 @@ pub(crate) fn is_hard_drive(kind: u8, subkind: u8) -> bool {
     kind == TYPE_MEDIA && subkind == SUBTYPE_HARD_DRIVE
 }
 
+/// Un chemin de périphérique, écrit pour être lu par une personne : ses
+/// nœuds séparés par `/`. Un nœud « Hard Drive » s'écrit `HD(<numéro de
+/// partition>)`, un nœud « File Path » son texte (caractères ASCII
+/// affichables, `?` pour les autres), tout autre nœud
+/// `Path(<type>,<sous-type>)`. Les octets sont lus sans confiance : la
+/// lecture s'arrête à `<malformed>` sur un nœud malformé ; `(empty)` pour
+/// une liste sans nœud.
+#[derive(Clone, Copy, Debug)]
+pub struct PathText<'a>(pub &'a [u8]);
+
+impl core::fmt::Display for PathText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use core::fmt::Write;
+        let mut list = self.0;
+        let mut first = true;
+        loop {
+            let node = match next_node(list) {
+                Ok(Some(node)) => node,
+                Ok(None) if first => return f.write_str("(empty)"),
+                Ok(None) => return Ok(()),
+                Err(_) if first => return f.write_str("<malformed>"),
+                Err(_) => return f.write_str("/<malformed>"),
+            };
+            if !first {
+                f.write_char('/')?;
+            }
+            first = false;
+            list = node.rest;
+            if is_hard_drive(node.kind, node.subkind) {
+                let number = node
+                    .data
+                    .get(..4)
+                    .and_then(|raw| <[u8; 4]>::try_from(raw).ok())
+                    .map_or(0, u32::from_le_bytes);
+                write!(f, "HD({number})")?;
+            } else if node.kind == TYPE_MEDIA && node.subkind == SUBTYPE_FILE_PATH {
+                let units = node
+                    .data
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .take_while(|&unit| unit != 0);
+                for unit in units {
+                    let shown = u8::try_from(unit)
+                        .ok()
+                        .filter(|byte| byte.is_ascii_graphic() || *byte == b' ')
+                        .map_or('?', char::from);
+                    f.write_char(shown)?;
+                }
+            } else {
+                write!(f, "Path({},{})", node.kind, node.subkind)?;
+            }
+        }
+    }
+}
+
 /// Vrai si `device_path` commence par un nœud « Media / Hard Drive ».
 pub fn is_short_form(device_path: &[u8]) -> bool {
     first_node(device_path).is_some_and(|(kind, subkind, _, _)| is_hard_drive(kind, subkind))
@@ -319,6 +374,32 @@ mod tests {
 
     fn join(parts: &[Vec<u8>]) -> Vec<u8> {
         parts.concat()
+    }
+
+    #[test]
+    fn a_path_is_written_node_by_node_for_a_person_to_read() {
+        use std::string::ToString;
+        assert_eq!(PathText(&short(9)).to_string(), "HD(1)/\\EFI\\os\\boot.efi");
+        let full = join(&[pci_prefix(), hard_drive(9), file("\\vmlinuz-linux"), end()]);
+        assert_eq!(
+            PathText(&full).to_string(),
+            "Path(2,1)/Path(1,1)/HD(1)/\\vmlinuz-linux"
+        );
+        // Caractères non affichables d'un nom de fichier, jamais écrits bruts.
+        assert_eq!(
+            PathText(&join(&[file("a\u{e9}\u{7}b"), end()])).to_string(),
+            "a??b"
+        );
+        assert_eq!(PathText(&end()).to_string(), "(empty)");
+        assert_eq!(PathText(&[]).to_string(), "(empty)");
+        // Nœud coupé : ce qui a été lu, puis l'anomalie.
+        let mut cut = short(9);
+        cut.truncate(cut.len() - 6);
+        assert_eq!(PathText(&cut).to_string(), "HD(1)/<malformed>");
+        assert_eq!(
+            PathText(&[0x04, 0x01, 0x02, 0x00]).to_string(),
+            "<malformed>"
+        );
     }
 
     fn short(sig: u8) -> Vec<u8> {

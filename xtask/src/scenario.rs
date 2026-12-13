@@ -641,6 +641,9 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
                 contains(&CANNOT_START_TESTOS),
+                // Le code UEFI exact (`EFI_NOT_FOUND`) et le chemin essayé.
+                contains("boot: LoadImage status 0x800000000000000e"),
+                Expect::AllOf(vec!["boot: path ".to_string(), "HD(".to_string()]),
                 // Menu réaffiché, sélection sur l'entrée essayée.
                 contains(&format!("> {}", *TESTOS_ENTRY)),
                 contains("init: all checks passed"),
@@ -968,6 +971,7 @@ fn listed_scenarios() -> Vec<Scenario> {
         exit_refused(),
         exit_retry(),
         handoff_marks(),
+        gfx_chainload_fail(),
         gfx_no_memory(),
         diagnostic(),
         silex_alone(),
@@ -1338,6 +1342,43 @@ fn exit_retry() -> Scenario {
             "exit-retry",
             "ExitBootServices refusé deux fois puis accepté : nouvelle carte, nouvelle clé, le noyau démarre",
             &["selftest-exit-retry"],
+        )
+    }
+}
+
+/// Lancement manqué depuis le menu graphique : l'écran passe en texte, le
+/// code UEFI exact et le chemin essayé y restent jusqu'à une touche, puis
+/// le menu graphique revient et Silex démarre.
+fn gfx_chainload_fail() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains(&CANNOT_START_TESTOS),
+            contains("boot: LoadImage status 0x800000000000000e"),
+            Expect::AllOf(vec!["boot: path ".to_string(), "HD(".to_string()]),
+            contains(RETURN_PROMPT),
+            contains("init: all checks passed"),
+        ],
+        forbids_before_input: &[("init: all checks passed", 2)],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            testos::STARTED,
+        ],
+        testos: Some(Testos {
+            features: &[],
+            on_esp: false,
+        }),
+        input: vec![
+            Input::on(frame(1), "\x1b[B\r"),
+            Input::on(RETURN_PROMPT, "x").after_waiting(Duration::from_millis(500)),
+            Input::on("", "\x1b[A\r").after_waiting(Duration::from_secs(2)),
+        ],
+        ..gfx_base(
+            "gfx-chainload-fail",
+            "un lancement manqué depuis le menu graphique reste à l'écran avec son code UEFI et le chemin essayé, une touche ramène au menu",
+            &["test-build"],
         )
     }
 }
@@ -2216,6 +2257,7 @@ mod tests {
                     "panic-late",
                     "exit-refused",
                     "handoff-marks",
+                    "gfx-chainload-fail",
                 ]
                 .contains(&s.name);
             assert_eq!(s.display == Display::Vga, graphic, "{}", s.name);
@@ -2261,6 +2303,7 @@ mod tests {
                 "exit-refused",
                 "exit-retry",
                 "handoff-marks",
+                "gfx-chainload-fail",
                 "gfx-no-memory",
                 "diagnostic",
                 "silex-alone",
@@ -2373,8 +2416,15 @@ mod tests {
     }
 
     /// Vérifie un scénario « lancement puis retour au menu » : `after` est
-    /// la ligne qui suit le lancement de testos (précédée de `ran`).
-    fn check_back_to_the_menu_then_silex(s: &Scenario, ran: &str, cleared: &str, after: &str) {
+    /// la ligne qui suit le lancement de testos (précédée de `ran`, suivie
+    /// des lignes `detail`).
+    fn check_back_to_the_menu_then_silex(
+        s: &Scenario,
+        ran: &str,
+        cleared: &str,
+        after: &str,
+        detail: &str,
+    ) {
         let [pick, silex] = s.input.as_slice() else {
             panic!("deux envois attendus : {:?}", s.input)
         };
@@ -2385,7 +2435,7 @@ mod tests {
         let first = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
                      Booting 1 in 3 s - press a number\n";
         let back = format!(
-            "{ran}{cleared}{after}\nSilex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n"
+            "{ran}{cleared}{after}\n{detail}Silex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n"
         );
         let out = format!("{first}{back}init: all checks passed\n");
         let sent = [first.len(), first.len() + back.len()];
@@ -2500,7 +2550,15 @@ mod tests {
         assert!(!testos.on_esp, "testos.efi doit manquer sur l'ESP vérifiée");
         assert!(testos.features.is_empty());
         let error = "boot: error: cannot start Silex test OS";
-        check_back_to_the_menu_then_silex(&s, "", "", error);
+        let detail = "boot: LoadImage status 0x800000000000000e\n\
+                      boot: path Path(2,1)/HD(1)/\\EFI\\galet\\testos.efi\n";
+        check_back_to_the_menu_then_silex(&s, "", "", error, detail);
+        // Sans le code UEFI ni le chemin essayé : échec.
+        let bare = format!(
+            "Silex boot menu\n  2. Silex test OS\n{error}\n> 2. Silex test OS\ninit: all checks passed\n"
+        );
+        let sent = [30, bare.len() - 24];
+        assert!(verdict(&s, &bare, &RunEnd::Exited(EXIT_SUCCESS), &sent).is_err());
         // testos ne doit jamais démarrer.
         let started = format!(
             "Silex boot menu\n  2. Silex test OS\ntestos: started (options ok)\n\
@@ -2577,7 +2635,7 @@ mod tests {
         // Sortie réelle d'OVMF : la réinitialisation garde le jaune de
         // testos, puis le chargeur rétablit le gris clair sur noir.
         let repaired = "\x1b[1m\x1b[33m\x1b[40m\x1b[2J\x1b[001;001H\x1b[0m\x1b[37m\x1b[40m";
-        check_back_to_the_menu_then_silex(&s, ran, repaired, returned);
+        check_back_to_the_menu_then_silex(&s, ran, repaired, returned, "");
         // Écran effacé, mais couleur de testos gardée : échec.
         let first = "Silex boot menu\n  2. Silex test OS\n";
         let yellow = format!(
@@ -2660,6 +2718,7 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
+                "gfx-chainload-fail" => &["test-build"],
                 "diagnostic" | "silex-alone" => &["test-build"],
                 "gfx-no-memory" => &["selftest-gfx-no-memory"],
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],

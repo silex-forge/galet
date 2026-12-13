@@ -12,7 +12,7 @@ use core::time::Duration;
 use galet_bootmenu::{
     BOOT_ORDER_MAX_BYTES, Choice, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries,
     LaunchOutcome, LoadOption, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS,
-    Menu, Outcome, OwnImage, RawKey, Redraw, TICK_MS, TickSource, VariableRead, Wake,
+    Menu, Outcome, OwnImage, PathText, RawKey, Redraw, TICK_MS, TickSource, VariableRead, Wake,
     boot_order_ids, boot_variable_name, discards_pending_keys, entry_count, entry_label,
     hard_drive_node, is_bootable_entry, keep_entries, own_file_path, parse_load_option,
     read_growing, redraw, render_countdown, render_menu,
@@ -230,7 +230,16 @@ fn show(
         let Some((option, label)) = entries.get(other) else {
             return started(false);
         };
-        let launch = chainload::start(&option, expanded);
+        let launched = chainload::start(&option, expanded);
+        let launch = launched.launch;
+        // Un lancement manqué, ou un système revenu avec une erreur : le
+        // code UEFI exact et le chemin essayé sont dits. Le menu graphique
+        // les recouvrirait aussitôt : l'écran passe en texte et le message
+        // y reste jusqu'à une touche.
+        let failed = launched.failed();
+        if failed && graphics {
+            console::clear();
+        }
         console::with_out(|out| {
             if launch.resets_console() {
                 // Mode, curseur laissés par l'image : état par défaut,
@@ -243,7 +252,17 @@ fn show(
                 let _ = out.set_color(Color::LightGray, Color::Black);
             }
             let _ = writeln!(out, "{}", LaunchOutcome { launch, label });
+            if failed {
+                let _ = writeln!(out, "{launched}");
+                let path = PathText(chainload::tried_path(&option, expanded));
+                let _ = writeln!(out, "boot: path {path}");
+            }
         });
+        if failed && graphics {
+            discard_pending_keys();
+            console::line(format_args!("{}", crate::RETURN_PROMPT));
+            console::wait_key();
+        }
         // Sélection laissée sur l'entrée essayée : `Entrée` la relance.
         menu = Menu::after_launch(count, choice);
         tried = Some(choice);

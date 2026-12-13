@@ -4,7 +4,7 @@
 use core::ptr;
 
 use galet_bootmenu::{
-    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LoadOption, LoadOptionError, MAX_ENTRY_BYTES,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launched, LoadOption, LoadOptionError, MAX_ENTRY_BYTES,
     MediaKind, PartitionSearch, expand_file_only, expand_with_first, find_partition,
     in_expansion_order, is_file_only, is_short_form, launch, load_connecting_once, load_from_first,
 };
@@ -35,9 +35,25 @@ pub fn disable_watchdog() {
 /// partition correspondante ; données optionnelles devenant les options de
 /// chargement) et la démarre avec un chien de garde de 5 minutes, désarmé
 /// à son retour. L'enchaînement (et ce qui est déchargé) est décidé par
-/// `galet_bootmenu::launch`.
-pub fn start(option: &LoadOption<'_>, expanded: &mut [u8]) -> Launch {
+/// `galet_bootmenu::launch`, qui rend aussi le dernier appel UEFI fait et
+/// son code exact. `expanded` est remis à zéro d'abord : après l'appel,
+/// [`tried_path`] y relit le chemin essayé.
+pub fn start(option: &LoadOption<'_>, expanded: &mut [u8]) -> Launched {
+    expanded.fill(0);
     launch(&mut Services { option, expanded }, option.optional_data)
+}
+
+/// Chemin donné à `LoadImage` par le dernier [`start`] de `option` : le
+/// chemin développé dans `expanded` (entrée en forme courte ou réduite à
+/// son fichier), sinon celui de l'entrée, tel quel — aussi quand le
+/// développement n'a rien écrit (partition introuvable).
+pub fn tried_path<'p>(option: &LoadOption<'p>, expanded: &'p [u8]) -> &'p [u8] {
+    let developed = is_file_only(option.device_path) || is_short_form(option.device_path);
+    if developed && expanded.first().is_some_and(|&kind| kind != 0) {
+        expanded
+    } else {
+        option.device_path
+    }
 }
 
 /// Services UEFI de lancement de l'image d'une entrée.
@@ -65,15 +81,16 @@ impl ImageServices for Services<'_, '_> {
         }
     }
 
-    fn set_load_options(&mut self, image: Handle, options: &[u8]) -> bool {
-        set_load_options(image, options).is_ok()
+    fn set_load_options(&mut self, image: Handle, options: &[u8]) -> Result<(), usize> {
+        set_load_options(image, options).map_err(|err| err.status().0)
     }
 
-    fn start(&mut self, image: Handle) {
+    fn start(&mut self, image: Handle) -> usize {
         // Comme le micrologiciel le fait pour chaque image qu'il démarre.
         let _ = boot::set_watchdog_timer(FIRMWARE_WATCHDOG_SECS, WATCHDOG_CODE, None);
-        let _ = boot::start_image(image);
+        let status = boot::start_image(image).map_or_else(|err| err.status().0, |()| 0);
         disable_watchdog();
+        status
     }
 
     fn unload(&mut self, image: Handle) {

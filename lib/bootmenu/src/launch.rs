@@ -24,6 +24,33 @@ impl Launch {
     }
 }
 
+/// Détail d'un lancement : son issue, le dernier appel UEFI fait et le
+/// code exact qu'il a rendu. Affiché `boot: <appel> status <code>` sous la
+/// ligne de [`LaunchOutcome`] quand le lancement a échoué.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Launched {
+    pub launch: Launch,
+    /// Nom de l'appel UEFI : `LoadImage`, `OpenProtocol(LoadedImage)`
+    /// (options de chargement) ou `StartImage`.
+    pub call: &'static str,
+    /// `EFI_STATUS` rendu par cet appel.
+    pub status: usize,
+}
+
+impl Launched {
+    /// Vrai si l'autre système n'a pas démarré, ou a rendu la main avec un
+    /// code d'erreur : le détail est à montrer, et à laisser à l'écran.
+    pub fn failed(&self) -> bool {
+        self.launch == Launch::NotStarted || self.status & ERROR_BIT != 0
+    }
+}
+
+impl fmt::Display for Launched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "boot: {} status {:#x}", self.call, self.status)
+    }
+}
+
 /// Bit de poids fort d'un `EFI_STATUS` : code d'erreur. Sans lui, le code
 /// est un succès (0) ou un avertissement.
 const ERROR_BIT: usize = 1 << (usize::BITS - 1);
@@ -113,12 +140,14 @@ pub trait ImageServices {
     /// l'appel (chemin introuvable) rend un code d'erreur sans poignée.
     fn load(&mut self) -> (usize, Option<Self::Image>);
     /// Donne à `image` (non démarrée) les options de chargement `options`,
-    /// jamais vides ; faux en cas d'échec. Elles restent empruntées jusqu'au
-    /// retour de [`launch`], donc pendant toute l'exécution de l'image.
-    fn set_load_options(&mut self, image: Self::Image, options: &[u8]) -> bool;
-    /// `StartImage` (chien de garde armé pendant l'exécution). Le code
-    /// rendu n'est pas transmis : il ne change rien à la suite.
-    fn start(&mut self, image: Self::Image);
+    /// jamais vides ; le code UEFI de l'échec sinon. Elles restent
+    /// empruntées jusqu'au retour de [`launch`], donc pendant toute
+    /// l'exécution de l'image.
+    fn set_load_options(&mut self, image: Self::Image, options: &[u8]) -> Result<(), usize>;
+    /// `StartImage` (chien de garde armé pendant l'exécution) ; le code
+    /// rendu, qui ne change rien à la suite mais est dit s'il est une
+    /// erreur.
+    fn start(&mut self, image: Self::Image) -> usize;
     /// `UnloadImage`.
     fn unload(&mut self, image: Self::Image);
 }
@@ -137,24 +166,38 @@ pub trait ImageServices {
 /// - `LoadImage` refusé par la politique de sécurité : l'image chargée est
 ///   déchargée.
 /// - Autre échec : rien à décharger.
-pub fn launch<S: ImageServices>(services: &mut S, options: &[u8]) -> Launch {
+pub fn launch<S: ImageServices>(services: &mut S, options: &[u8]) -> Launched {
     let (status, image) = services.load();
+    let not_loaded = Launched {
+        launch: Launch::NotStarted,
+        call: "LoadImage",
+        status,
+    };
     match (load_image_outcome(status), image) {
         (LoadImage::Loaded, Some(image)) => {
             // Sans données optionnelles, aucune option à donner : l'image
             // garde celles du micrologiciel.
-            if !options.is_empty() && !services.set_load_options(image, options) {
+            if !options.is_empty()
+                && let Err(status) = services.set_load_options(image, options)
+            {
                 services.unload(image);
-                return Launch::NotStarted;
+                return Launched {
+                    launch: Launch::NotStarted,
+                    call: "OpenProtocol(LoadedImage)",
+                    status,
+                };
             }
-            services.start(image);
-            Launch::Returned
+            Launched {
+                launch: Launch::Returned,
+                call: "StartImage",
+                status: services.start(image),
+            }
         }
         (LoadImage::Refused, Some(image)) => {
             services.unload(image);
-            Launch::NotStarted
+            not_loaded
         }
-        _ => Launch::NotStarted,
+        _ => not_loaded,
     }
 }
 
@@ -219,6 +262,7 @@ mod tests {
     struct Fake {
         load: (usize, Option<u8>),
         options_ok: bool,
+        start_status: usize,
         options: Vec<u8>,
         calls: Vec<Call>,
     }
@@ -228,6 +272,7 @@ mod tests {
             Self {
                 load,
                 options_ok: true,
+                start_status: 0,
                 options: Vec::new(),
                 calls: Vec::new(),
             }
@@ -240,16 +285,74 @@ mod tests {
             self.calls.push(Call::Load);
             self.load
         }
-        fn set_load_options(&mut self, image: u8, options: &[u8]) -> bool {
+        fn set_load_options(&mut self, image: u8, options: &[u8]) -> Result<(), usize> {
             self.calls.push(Call::SetOptions(image));
             self.options = options.to_vec();
-            self.options_ok
+            if self.options_ok {
+                Ok(())
+            } else {
+                Err(ACCESS_DENIED)
+            }
         }
-        fn start(&mut self, image: u8) {
+        fn start(&mut self, image: u8) -> usize {
             self.calls.push(Call::Start(image));
+            self.start_status
         }
         fn unload(&mut self, image: u8) {
             self.calls.push(Call::Unload(image));
+        }
+    }
+
+    /// `EFI_ACCESS_DENIED`.
+    const ACCESS_DENIED: usize = ERROR_BIT | 15;
+    /// `EFI_LOAD_ERROR`.
+    const LOAD_ERROR: usize = ERROR_BIT | 1;
+
+    #[test]
+    fn the_detail_names_the_last_uefi_call_and_its_exact_status() {
+        // `LoadImage` refusé : son code, tel quel.
+        let mut fake = Fake::new((NOT_FOUND, None));
+        let launched = launch(&mut fake, OPTIONS);
+        assert_eq!((launched.call, launched.status), ("LoadImage", NOT_FOUND));
+        assert!(launched.failed());
+        assert_eq!(
+            launched.to_string(),
+            "boot: LoadImage status 0x800000000000000e"
+        );
+        // Image refusée par la politique de sécurité.
+        let mut fake = Fake::new((SECURITY_VIOLATION, Some(7)));
+        let launched = launch(&mut fake, OPTIONS);
+        assert_eq!(
+            (launched.call, launched.status),
+            ("LoadImage", SECURITY_VIOLATION)
+        );
+        assert!(launched.failed());
+        // Options impossibles à donner.
+        let mut fake = Fake::new((0, Some(7)));
+        fake.options_ok = false;
+        let launched = launch(&mut fake, OPTIONS);
+        assert_eq!(launched.launch, Launch::NotStarted);
+        assert_eq!(
+            launched.to_string(),
+            "boot: OpenProtocol(LoadedImage) status 0x800000000000000f"
+        );
+        // Image démarrée, revenue avec une erreur : dite, à garder à l'écran.
+        let mut fake = Fake::new((0, Some(7)));
+        fake.start_status = LOAD_ERROR;
+        let launched = launch(&mut fake, OPTIONS);
+        assert_eq!(launched.launch, Launch::Returned);
+        assert!(launched.failed());
+        assert_eq!(
+            launched.to_string(),
+            "boot: StartImage status 0x8000000000000001"
+        );
+        // Revenue sans erreur, ou avec un avertissement : rien à retenir.
+        for status in [0, 2] {
+            let mut fake = Fake::new((0, Some(7)));
+            fake.start_status = status;
+            let launched = launch(&mut fake, OPTIONS);
+            assert_eq!((launched.call, launched.status), ("StartImage", status));
+            assert!(!launched.failed());
         }
     }
 
@@ -366,7 +469,7 @@ mod tests {
     #[test]
     fn the_optional_data_become_the_load_options() {
         let mut fake = Fake::new((0, Some(7)));
-        assert_eq!(launch(&mut fake, OPTIONS), Launch::Returned);
+        assert_eq!(launch(&mut fake, OPTIONS).launch, Launch::Returned);
         assert_eq!(fake.options, OPTIONS);
     }
 
@@ -376,7 +479,7 @@ mod tests {
         // (aucune), et l'image est démarrée.
         let mut fake = Fake::new((0, Some(7)));
         fake.options_ok = false;
-        assert_eq!(launch(&mut fake, &[]), Launch::Returned);
+        assert_eq!(launch(&mut fake, &[]).launch, Launch::Returned);
         assert_eq!(fake.calls, [Call::Load, Call::Start(7)]);
     }
 
@@ -386,7 +489,7 @@ mod tests {
         // rendu par l'image en quittant : elle a tourné, le micrologiciel
         // l'a déjà déchargée.
         let mut fake = Fake::new((0, Some(7)));
-        assert_eq!(launch(&mut fake, OPTIONS), Launch::Returned);
+        assert_eq!(launch(&mut fake, OPTIONS).launch, Launch::Returned);
         assert_eq!(fake.calls, STARTED);
     }
 
@@ -398,7 +501,11 @@ mod tests {
         for warning in [1, 2, 4] {
             assert_eq!(load_image_outcome(warning), LoadImage::Loaded);
             let mut fake = Fake::new((warning, Some(7)));
-            assert_eq!(launch(&mut fake, OPTIONS), Launch::Returned, "{warning:#x}");
+            assert_eq!(
+                launch(&mut fake, OPTIONS).launch,
+                Launch::Returned,
+                "{warning:#x}"
+            );
             assert_eq!(fake.calls, STARTED, "{warning:#x}");
         }
     }
@@ -407,7 +514,7 @@ mod tests {
     fn a_load_refused_by_security_policy_is_unloaded_and_never_started() {
         assert_eq!(load_image_outcome(SECURITY_VIOLATION), LoadImage::Refused);
         let mut fake = Fake::new((SECURITY_VIOLATION, Some(7)));
-        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS).launch, Launch::NotStarted);
         assert_eq!(fake.calls, [Call::Load, Call::Unload(7)]);
     }
 
@@ -416,7 +523,7 @@ mod tests {
         // `(Refused, None)` : le code dit « chargée puis refusée » mais le
         // service n'a pas rendu de poignée ; rien à décharger, rien à démarrer.
         let mut fake = Fake::new((SECURITY_VIOLATION, None));
-        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS).launch, Launch::NotStarted);
         assert_eq!(fake.calls, [Call::Load]);
     }
 
@@ -427,7 +534,7 @@ mod tests {
             assert_eq!(load_image_outcome(status), LoadImage::Failed, "{status:#x}");
             let mut fake = Fake::new((status, None));
             assert_eq!(
-                launch(&mut fake, OPTIONS),
+                launch(&mut fake, OPTIONS).launch,
                 Launch::NotStarted,
                 "{status:#x}"
             );
@@ -438,7 +545,7 @@ mod tests {
     #[test]
     fn a_success_without_a_handle_is_not_started() {
         let mut fake = Fake::new((0, None));
-        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS).launch, Launch::NotStarted);
         assert_eq!(fake.calls, [Call::Load]);
     }
 
@@ -446,7 +553,7 @@ mod tests {
     fn an_image_whose_options_cannot_be_set_is_unloaded_without_starting() {
         let mut fake = Fake::new((0, Some(7)));
         fake.options_ok = false;
-        assert_eq!(launch(&mut fake, OPTIONS), Launch::NotStarted);
+        assert_eq!(launch(&mut fake, OPTIONS).launch, Launch::NotStarted);
         assert_eq!(
             fake.calls,
             [Call::Load, Call::SetOptions(7), Call::Unload(7)]

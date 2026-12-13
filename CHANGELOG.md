@@ -6,6 +6,15 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.4.4 — 2026-12-13 · « Un autre système qui ne démarre pas dit pourquoi »
+
+- **Contexte** : sur le même portable, lancer un autre système depuis le menu de Galet ne marche pas non plus ; le détail du symptôme n'est pas connu. La 0.4.3 retire déjà la cause commune la plus probable (la région du journal préservé portait un type de mémoire propre au chargeur dans la carte dont héritait l'autre système, qui appelle à son tour `ExitBootServices`). Cette version rend un échec du lancement **lisible** ; elle ne prétend pas corriger ce qui n'est pas connu.
+- **Code UEFI exact et chemin essayé** : `galet_bootmenu::launch` rend `Launched` (issue, dernier appel UEFI, son `EFI_STATUS`). Après un lancement manqué, ou un système revenu avec un code d'erreur, le chargeur écrit `boot: <appel> status <code>` (`LoadImage`, `OpenProtocol(LoadedImage)` pour les options de chargement, `StartImage`, dont le code était jeté) et `boot: path <chemin>` : le chemin donné à `LoadImage`, développé ou non, écrit nœud par nœud par `galet_bootmenu::PathText` (octets lus sans confiance).
+- **Le message reste à l'écran** : depuis le menu graphique, il était recouvert aussitôt par le menu redessiné. L'écran passe maintenant en texte et attend une touche (`Press any key to return to the menu`), puis le menu graphique revient, l'entrée essayée choisie. Scénario `gfx-chainload-fail` ; `chainload-fail` exige le code et le chemin. 41 scénarios.
+- **Chaînage relu, sans autre défaut trouvé** : arène du menu rendue avant `StartImage` ; mode graphique et mode texte jamais changés par le chargeur ; protocoles ouverts sans exclusivité ou refermés avant le lancement ; `LoadImage` reçoit un chemin complet (formes courtes et réduites au fichier développées) ; options de chargement données telles quelles ; chien de garde réarmé pour l'image puis désarmé. La région du journal préservé reste allouée (`EfiLoaderData`) pendant l'exécution de l'autre système.
+- **Hygiène avant la sortie relue, sans défaut trouvé** : la minuterie du menu est fermée à chaque tick ; fichiers et protocoles sont refermés avant `boot: leaving the firmware` ; le chien de garde est désarmé dès l'affichage du menu ; le chargeur n'élève jamais le niveau de priorité (TPL) ; le tampon de la carte finale fait deux fois la carte lue plus deux pages, et un tampon trop petit se verrait (case magenta, puis bandeau). Aucun code changé sur ces points.
+- README, CHANGELOG.
+
 ## 0.4.3 — 2026-12-13 · « Plus aucun type de mémoire propre au chargeur »
 
 - **Fait nouveau, mesuré sur matériel réel** avec les jalons de la 0.4.2 (portable récent, micrologiciel du commerce) : le démarrage s'arrête au pavé **jaune**. Blanc et jaune visibles, orange jamais, écran figé, pas de bandeau de refus. Le micrologiciel ne revient donc pas de `GetMemoryMap` ou d'`ExitBootServices`. Sous QEMU et OVMF tout passe. Le noyau n'a jamais été atteint.

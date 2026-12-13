@@ -31,7 +31,7 @@ pub use boot_order::{
     read_growing,
 };
 pub use device_path::{
-    MediaKind, PartitionSearch, expand_file_only, expand_short_form, expand_with_first,
+    MediaKind, PartitionSearch, PathText, expand_file_only, expand_short_form, expand_with_first,
     find_partition, hard_drive_node, in_expansion_order, is_file_only, is_short_form,
     matches_partition, same_partition,
 };
@@ -41,7 +41,7 @@ pub use entries::{
 };
 pub use kernel::{KERNEL_SCAN_MAX, KERNEL_VERSION_MAX, kernel_version};
 pub use launch::{
-    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, LoadImage, NOT_FOUND,
+    FIRMWARE_WATCHDOG_SECS, ImageServices, Launch, LaunchOutcome, Launched, LoadImage, NOT_FOUND,
     SECURITY_VIOLATION, launch, load_connecting_once, load_from_first, load_image_outcome,
 };
 pub use load_option::{

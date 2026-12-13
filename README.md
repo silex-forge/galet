@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.4.3 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.4.4 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; le journal du noyau du démarrage
@@ -213,6 +213,16 @@ au coin bas droit) est la même dans `basalte-boot-info`.
   any key to return to the menu` ; une touche ramène au menu, sans compte
   à rebours, l'entrée essayée choisie. Le micrologiciel ne reprend
   plus la main en silence.
+- **Un autre système qui ne démarre pas le dit** (depuis 0.4.4) : sous
+  `boot: error: cannot start <entrée>`, le chargeur écrit le dernier appel
+  UEFI fait et son code exact (`boot: LoadImage status
+  0x800000000000000e`, `boot: StartImage status …` pour un système lancé
+  puis revenu avec une erreur) et le chemin donné à `LoadImage`
+  (`boot: path …/HD(1)/\EFI\…`, nœuds lus sans confiance). Depuis le menu
+  graphique, l'écran passe en texte et ces lignes restent jusqu'à une
+  touche (`Press any key to return to the menu`) ; le menu texte les
+  laisse au-dessus de lui (scénarios `chainload-fail`,
+  `gfx-chainload-fail`).
 - **Une panique du chargeur se dit** : bandeau rouge en haut de l'écran,
   écrit directement dans le tampon d'image avec les glyphes de l'atlas de
   Jaspe (message, fichier et ligne), et ligne `boot: panic: …` sur la
@@ -385,7 +395,7 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 40 scénarios QEMU (41 scénarios en tout, dont
+`cargo xtask test` lance 41 scénarios QEMU (42 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
 29 variantes compilées du chargeur et de testos.
 
@@ -469,7 +479,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.4.3)
+## Limites connues (0.4.4)
 
 - **Cause du gel non prouvée.** Sur un portable réel, la 0.4.2 s'arrête
   au pavé jaune : le micrologiciel ne revient pas de `GetMemoryMap` ou
