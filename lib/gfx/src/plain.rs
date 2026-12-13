@@ -56,6 +56,23 @@ impl<'a> Surface<'a> {
             *slot = value;
         }
     }
+
+    /// Largeur et hauteur visibles, en pixels.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Remplit de `value` le rectangle de `width` × `height` pixels dont
+    /// le coin haut gauche est en (`x`, `y`) ; ce qui sort de l'écran
+    /// n'est pas écrit.
+    pub fn fill(&mut self, x: usize, y: usize, width: usize, height: usize, value: u32) {
+        for row in y..y.saturating_add(height) {
+            for column in x..x.saturating_add(width) {
+                self.put(column, row, value);
+            }
+        }
+    }
 }
 
 /// Mélange `fg` sur `bg` (0x00RRGGBB) selon la couverture `a` (0 à 255).

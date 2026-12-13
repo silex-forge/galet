@@ -88,6 +88,16 @@ selftest-panic = ["test-build"]
 selftest-panic-late = ["test-build"]
 selftest-exit-retry = ["test-build"]
 selftest-exit-refused = ["test-build"]
+# Tampon d'image annoncé au noyau à 256 Gio (`0x40_0000_0000`), où un
+# processeur graphique intégré pose le sien sur du matériel réel et où QEMU
+# n'a rien : le noyau doit projeter l'écran au-dessus de 4 Gio et démarrer
+# (scénario `screen-high` du banc de Basalte). Le chargeur garde le vrai
+# tampon pour ses propres écritures.
+selftest-high-framebuffer = ["test-build"]
+# Arrêt juste avant le saut vers le noyau, tables du noyau chargées et
+# dernier jalon peint : l'écran garde les cinq pavés du chargeur (scénario
+# `handoff-marks`).
+selftest-marks-halt = ["test-build"]
 
 [dependencies]
 basalte-arch = { workspace = true }

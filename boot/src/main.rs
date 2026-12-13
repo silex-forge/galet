@@ -31,7 +31,10 @@ use basalte_boot_info::{
 use basalte_elf::{ElfError, ElfFile};
 use basalte_paging::{KernelRanges, MapError, MapFailure, Mapper};
 use galet_bootmenu::{KERNEL_VERSION_MAX, LogReport, kernel_version};
-use galet_gfx::{GopFormat, kernel_screen};
+use galet_gfx::{
+    BOOT_INFO_SCREEN_MAPPED, GopFormat, MARK_CONTRACT_WRITTEN, MARK_FIRMWARE_LEFT,
+    MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_TIME_READ, kernel_screen, screen_window,
+};
 use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{Status, cstr16, entry};
@@ -194,6 +197,12 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // L'écran d'abord : le bandeau d'erreur en dépend, et ce que le noyau
     // en recevra est dit avant tout le reste.
     let framebuffer = kernel_framebuffer();
+    if diagnostic {
+        let [cr0, cr4, efer, apic, pat, mtrr] = handoff::cpu_state();
+        say!(
+            "boot: cpu: cr0 {cr0:#x} cr4 {cr4:#x} efer {efer:#x} apic {apic:#x} pat {pat:#x} mtrr {mtrr:#x}"
+        );
+    }
     if cfg!(feature = "selftest-panic") {
         panic!("selftest: deliberate panic");
     }
@@ -245,6 +254,14 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
         aliases.push(file.read_only_range())?;
     }
     memory::map_physical_memory(&mut mapper, &physical_memory, aliases.as_slice())?;
+    // Le tampon d'image dans les tables du noyau : il y écrit dès son
+    // entrée, et le dernier jalon du chargeur passe par là.
+    let screen_window = console::screen_buffer().and_then(|(_, bytes)| {
+        screen_window(framebuffer.addr, bytes, handoff::physical_address_bits())
+    });
+    if let Some(window) = &screen_window {
+        memory::map_screen(&mut mapper, window)?;
+    }
     memory::check_stack_guard_unmapped(&mut mapper)?;
 
     let rsdp = rsdp();
@@ -280,9 +297,14 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // la sortie. Sans bandeau rouge au-dessus d'elle, le saut a eu lieu,
     // et ce qui suit à l'écran est écrit par le noyau.
     say!("boot: leaving the firmware, starting the kernel");
+    // À partir d'ici le chargeur ne peut plus rien écrire en clair : chaque
+    // étape franchie laisse un pavé de couleur en bas à droite de l'écran
+    // (`galet_gfx::handoff_mark`), le noyau peint les siens à la suite.
+    console::mark(MARK_LAST_LINE);
     // Heure UTC juste avant la sortie, TSC aussitôt après la lecture.
     let utc = utc_now();
     let utc_tsc = handoff::read_tsc();
+    console::mark(MARK_TIME_READ);
     console::leave_firmware();
     // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
     // (ni console, ni allocation : `leave_firmware` fait taire la console) ;
@@ -292,6 +314,7 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
         Err(refused) => exit_refused(refused),
     };
     console::firmware_left();
+    console::mark(MARK_FIRMWARE_LEFT);
     #[cfg(feature = "test-build")]
     handoff::com1_write(
         Text::<64>::of(format_args!(
@@ -316,7 +339,12 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
         version: BOOT_INFO_VERSION,
         flags: boot_flags(regions.truncated, unmapped_reserved)
             | if utc.is_some() { BOOT_INFO_UTC } else { 0 }
-            | if diagnostic { BOOT_INFO_DIAGNOSTIC } else { 0 },
+            | if diagnostic { BOOT_INFO_DIAGNOSTIC } else { 0 }
+            | if screen_window.is_some() {
+                BOOT_INFO_SCREEN_MAPPED
+            } else {
+                0
+            },
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
         regions_len: regions_len as u64,
@@ -335,14 +363,20 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
         Text::<64>::of(format_args!("boot: flags {:#x}\r\n", info.flags)).as_bytes(),
     );
     let info_virt = handoff.write_boot_info(info);
+    console::mark(MARK_CONTRACT_WRITTEN);
+    let last_mark = screen_window
+        .as_ref()
+        .and_then(|window| console::mark_through(window, MARK_KERNEL_TABLES));
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
     // et la mémoire vive à `PHYS_OFFSET`, dont le `BootInfo` et les régions
     // (`check_mapped`, en mémoire `LOADER_DATA` qui reste réservée), toutes
     // les tables de pages, les segments et la pile
     // (`check_reachable_by_kernel`) ; la moitié basse
     // recopiée du firmware garde le chargeur projeté jusqu'au saut, et le
-    // noyau la retire dès son entrée (rien de ce qu'il reçoit n'y pointe).
-    unsafe { handoff::enter_kernel(root, entry, info_virt) }
+    // noyau la retire dès son entrée (rien de ce qu'il reçoit n'y pointe) ;
+    // `last_mark` tient dans la fenêtre du tampon d'image que `map_screen`
+    // a posée dans ces tables (`mark_through` le borne au tampon).
+    unsafe { handoff::enter_kernel(root, entry, info_virt, last_mark) }
 }
 
 /// Heure UTC (secondes Unix, nanosecondes) lue par `GetTime` ; `None` si
@@ -420,9 +454,13 @@ fn kernel_framebuffer() -> FramebufferInfo {
                 GopFormat::Rgbx => ("RGB", PixelFormat::Rgb),
                 GopFormat::Bgrx => ("BGR", PixelFormat::Bgr),
             };
-            say!("boot: screen: {width}x{height} {name}");
+            say!("boot: screen: {width}x{height} {name} at {addr:#x}");
             FramebufferInfo {
-                addr,
+                addr: if cfg!(feature = "selftest-high-framebuffer") {
+                    0x40_0000_0000
+                } else {
+                    addr
+                },
                 width,
                 height,
                 stride,

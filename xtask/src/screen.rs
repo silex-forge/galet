@@ -159,6 +159,10 @@ pub fn verify(scenario: &Scenario, version: &str) -> Result<(), String> {
             shows_band(&actual).map_err(|e| format!("capture {} : {e}", shot.name))?;
             continue;
         }
+        if shot.screen.marks {
+            shows_marks(&actual).map_err(|e| format!("capture {} : {e}", shot.name))?;
+            continue;
+        }
         let want = expected(&shot.screen, version, actual.width, actual.height)?;
         let (count, first) = differences(&actual, &want);
         if count > 0 {
@@ -198,6 +202,32 @@ pub fn shows_band(image: &Image) -> Result<(), String> {
         return Err(format!(
             "bandeau d'erreur sans texte ({text} pixels blancs)"
         ));
+    }
+    Ok(())
+}
+
+/// Vérifie que `image` porte en bas à droite les cinq jalons du chargeur
+/// (`galet_gfx::handoff_mark`), chacun plein de sa couleur, et que les
+/// places du noyau sont restées noires.
+pub fn shows_marks(image: &Image) -> Result<(), String> {
+    for step in 0..galet_gfx::MARK_COLOURS.len() {
+        let mark = galet_gfx::handoff_mark(image.width, image.height, step)
+            .ok_or("écran trop petit pour les jalons")?;
+        let want = if step <= galet_gfx::MARK_KERNEL_TABLES {
+            galet_gfx::MARK_COLOURS[step]
+        } else {
+            0
+        };
+        for y in mark.y..mark.y + mark.side {
+            for x in mark.x..mark.x + mark.side {
+                let got = image.pixels[y * image.width + x] & 0x00ff_ffff;
+                if got != want {
+                    return Err(format!(
+                        "jalon {step} : {got:#08x} en ({x}, {y}), {want:#08x} attendu"
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -270,6 +300,37 @@ mod tests {
     }
 
     #[test]
+    fn the_loader_marks_are_recognised_only_all_five_and_without_the_kernel_ones() {
+        let (width, height) = (800, 600);
+        let painted = |steps: core::ops::Range<usize>| {
+            let mut image = Image {
+                width,
+                height,
+                pixels: vec![0; width * height],
+            };
+            let mut surface =
+                galet_gfx::Surface::new(&mut image.pixels, width, width, height).unwrap();
+            for step in steps {
+                galet_gfx::paint_mark(&mut surface, GopFormat::Bgrx, step);
+            }
+            image
+        };
+        assert!(shows_marks(&painted(0..5)).is_ok());
+        assert!(shows_marks(&painted(0..4)).unwrap_err().contains("jalon 4"));
+        assert!(shows_marks(&painted(1..5)).unwrap_err().contains("jalon 0"));
+        assert!(shows_marks(&painted(0..6)).unwrap_err().contains("jalon 5"));
+        let mut torn = painted(0..5);
+        torn.pixels[(height - 1) * width + width - 8 * 18 + 40] = 0;
+        assert!(shows_marks(&torn).unwrap_err().contains("jalon 2"));
+        let tiny = Image {
+            width: 32,
+            height: 4,
+            pixels: vec![0; 128],
+        };
+        assert!(shows_marks(&tiny).is_err());
+    }
+
+    #[test]
     fn the_expected_menu_follows_keys_seconds_and_theme() {
         let still = |theme, keys, seconds| {
             expected(
@@ -278,6 +339,7 @@ mod tests {
                     keys,
                     seconds,
                     band: false,
+                    marks: false,
                 },
                 "0.0.0",
                 640,

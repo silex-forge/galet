@@ -9,7 +9,11 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use galet_bootmenu::Event;
-use galet_gfx::{GopFormat, Surface, error_band};
+use galet_gfx::{
+    GopFormat, MARK_COLOURS, ScreenWindow, Surface, error_band, handoff_mark, paint_mark,
+};
+
+use crate::handoff::KernelMark;
 use uefi::proto::console::text::{Color, Output};
 
 /// Vrai dès la première tentative de sortie des services de démarrage :
@@ -174,6 +178,20 @@ pub fn remember_screen(
     BAND_ADDR.store(addr, Ordering::Relaxed);
 }
 
+/// Tampon d'image retenu : adresse et octets de l'image ; `None` sans
+/// écran.
+pub fn screen_buffer() -> Option<(u64, u64)> {
+    let addr = BAND_ADDR.load(Ordering::Relaxed);
+    // Ce que l'image occupe, pas tout ce que le micrologiciel annonce
+    // (parfois l'ouverture entière de la carte graphique).
+    let shown = BAND_STRIDE
+        .load(Ordering::Relaxed)
+        .saturating_mul(BAND_HEIGHT.load(Ordering::Relaxed))
+        .saturating_mul(4)
+        .min(BAND_BYTES.load(Ordering::Relaxed));
+    (addr != 0 && shown != 0).then_some((addr, shown as u64))
+}
+
 /// Aucun tampon d'image où écrire un bandeau.
 pub fn forget_screen() {
     BAND_ADDR.store(0, Ordering::Relaxed);
@@ -211,6 +229,67 @@ pub fn band(lines: &[&str]) {
     if let Some(mut surface) = surface {
         error_band(&mut surface, format, lines);
     }
+}
+
+/// Peint le jalon `step` du passage de relais (`galet_gfx::paint_mark`),
+/// directement dans le tampon d'image retenu, comme [`band`] : aucun appel
+/// au micrologiciel, utilisable après la sortie des services de démarrage.
+pub fn mark(step: usize) {
+    let addr = BAND_ADDR.load(Ordering::Relaxed);
+    let pixels = BAND_BYTES.load(Ordering::Relaxed) / 4;
+    let base = addr as *mut u32;
+    if addr == 0 || pixels == 0 || base.align_offset(4) != 0 {
+        return;
+    }
+    // SAFETY: comme `band` : tampon d'image du mode courant, projeté à
+    // l'identique jusqu'au saut, adresse non nulle et alignée, un seul fil.
+    let pixels = unsafe { core::slice::from_raw_parts_mut(base, pixels) };
+    let format = if BAND_RGB.load(Ordering::Relaxed) {
+        GopFormat::Rgbx
+    } else {
+        GopFormat::Bgrx
+    };
+    let surface = Surface::new(
+        pixels,
+        BAND_STRIDE.load(Ordering::Relaxed),
+        BAND_WIDTH.load(Ordering::Relaxed),
+        BAND_HEIGHT.load(Ordering::Relaxed),
+    );
+    if let Some(mut surface) = surface {
+        paint_mark(&mut surface, format, step);
+    }
+}
+
+/// Jalon `step` tel que `enter_kernel` le peint par la fenêtre `window`
+/// des tables du noyau, une fois celles-ci chargées : adresse virtuelle du
+/// premier pixel, côté, octets d'une ligne à la suivante, valeur du pixel.
+/// `None` sans écran, ou si le pavé ne tient pas dans le tampon.
+pub fn mark_through(window: &ScreenWindow, step: usize) -> Option<KernelMark> {
+    let (width, height, stride) = (
+        BAND_WIDTH.load(Ordering::Relaxed),
+        BAND_HEIGHT.load(Ordering::Relaxed),
+        BAND_STRIDE.load(Ordering::Relaxed),
+    );
+    let mark = handoff_mark(width, height, step)?;
+    let colour = *MARK_COLOURS.get(step)?;
+    let last = stride
+        .checked_mul(mark.y + mark.side - 1)?
+        .checked_add(mark.x + mark.side)?
+        .checked_mul(4)?;
+    if stride < width || last > BAND_BYTES.load(Ordering::Relaxed) {
+        return None;
+    }
+    let format = if BAND_RGB.load(Ordering::Relaxed) {
+        GopFormat::Rgbx
+    } else {
+        GopFormat::Bgrx
+    };
+    Some(KernelMark {
+        first: window.virt + ((stride * mark.y + mark.x) * 4) as u64,
+        side: mark.side as u64,
+        pitch: (stride * 4) as u64,
+        pixel: format.convert(colour),
+    })
 }
 
 /// Derniers mots d'un chargeur qui s'arrête : `band` en bandeau rouge dans

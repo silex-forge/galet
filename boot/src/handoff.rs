@@ -87,22 +87,91 @@ pub fn cpu_supports_no_execute() -> bool {
     supports_no_execute(max_extended_leaf, edx)
 }
 
+/// Largeur des adresses physiques du processeur, en bits (`CPUID`
+/// 0x8000_0008) ; 36 si la feuille manque.
+pub fn physical_address_bits() -> u32 {
+    if __cpuid(0x8000_0000).eax >= 0x8000_0008 {
+        __cpuid(0x8000_0008).eax & 0xFF
+    } else {
+        36
+    }
+}
+
+/// État du processeur laissé par le micrologiciel, pour la ligne
+/// `boot: cpu:` d'un démarrage de diagnostic : `CR0`, `CR4`, `EFER`,
+/// `IA32_APIC_BASE`, `IA32_PAT` et `IA32_MTRR_DEF_TYPE`.
+pub fn cpu_state() -> [u64; 6] {
+    let (cr0, cr4): (u64, u64);
+    // SAFETY: lecture de `CR0` et `CR4`, sans effet de bord, au niveau 0.
+    unsafe {
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+    let msr = |index: u32| {
+        let (low, high): (u32, u32);
+        // SAFETY: lecture d'un registre que tout processeur x86_64 porte
+        // (`EFER`, `IA32_APIC_BASE`, `IA32_PAT`, `IA32_MTRR_DEF_TYPE` :
+        // mode long, APIC, PAT et MTRR sont exigés par UEFI sur x86_64),
+        // au niveau 0, sans effet de bord.
+        unsafe {
+            asm!("rdmsr", in("ecx") index, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+        }
+        u64::from(high) << 32 | u64::from(low)
+    };
+    [
+        cr0,
+        cr4,
+        msr(0xC000_0080),
+        msr(0x1B),
+        msr(0x277),
+        msr(0x2FF),
+    ]
+}
+
+/// Pavé que [`enter_kernel`] peint une fois les tables du noyau chargées,
+/// par la fenêtre du tampon d'image qu'elles portent : adresse virtuelle
+/// du premier pixel, côté en pixels, octets d'une ligne à la suivante,
+/// valeur du pixel.
+#[derive(Clone, Copy)]
+pub struct KernelMark {
+    pub first: u64,
+    pub side: u64,
+    pub pitch: u64,
+    pub pixel: u32,
+}
+
 /// Coupe les interruptions, active `EFER.NXE` et `CR0.WP`, charge `root`
-/// dans `CR3`, place `rsp = KERNEL_STACK_TOP` puis une adresse de retour
-/// nulle (`rsp % 16 == 8`, comme après un `call`), `rdi = boot_info` et
-/// saute à `entry`.
+/// dans `CR3`, peint `mark` (s'il y en a un) par les tables du noyau, place
+/// `rsp = KERNEL_STACK_TOP` puis une adresse de retour nulle
+/// (`rsp % 16 == 8`, comme après un `call`), `rdi = boot_info` et saute à
+/// `entry`. Avec la fonctionnalité `selftest-marks-halt`, s'arrête au lieu
+/// de sauter : l'écran garde les jalons du chargeur (scénario
+/// `handoff-marks`).
 ///
 /// # Safety
 ///
 /// `root` doit projeter `entry` (exécutable), la pile du noyau sous
-/// `KERNEL_STACK_TOP`, le `BootInfo` à `boot_info`, et le code du chargeur
-/// à l'identique ; les services de démarrage doivent être quittés.
-pub unsafe fn enter_kernel(root: PhysAddr, entry: u64, boot_info: u64) -> ! {
+/// `KERNEL_STACK_TOP`, le `BootInfo` à `boot_info`, le code du chargeur
+/// à l'identique et, inscriptibles, les `side` lignes de `side` pixels de
+/// `mark` ; les services de démarrage doivent être quittés.
+pub unsafe fn enter_kernel(
+    root: PhysAddr,
+    entry: u64,
+    boot_info: u64,
+    mark: Option<KernelMark>,
+) -> ! {
+    let mark = mark.unwrap_or(KernelMark {
+        first: 0,
+        side: 0,
+        pitch: 0,
+        pixel: 0,
+    });
     // SAFETY: garanti par l'appelant (voir `# Safety`). Le bloc ne revient
-    // jamais : écraser `rax`, `rcx` et `rdx` est sans conséquence.
+    // jamais : écraser `rax`, `rcx`, `rdx` et `rdi` est sans conséquence.
     unsafe {
         asm!(
             "cli",
+            "cld",
             // EFER.NXE (bit 11) : sinon le bit NX des entrées est réservé.
             "mov ecx, 0xC0000080",
             "rdmsr",
@@ -113,14 +182,40 @@ pub unsafe fn enter_kernel(root: PhysAddr, entry: u64, boot_info: u64) -> ! {
             "or rax, 1 << 16",
             "mov cr0, rax",
             "mov cr3, r8",
+            // Jalon : `r12` lignes de `r12` pixels `r14d` à partir de `r11`,
+            // `r13` octets d'une ligne à la suivante ; rien si `r12` est nul.
+            "mov rdx, r12",
+            "test rdx, rdx",
+            "jz 3f",
+            "mov eax, r14d",
+            "2:",
+            "mov rdi, r11",
+            "mov rcx, r12",
+            "rep stosd",
+            "add r11, r13",
+            "dec rdx",
+            "jnz 2b",
+            "3:",
+            "test r15, r15",
+            "jz 5f",
+            "4:",
+            "hlt",
+            "jmp 4b",
+            "5:",
+            "mov rdi, rsi",
             "mov rsp, r9",
             "push 0",
             "jmp r10",
-            // Registres imposés : aucune entrée dans `rax`, `rcx` ou `rdx`.
+            // Registres imposés : aucune entrée dans `rax`, `rcx`, `rdx` ou `rdi`.
             in("r8") root.as_u64(),
             in("r9") KERNEL_STACK_TOP,
             in("r10") entry,
-            in("rdi") boot_info,
+            in("r11") mark.first,
+            in("r12") mark.side,
+            in("r13") mark.pitch,
+            in("r14") u64::from(mark.pixel),
+            in("r15") u64::from(cfg!(feature = "selftest-marks-halt")),
+            in("rsi") boot_info,
             options(noreturn),
         )
     }

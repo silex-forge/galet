@@ -15,6 +15,7 @@ use basalte_paging::{
     MapFailure, Mapper, PageFlags, PageSize, PhysAddr, PhysicalMemory, PhysmapPage, RamRange,
     TableAccess, VirtAddr, check_stack_guard, uses_five_level_paging, visit_tables,
 };
+use galet_gfx::ScreenWindow;
 use uefi::Status;
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
@@ -165,6 +166,27 @@ pub fn map_stack<A: FrameAllocator, T: TableAccess>(
         ..DATA
     };
     mapper.map_range(virt, phys, len, PageSize::Size4K, flags)?;
+    Ok(())
+}
+
+/// Fenêtre du tampon d'image dans les tables du noyau
+/// (`galet_gfx::screen_window`) : pages de 2 Mio inscriptibles, jamais
+/// exécutables, non globales. Le noyau reçoit alors le drapeau
+/// `BOOT_INFO_SCREEN_MAPPED` et peut écrire à l'écran dès sa première
+/// instruction, sans rien projeter lui-même.
+pub fn map_screen<A: FrameAllocator, T: TableAccess>(
+    mapper: &mut Mapper<'_, A, T>,
+    window: &ScreenWindow,
+) -> Result<(), BootError> {
+    let first = window.virt & !(PageSize::Size2M.bytes() - 1);
+    let virt = VirtAddr::new(first).map_err(|_| MapFailure::BadAddress)?;
+    mapper.map_range(
+        virt,
+        PhysAddr::new(window.phys),
+        window.pages * PageSize::Size2M.bytes(),
+        PageSize::Size2M,
+        DATA,
+    )?;
     Ok(())
 }
 
@@ -439,8 +461,11 @@ const _: () = assert!(REGIONS_OFFSET.is_multiple_of(align_of::<MemoryRegion>() a
 
 /// Capacité du tableau des régions avec `selftest-truncate` : bien moins
 /// que les entrées d'une carte OVMF, pour que le noyau reçoive une carte
-/// tronquée (scénario `truncate`).
-const SELFTEST_REGION_CAPACITY: usize = 4;
+/// tronquée (scénario `truncate`), assez pour qu'elle porte quelques Mio
+/// de mémoire libre (les quatre premières entrées d'OVMF, avec la région
+/// du journal préservé, s'arrêtent à 640 Kio : un noyau récent n'y loge
+/// pas son allocateur de trames).
+const SELFTEST_REGION_CAPACITY: usize = 8;
 
 /// Réserve, avant la sortie des services de démarrage, la place du
 /// `BootInfo` et de `region_capacity(entrées de la carte actuelle)`

@@ -193,6 +193,10 @@ pub struct Screen {
     /// (`galet_gfx::error_band`) en haut de l'écran, quel que soit le
     /// reste ; le menu n'est pas comparé.
     pub band: bool,
+    /// Vrai : la capture doit montrer les cinq jalons du chargeur en bas à
+    /// droite de l'écran (`galet_gfx::handoff_mark`), et aucun de ceux du
+    /// noyau ; le reste n'est pas comparé.
+    pub marks: bool,
 }
 
 /// Chemin d'une capture d'écran de `scenario`.
@@ -930,6 +934,7 @@ fn listed_scenarios() -> Vec<Scenario> {
                     keys: &[],
                     seconds: 0,
                     band: false,
+                    marks: false,
                 },
             },
         ),
@@ -962,6 +967,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             "boot: error: firmware refused to exit boot services",
         ),
         exit_retry(),
+        handoff_marks(),
         gfx_no_memory(),
         diagnostic(),
         silex_alone(),
@@ -1021,6 +1027,7 @@ const WAITING_DARK: Screen = Screen {
     keys: &[],
     seconds: 0,
     band: false,
+    marks: false,
 };
 
 /// Flèches (séquences VT100 que le terminal série du micrologiciel
@@ -1305,6 +1312,40 @@ fn exit_retry() -> Scenario {
             "exit-retry",
             "ExitBootServices refusé deux fois puis accepté : nouvelle carte, nouvelle clé, le noyau démarre",
             &["selftest-exit-retry"],
+        )
+    }
+}
+
+/// Jalons du passage de relais : le chargeur s'arrête juste avant le saut
+/// (`selftest-marks-halt`), tables du noyau chargées ; l'écran porte ses
+/// cinq pavés, le dernier peint par la fenêtre du tampon d'image posée
+/// dans les tables du noyau, et le contrat annonce cette fenêtre (`0x14` :
+/// heure UTC et `BOOT_INFO_SCREEN_MAPPED`).
+fn handoff_marks() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("boot: leaving the firmware, starting the kernel"),
+            contains("gfx: firmware left at attempt 1"),
+            contains("boot: flags 0x14"),
+        ],
+        exit_code: None,
+        forbids: vec!["boot: error", "boot: panic", "init: all checks passed"],
+        testos: None,
+        input: vec![
+            shot_input("boot: flags 0x14", "handoff-marks", "jalons")
+                .after_waiting(Duration::from_millis(300)),
+        ],
+        shots: vec![Shot {
+            name: "jalons",
+            screen: Screen {
+                marks: true,
+                ..WAITING_DARK
+            },
+        }],
+        ..gfx_base(
+            "handoff-marks",
+            "du dernier mot du chargeur au saut, chaque étape laisse un pavé de couleur à l'écran, le dernier par les tables du noyau",
+            &["selftest-marks-halt"],
         )
     }
 }
@@ -2112,7 +2153,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 17);
+        assert_eq!(count(Package::Boot), 18);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2136,7 +2177,14 @@ mod tests {
             // Le menu graphique n'existe qu'avec une carte graphique ; les
             // scénarios du menu texte n'en ont pas.
             let graphic = s.name.starts_with("gfx-")
-                || ["error-screen", "panic-shown", "panic-late", "exit-refused"].contains(&s.name);
+                || [
+                    "error-screen",
+                    "panic-shown",
+                    "panic-late",
+                    "exit-refused",
+                    "handoff-marks",
+                ]
+                .contains(&s.name);
             assert_eq!(s.display == Display::Vga, graphic, "{}", s.name);
         }
     }
@@ -2179,6 +2227,7 @@ mod tests {
                 "panic-late",
                 "exit-refused",
                 "exit-retry",
+                "handoff-marks",
                 "gfx-no-memory",
                 "diagnostic",
                 "silex-alone",
@@ -2590,6 +2639,7 @@ mod tests {
                 "panic-late" => &["selftest-panic-late"],
                 "exit-refused" => &["selftest-exit-refused"],
                 "exit-retry" => &["selftest-exit-retry"],
+                "handoff-marks" => &["selftest-marks-halt"],
                 _ => &[],
             };
             assert_eq!(s.boot_features, expected, "{}", s.name);

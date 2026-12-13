@@ -1,4 +1,4 @@
-# Manuel de Galet (0.4.1)
+# Manuel de Galet (0.4.2)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -76,7 +76,20 @@ ce qui s'affiche ensuite vient du noyau.
   micrologiciel n'a pas passé la main au noyau »). Éteindre la machine
   par son bouton ; noter le texte du bandeau.
 - **Dernière ligne `starting the kernel`, sans bandeau, et plus rien** :
-  le chargeur a sauté dans le noyau ; c'est le noyau qui s'est tu.
+  regarder les **pavés de couleur en bas à droite de l'écran** (depuis
+  0.4.2), de gauche à droite ; le dernier dit jusqu'où le démarrage est
+  allé. Aucun pavé : le chargeur n'arrive pas à écrire dans le tampon
+  d'image de cette machine. Blanc : dernière ligne écrite. Jaune : heure
+  lue. Orange : micrologiciel quitté. Rouge : carte mémoire et contrat
+  écrits. Magenta : tables de pages du noyau chargées — s'il est le
+  dernier, le noyau n'a pas été atteint ou s'est arrêté à sa première
+  instruction. Cyan : noyau entré. Vert : tables du noyau en place — s'il
+  est le dernier, le noyau tourne mais n'arrive pas à ouvrir l'écran.
+  Bleu seul, sans texte (démarrage de diagnostic) : le noyau a ouvert
+  l'écran et y écrit sans que rien n'arrive. Photographier l'écran entier.
+- **En démarrage de diagnostic**, la ligne `boot: cpu: cr0 … mtrr …` donne
+  l'état du processeur laissé par le micrologiciel, et `boot: screen:`
+  l'adresse physique du tampon d'image : à joindre à tout rapport.
 - **`boot: warning: no screen for the kernel: …`** : le mode d'écran du
   micrologiciel n'est pas de ceux où le noyau sait écrire ; il démarre
   sans écran.
@@ -105,7 +118,7 @@ ce qui s'affiche ensuite vient du noyau.
   `cannot read the file back, file removed`, `no memory to read the file
   back, file removed`) et le journal reste en mémoire pour le démarrage
   suivant du chargeur.
-- **Taille** : 254 464 octets en 0.4.1 (253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
+- **Taille** : 256 000 octets en 0.4.2 (254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
   icônes pèsent 4 608 octets) ; plafond de 327 680 octets
   (320 Kio) vérifié par `cargo xtask size`, `check`, la CI et `dist`.
@@ -166,7 +179,7 @@ icônes). Sous QEMU (1 280 × 800), l'arène de 5 140 480 octets culmine à
 `cargo xtask check` : formatage, clippy, tests de l'hôte, contrôle
 « aucun C » (`no-c` : ni crate `-sys`, ni `cc`, `cmake`, `bindgen`,
 `pkg-config`, pour l'hôte et la cible UEFI), Miri (`galet-bootmenu`,
-`galet-gfx`, `galet-heap`), clippy UEFI, taille, puis les 32 scénarios
+`galet-gfx`, `galet-heap`), clippy UEFI, taille, puis les scénarios
 QEMU. Chaque étape doit produire ses résultats attendus
 (`check::Expect` : ligne `Finished`, un `test result: ok.` par
 exécutable de test, lignes de taille et de `no-c`, autant de scénarios

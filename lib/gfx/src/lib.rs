@@ -10,10 +10,16 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod handoff;
 mod menu;
 mod output;
 mod plain;
 
+pub use handoff::{
+    BOOT_INFO_SCREEN_MAPPED, MARK_COLOURS, MARK_CONTRACT_WRITTEN, MARK_FIRMWARE_LEFT,
+    MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_SLOTS, MARK_TIME_READ, Mark, SCREEN_WINDOW_BASE,
+    ScreenWindow, handoff_mark, paint_mark, screen_window,
+};
 pub use jaspe_boot::{Action, BootError, BootIcon, GopFormat};
 pub use jaspe_geom::Rect;
 pub use menu::{

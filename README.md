@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.4.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.4.2 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; le journal du noyau du démarrage
@@ -132,12 +132,46 @@ projection physique. Aucun de ces cas ne bloque le démarrage.
 **Après le choix de Silex : plus aucun silence.** L'écran est effacé et
 le chargement s'écrit en clair sur la console du micrologiciel, en mode
 graphique comme en texte : `Démarrage de Silex...`, puis l'étape en cours
-(`boot: screen: 1280x800 BGR`, `boot: reading \silex\kernel.elf`,
+(`boot: screen: 1280x800 BGR at 0x80000000` — le mode et l'adresse
+physique du tampon d'image transmis au noyau —, `boot: reading \silex\kernel.elf`,
 `boot: loading the kernel (<n> bytes)`, `boot: reading \silex\boot.img`,
 `boot: mapping memory`, `boot: memory map: <n> entries, <m> RAM ranges
 (limit 256)`, `boot: measuring the clock`), et pour finir `boot: leaving
 the firmware, starting the kernel` : cette dernière ligne reste à l'écran
-après le saut, la suite est écrite par le noyau.
+après le saut, la suite est écrite par le noyau. En démarrage de
+diagnostic, une ligne `boot: cpu: cr0 … cr4 … efer … apic … pat … mtrr …`
+donne l'état du processeur laissé par le micrologiciel (`CR0`, `CR4`,
+`EFER`, `IA32_APIC_BASE`, `IA32_PAT`, `IA32_MTRR_DEF_TYPE`) : à
+photographier quand le noyau ne démarre pas.
+
+**Après la dernière ligne : des jalons de couleur** (depuis 0.4.2). Entre
+`starting the kernel` et la première ligne du noyau, le chargeur ne peut
+plus rien écrire en clair. Chaque étape franchie laisse donc un pavé de
+couleur en bas à droite de l'écran, écrit directement dans le tampon
+d'image ; le dernier pavé visible dit où le démarrage s'est arrêté :
+
+| Pavé | Couleur | Étape franchie |
+|---|---|---|
+| 1 | blanc | dernière ligne écrite (le chargeur sait écrire dans le tampon d'image) |
+| 2 | jaune | heure lue (`GetTime` a rendu la main) |
+| 3 | orange | services de démarrage quittés (`ExitBootServices` accepté) |
+| 4 | rouge | carte mémoire finale et contrat de démarrage écrits |
+| 5 | magenta | tables de pages du noyau chargées (`CR3`), pavé peint **par elles** |
+| 6 | cyan | noyau entré (peint par le noyau, Basalte 0.7.11 et suivants) |
+| 7 | vert | tables du noyau (GDT, IDT) en place |
+| 8 | bleu | en diagnostic : écran ouvert par la console du noyau, peint après son texte |
+
+Le chargeur **projette le tampon d'image dans les tables du noyau** : des
+pages de 2 Mio inscriptibles et non exécutables à partir de
+`0xFFFF_FFFE_8000_0000` (le premier pixel à cette adresse plus le reste
+de l'adresse physique du tampon modulo 2 Mio), et pose le bit 4 de
+`BootInfo::flags` (`BOOT_INFO_SCREEN_MAPPED`, `0x10`). Le noyau peut ainsi
+écrire à l'écran dès sa première instruction, sans rien projeter. Rien
+n'est projeté ni annoncé sans écran, pour un tampon de plus d'un Gio ou
+au-delà des adresses physiques du processeur. Un noyau plus ancien ignore
+le bit. La règle des pavés (`galet_gfx::handoff_mark` : côté d'un
+trente-deuxième de la hauteur, entre 8 et 64 pixels, huit places collées
+au coin bas droit) est la même dans `basalte-boot-info`.
 
 - **Une erreur reste à l'écran** : `boot: error: <raison>` puis `Press
   any key to return to the menu` ; une touche ramène au menu, sans compte
@@ -315,9 +349,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 39 scénarios QEMU (40 scénarios en tout, dont
+`cargo xtask test` lance 40 scénarios QEMU (41 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-28 variantes compilées du chargeur et de testos.
+29 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -377,13 +411,16 @@ Depuis 0.1.4, le travail des scénarios n'installe QEMU et OVMF que depuis
 les dépôts d'Ubuntu : les sources apt tierces de l'image hébergée sont
 retirées avant `apt-get update` (l'une d'elles avait répondu 403).
 
-**Après le menu** (cinq scénarios) : `error-screen` (en mode graphique,
+**Après le menu** (six scénarios) : `error-screen` (en mode graphique,
 l'erreur s'écrit, reste, une touche ramène au menu graphique sans compte
 à rebours), `panic-shown` et `panic-late` (panique voulue avant et après
 la sortie des services de démarrage : la capture d'écran doit porter le
 bandeau rouge et son texte), `exit-refused` (clé faussée à chaque
 tentative : quatre refus, bandeau, aucun redémarrage), `exit-retry` (deux
-refus puis la sortie acceptée : le noyau démarre). Les six scénarios de
+refus puis la sortie acceptée : le noyau démarre), `handoff-marks` (le
+chargeur s'arrête juste avant le saut, tables du noyau chargées : la
+capture doit porter ses cinq pavés, chacun plein de sa couleur, et le
+contrat annoncer la fenêtre du tampon d'image, `boot: flags 0x14`). Les six scénarios de
 refus du noyau (`corrupt-kernel`, `lowhalf-segment`, `wx-segment`,
 `la57`, `no-nx`, `outside-physmap`) attendent l'invite, envoient une
 touche et exigent le retour du menu. `gfx-blt` donne le mode pour
@@ -392,7 +429,13 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.4.1)
+## Limites connues (0.4.2)
+
+- **Jalons jamais vus sur matériel réel.** Les pavés du passage de relais
+  et la fenêtre du tampon d'image dans les tables du noyau sont prouvés
+  sous QEMU seulement. Le gel observé sur un portable réel après
+  `starting the kernel` (trois essais) n'a **pas** été reproduit ni
+  expliqué : les jalons servent à le situer au prochain essai.
 
 - **Journal préservé, au mieux.** La région est de la mémoire vive : elle
   ne survit ni à une coupure d'alimentation ni à un micrologiciel qui
