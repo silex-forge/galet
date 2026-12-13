@@ -339,7 +339,20 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // région non utilisable gagne (le noyau vérifie l'absence de
     // chevauchement à son entrée).
     let owned = memory::owned_regions();
-    let regions = handoff.clip_usable(handoff.fill_regions(map.regions(owned.as_slice())));
+    // Banc de test : le tampon d'image annoncé au noyau, et seize pages
+    // après lui, déclarés `FirmwareReserved` (une seule région).
+    #[cfg(feature = "selftest-reserved-framebuffer")]
+    let reserved_screen = (framebuffer.addr != 0).then(|| basalte_boot_info::MemoryRegion {
+        start: framebuffer.addr,
+        page_count: (u64::from(framebuffer.stride) * u64::from(framebuffer.height) * 4)
+            .div_ceil(4096)
+            + 16,
+        kind: basalte_boot_info::MemoryKind::FirmwareReserved,
+    });
+    #[cfg(not(feature = "selftest-reserved-framebuffer"))]
+    let reserved_screen: Option<basalte_boot_info::MemoryRegion> = None;
+    let regions = handoff
+        .clip_usable(handoff.fill_regions(map.regions(owned.as_slice()).chain(reserved_screen)));
     // La projection a été décidée sur une carte antérieure : une région
     // devenue mémoire vive depuis (mémoire « non acceptée » acceptée à la
     // sortie, par exemple) n'y est pas ; le noyau la reçoit `Reserved`.

@@ -6,6 +6,12 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.4.5 — 2026-12-13 · « Un tampon d'image en mémoire réservée, pour le banc du noyau »
+
+- **Contexte** : sur un portable réel le noyau démarre désormais en entier avec la 0.4.4, mais refuse le tampon d'écran au bureau : le micrologiciel y range le tampon du GOP dans une plage `EfiReservedMemoryType` de la carte (mémoire prise à la mémoire vive pour le processeur graphique intégré), alors que sous QEMU il est dans un trou de la carte. Le défaut et son correctif sont dans Basalte ; Galet fournit de quoi le reproduire.
+- **Fonctionnalité d'essai `selftest-reserved-framebuffer`** : la carte transmise au noyau reçoit une région `FirmwareReserved` qui couvre le tampon d'image annoncé et seize pages après lui (scénario `screen-reserved` du banc de Basalte). Constructions de test seulement (`GALET-TEST-BUILD`, refusée par `cargo xtask dist`).
+- **Chargeur livré** : aucun changement de comportement ; la carte transmise est la même octet pour octet sans la fonctionnalité.
+
 ## 0.4.4 — 2026-12-13 · « Un autre système qui ne démarre pas dit pourquoi »
 
 - **Contexte** : sur le même portable, lancer un autre système depuis le menu de Galet ne marche pas non plus ; le détail du symptôme n'est pas connu. La 0.4.3 retire déjà la cause commune la plus probable (la région du journal préservé portait un type de mémoire propre au chargeur dans la carte dont héritait l'autre système, qui appelle à son tour `ExitBootServices`). Cette version rend un échec du lancement **lisible** ; elle ne prétend pas corriger ce qui n'est pas connu.

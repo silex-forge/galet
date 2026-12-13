@@ -11,7 +11,7 @@ members = [
 default-members = ["xtask", "lib/bootmenu", "lib/gfx", "lib/heap"]
 
 [workspace.package]
-version = "0.4.4"
+version = "0.4.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/galet"

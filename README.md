@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.4.4 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.4.5 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; le journal du noyau du démarrage
@@ -479,7 +479,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.4.4)
+## Limites connues (0.4.5)
 
 - **Cause du gel non prouvée.** Sur un portable réel, la 0.4.2 s'arrête
   au pavé jaune : le micrologiciel ne revient pas de `GetMemoryMap` ou
