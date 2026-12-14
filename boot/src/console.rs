@@ -181,6 +181,14 @@ pub fn wait_key() {
     while !matches!(crate::menu::next_event(), Event::Key(_)) {}
 }
 
+/// Attend une touche, `seconds` secondes au plus.
+pub fn wait_key_for(seconds: u64) {
+    let mut ticks = seconds * 1000 / galet_bootmenu::TICK_MS;
+    while ticks > 0 && !matches!(crate::menu::next_event(), Event::Key(_)) {
+        ticks -= 1;
+    }
+}
+
 /// Texte de taille fixe, coupé à sa capacité sur une frontière de
 /// caractère : ce que le chargeur compose sans allocation.
 pub struct Text<const N: usize> {

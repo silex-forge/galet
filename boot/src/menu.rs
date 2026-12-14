@@ -213,6 +213,10 @@ fn show(
                 }
             }
         } else {
+            // Au retour d'une erreur, l'écran peut être dans le mode posé
+            // pour Silex : le menu texte passe par la console du
+            // micrologiciel, dans son mode.
+            gfx::restore_firmware_mode();
             choose(&mut menu, entries, version)
         };
         let started = |diagnostic| Started {

@@ -28,10 +28,11 @@ pub use jaspe_boot::{Action, BootError, BootIcon, GopFormat};
 pub use jaspe_geom::Rect;
 pub use menu::{
     DIAGNOSTIC_LABEL, EntryIcons, GfxMenu, MAX_ICONS, SILEX_LABEL_MAX, TICKS_PER_SECOND,
-    TIMEOUT_SECONDS, Theme, entry_icon, entry_icons, fingerprint, silex_label,
+    TIMEOUT_SECONDS, Theme, entry_icon, entry_icons, fingerprint, mode_key, silex_label,
 };
 pub use modes::{
-    Candidate, Kept, MAX_HEIGHT, MAX_MODES, MAX_WIDTH, Why, edid_native, scale_for, select,
+    Candidate, Head, Kept, Larger, MAX_HEIGHT, MAX_MODES, MAX_WIDTH, Pick, Step, Survey, Verdict,
+    Why, edid_native, pick_head, scale_for, select, step_mode, survey, verdict,
 };
 pub use output::{
     MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,

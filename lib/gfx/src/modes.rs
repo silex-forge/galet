@@ -52,6 +52,327 @@ pub enum Why {
     Fitting,
     /// Le mode du micrologiciel, gardé.
     Firmware(Kept),
+    /// Le mode choisi à la main dans le menu (flèches gauche et droite).
+    Manual,
+}
+
+/// Ce que le choix fait d'un mode offert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Mode direct de 32 bits, dans les limites : il compte.
+    Usable,
+    /// `PixelBltOnly` : aucun tampon d'image.
+    BltOnly,
+    /// `PixelBitMask` aux masques qui ne sont ni RGB ni BGR sur huit bits.
+    BitMask,
+    /// Sous [`MIN_WIDTH`] × [`MIN_HEIGHT`].
+    TooSmall,
+    /// Au-delà de [`MAX_WIDTH`] × [`MAX_HEIGHT`].
+    OverLimit,
+    /// Plus grand que la dalle (EDID).
+    OverPanel,
+}
+
+impl Verdict {
+    /// Les raisons d'écarter un mode, dans l'ordre de [`Survey::skipped`].
+    pub const SKIPS: [Self; 5] = [
+        Self::BltOnly,
+        Self::BitMask,
+        Self::TooSmall,
+        Self::OverLimit,
+        Self::OverPanel,
+    ];
+
+    /// Raison écrite sur les lignes `boot: gop`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Usable => "usable",
+            Self::BltOnly => "blt only",
+            Self::BitMask => "bit mask",
+            Self::TooSmall => "under 640x400",
+            Self::OverLimit => "over 2880x1800",
+            Self::OverPanel => "over the panel",
+        }
+    }
+}
+
+/// Ce que le choix fait de `mode`, la dalle étant `panel` (`None` :
+/// inconnue). Le format d'abord, puis la taille.
+#[must_use]
+pub fn verdict(mode: Candidate, panel: Option<(usize, usize)>) -> Verdict {
+    match mode.kind {
+        PixelKind::BltOnly => return Verdict::BltOnly,
+        PixelKind::BitMask => return Verdict::BitMask,
+        PixelKind::Rgb | PixelKind::Bgr => {}
+    }
+    if mode.width < MIN_WIDTH || mode.height < MIN_HEIGHT {
+        Verdict::TooSmall
+    } else if mode.width > MAX_WIDTH || mode.height > MAX_HEIGHT {
+        Verdict::OverLimit
+    } else if panel.is_some_and(|(w, h)| mode.width > w || mode.height > h) {
+        Verdict::OverPanel
+    } else {
+        Verdict::Usable
+    }
+}
+
+/// Le mode retenu d'une liste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    /// Rang dans l'ordre du GOP.
+    pub rank: usize,
+    /// Largeur.
+    pub width: usize,
+    /// Hauteur.
+    pub height: usize,
+    /// Pourquoi lui.
+    pub why: Why,
+}
+
+/// Relevé des modes d'une poignée GOP : ce qui est offert, ce qui est
+/// écarté et pourquoi, ce qui est retenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Survey {
+    /// Modes lus ([`MAX_MODES`] au plus).
+    pub modes: usize,
+    /// Le plus grand mode offert, tous formats et toutes tailles confondus.
+    pub largest: Option<(usize, usize)>,
+    /// Modes écartés, par raison, dans l'ordre de [`Verdict::SKIPS`].
+    pub skipped: [usize; 5],
+    /// Le mode retenu, s'il y en a un.
+    pub pick: Option<Pick>,
+}
+
+impl core::fmt::Display for Survey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} modes", self.modes)?;
+        if let Some((w, h)) = self.largest {
+            write!(f, ", largest {w}x{h}")?;
+        }
+        match self.pick {
+            Some(pick) => write!(f, ", best usable {}x{}", pick.width, pick.height)?,
+            None => f.write_str(", none usable")?,
+        }
+        let mut first = true;
+        for (reason, count) in Verdict::SKIPS.iter().zip(self.skipped) {
+            if count != 0 {
+                f.write_str(if first { ", skipped: " } else { ", " })?;
+                write!(f, "{count} {}", reason.as_str())?;
+                first = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Relevé de `modes` (dans l'ordre du GOP, [`MAX_MODES`] lus au plus), la
+/// dalle étant `panel` : voir [`select`] pour le mode retenu.
+#[must_use]
+pub fn survey(modes: impl IntoIterator<Item = Candidate>, panel: Option<(usize, usize)>) -> Survey {
+    let mut seen = Survey::default();
+    let mut largest_area = 0;
+    // Mérite du meilleur : proportions de la dalle, surface, largeur.
+    let mut best: Option<(bool, usize, usize)> = None;
+    let mut native = false;
+    for (rank, mode) in modes.into_iter().take(MAX_MODES).enumerate() {
+        seen.modes += 1;
+        let area = mode.width.saturating_mul(mode.height);
+        if seen.largest.is_none() || area > largest_area {
+            seen.largest = Some((mode.width, mode.height));
+            largest_area = area;
+        }
+        let verdict = verdict(mode, panel);
+        if let Some(reason) = Verdict::SKIPS.iter().position(|skip| *skip == verdict) {
+            if let Some(count) = seen.skipped.get_mut(reason) {
+                *count += 1;
+            }
+            continue;
+        }
+        // Le mode natif de la dalle, une fois trouvé, n'est plus remplacé.
+        if native {
+            continue;
+        }
+        let pick = |why| {
+            Some(Pick {
+                rank,
+                width: mode.width,
+                height: mode.height,
+                why,
+            })
+        };
+        if panel == Some((mode.width, mode.height)) {
+            native = true;
+            seen.pick = pick(Why::Panel);
+            continue;
+        }
+        let same_shape =
+            panel.is_some_and(|(w, h)| mode.width.checked_mul(h) == mode.height.checked_mul(w));
+        let merit = (same_shape, area, mode.width);
+        if best.is_none_or(|held| merit > held) {
+            best = Some(merit);
+            seen.pick = pick(if panel.is_some() {
+                Why::Fitting
+            } else {
+                Why::Largest
+            });
+        }
+    }
+    seen
+}
+
+/// Modes écartés de `modes` plus grands que le mode retenu de surface
+/// `kept_area` (0 : aucun retenu), avec la raison de chacun : ceux qui
+/// expliquent un écran plus petit que la dalle. Les [`Larger::MAX`] plus
+/// grands sont écrits, le nombre des autres ensuite. Rien d'écrit s'il n'y en a pas.
+#[derive(Debug, Clone)]
+pub struct Larger<I> {
+    /// Les modes, dans l'ordre du GOP.
+    pub modes: I,
+    /// La dalle, si elle est connue.
+    pub panel: Option<(usize, usize)>,
+    /// Surface du mode retenu.
+    pub kept_area: usize,
+}
+
+impl<I> Larger<I> {
+    /// Modes écrits au plus.
+    pub const MAX: usize = 4;
+}
+
+impl<I: Iterator<Item = Candidate> + Clone> core::fmt::Display for Larger<I> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let larger = self.modes.clone().take(MAX_MODES).filter_map(|mode| {
+            let verdict = verdict(mode, self.panel);
+            let larger = mode.width.saturating_mul(mode.height) > self.kept_area;
+            (larger && verdict != Verdict::Usable).then_some((mode, verdict))
+        });
+        // Les plus grands d'abord (à surface égale, dans l'ordre du GOP) :
+        // le suivant est le plus grand de ceux qui viennent après le
+        // dernier écrit.
+        let keyed = larger.clone().enumerate().map(|(rank, (mode, verdict))| {
+            let area = mode.width.saturating_mul(mode.height);
+            ((area, core::cmp::Reverse(rank)), mode, verdict)
+        });
+        let mut last = None;
+        for n in 0..Self::MAX {
+            let next = keyed
+                .clone()
+                .filter(|(key, ..)| last.is_none_or(|last| *key < last))
+                .max_by_key(|(key, ..)| *key);
+            let Some((key, mode, verdict)) = next else {
+                break;
+            };
+            last = Some(key);
+            let comma = if n == 0 { "" } else { ", " };
+            write!(
+                f,
+                "{comma}{}x{} {}",
+                mode.width,
+                mode.height,
+                verdict.as_str()
+            )?;
+        }
+        match larger.count().saturating_sub(Self::MAX) {
+            0 => Ok(()),
+            more => write!(f, ", and {more} more"),
+        }
+    }
+}
+
+/// Une poignée GOP, pour le choix entre plusieurs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Head {
+    /// Son mode retenu ([`survey`]), s'il y en a un.
+    pub pick: Option<Pick>,
+    /// Vrai si elle porte un chemin de périphérique : une sortie
+    /// matérielle, non la console virtuelle du micrologiciel.
+    pub physical: bool,
+}
+
+/// Rang de la poignée à prendre parmi `heads` : celle dont le mode retenu
+/// est le mode natif de la dalle, sinon le plus grand mode retenu (surface,
+/// puis largeur) ; à égalité une sortie matérielle, puis la première.
+/// `None` : aucune n'a de mode utilisable.
+#[must_use]
+pub fn pick_head(heads: impl IntoIterator<Item = Head>) -> Option<usize> {
+    let mut best: Option<(usize, (bool, usize, usize, bool))> = None;
+    for (index, head) in heads.into_iter().enumerate() {
+        let Some(pick) = head.pick else {
+            continue;
+        };
+        let merit = (
+            pick.why == Why::Panel,
+            pick.width.saturating_mul(pick.height),
+            pick.width,
+            head.physical,
+        );
+        if best.is_none_or(|(_, held)| merit > held) {
+            best = Some((index, merit));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+/// Un pas du choix manuel : le mode à poser et sa place parmi les modes
+/// proposés.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    /// Rang dans l'ordre du GOP.
+    pub rank: usize,
+    /// Largeur.
+    pub width: usize,
+    /// Hauteur.
+    pub height: usize,
+    /// Place parmi les tailles proposées, à partir de 1.
+    pub position: usize,
+    /// Nombre de tailles proposées.
+    pub total: usize,
+}
+
+/// Mode suivant (`forward`) ou précédent du choix manuel après celui de
+/// taille `current` : les tailles proposées sont celles des modes directs
+/// de 32 bits entre [`MIN_WIDTH`] × [`MIN_HEIGHT`] et [`MAX_WIDTH`] ×
+/// [`MAX_HEIGHT`] (la dalle ne borne pas le choix manuel : son EDID peut
+/// être faux), chacune une fois, dans l'ordre du GOP ; après la dernière
+/// vient la première. `None` : aucune.
+#[must_use]
+pub fn step_mode(
+    modes: impl Iterator<Item = Candidate> + Clone,
+    current: (usize, usize),
+    forward: bool,
+) -> Option<Step> {
+    let offered = |mode: &Candidate| verdict(*mode, None) == Verdict::Usable;
+    let listed = modes.take(MAX_MODES);
+    // Chaque taille une fois : la première de la liste qui la porte.
+    let sizes = listed.clone().enumerate().filter(|(rank, mode)| {
+        offered(mode)
+            && !listed
+                .clone()
+                .take(*rank)
+                .any(|e| offered(&e) && (e.width, e.height) == (mode.width, mode.height))
+    });
+    let total = sizes.clone().count();
+    if total == 0 {
+        return None;
+    }
+    let held = sizes
+        .clone()
+        .position(|(_, mode)| (mode.width, mode.height) == current);
+    let place = match (held, forward) {
+        (Some(at), true) => (at + 1) % total,
+        (Some(at), false) => (at + total - 1) % total,
+        (None, true) => 0,
+        (None, false) => total - 1,
+    };
+    let (rank, mode) = sizes.clone().nth(place)?;
+    Some(Step {
+        rank,
+        width: mode.width,
+        height: mode.height,
+        position: place + 1,
+        total,
+    })
 }
 
 impl Why {
@@ -68,6 +389,7 @@ impl Why {
             Self::Firmware(Kept::Unusable) => {
                 "firmware mode kept (no framebuffer in the chosen mode)"
             }
+            Self::Manual => "mode chosen by hand in the menu",
         }
     }
 }
@@ -108,37 +430,7 @@ pub fn select(
     modes: impl IntoIterator<Item = Candidate>,
     panel: Option<(usize, usize)>,
 ) -> Option<(usize, Why)> {
-    let (limit_w, limit_h) = panel.map_or((MAX_WIDTH, MAX_HEIGHT), |(w, h)| {
-        (w.min(MAX_WIDTH), h.min(MAX_HEIGHT))
-    });
-    // Rang et mérite du meilleur : proportions de la dalle, surface, largeur.
-    let mut best: Option<(usize, (bool, usize, usize))> = None;
-    for (rank, mode) in modes.into_iter().take(MAX_MODES).enumerate() {
-        let direct = matches!(mode.kind, PixelKind::Rgb | PixelKind::Bgr);
-        if !direct
-            || mode.width < MIN_WIDTH
-            || mode.height < MIN_HEIGHT
-            || mode.width > limit_w
-            || mode.height > limit_h
-        {
-            continue;
-        }
-        if panel == Some((mode.width, mode.height)) {
-            return Some((rank, Why::Panel));
-        }
-        let same_shape =
-            panel.is_some_and(|(w, h)| mode.width.checked_mul(h) == mode.height.checked_mul(w));
-        let merit = (same_shape, mode.width * mode.height, mode.width);
-        if best.is_none_or(|(_, held)| merit > held) {
-            best = Some((rank, merit));
-        }
-    }
-    let why = if panel.is_some() {
-        Why::Fitting
-    } else {
-        Why::Largest
-    };
-    best.map(|(rank, _)| (rank, why))
+    survey(modes, panel).pick.map(|pick| (pick.rank, pick.why))
 }
 
 /// Hauteur d'écran par cran d'échelle : à 1 200 lignes le menu et le texte
@@ -327,6 +619,7 @@ mod tests {
             Why::Firmware(Kept::NoMode),
             Why::Firmware(Kept::Refused),
             Why::Firmware(Kept::Unusable),
+            Why::Manual,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(!a.as_str().is_empty());
@@ -338,6 +631,269 @@ mod tests {
             Why::Firmware(Kept::Refused)
                 .as_str()
                 .contains("SetMode refused")
+        );
+    }
+
+    const fn of(kind: PixelKind, width: usize, height: usize) -> Candidate {
+        Candidate {
+            width,
+            height,
+            kind,
+        }
+    }
+
+    #[test]
+    fn every_discarded_mode_has_its_reason() {
+        assert_eq!(verdict(bgr(1920, 1200), None), Verdict::Usable);
+        assert_eq!(
+            verdict(of(PixelKind::Rgb, 640, 400), Some((640, 400))),
+            Verdict::Usable
+        );
+        // Le format d'abord : un mode sans tampon n'est pas « trop grand ».
+        assert_eq!(
+            verdict(of(PixelKind::BltOnly, 3840, 2400), None),
+            Verdict::BltOnly
+        );
+        assert_eq!(
+            verdict(of(PixelKind::BitMask, 800, 600), None),
+            Verdict::BitMask
+        );
+        assert_eq!(verdict(bgr(639, 480), None), Verdict::TooSmall);
+        assert_eq!(verdict(bgr(640, 399), None), Verdict::TooSmall);
+        assert_eq!(verdict(bgr(2881, 1800), None), Verdict::OverLimit);
+        assert_eq!(verdict(bgr(2880, 1801), None), Verdict::OverLimit);
+        // Le plafond avant la dalle : c'est lui qui écarte le mode natif
+        // d'une dalle plus grande que lui.
+        assert_eq!(
+            verdict(bgr(3840, 2400), Some((3840, 2400))),
+            Verdict::OverLimit
+        );
+        assert_eq!(
+            verdict(bgr(1920, 1200), Some((1920, 1080))),
+            Verdict::OverPanel
+        );
+        for (i, a) in Verdict::SKIPS.iter().enumerate() {
+            assert_ne!(a.as_str(), Verdict::Usable.as_str());
+            for b in &Verdict::SKIPS[i + 1..] {
+                assert_ne!(a.as_str(), b.as_str());
+            }
+        }
+    }
+
+    #[test]
+    fn the_survey_counts_what_is_offered_and_what_is_discarded() {
+        // Ce qu'un micrologiciel du commerce peut offrir sur une dalle de
+        // 3 840 × 2 400 : le mode natif et de petits modes, rien entre.
+        let modes = [
+            bgr(3840, 2400),
+            bgr(800, 600),
+            bgr(640, 480),
+            bgr(320, 200),
+            of(PixelKind::BltOnly, 1024, 768),
+            of(PixelKind::BitMask, 1920, 1200),
+        ];
+        let seen = survey(modes, Some((3840, 2400)));
+        assert_eq!(seen.modes, 6);
+        assert_eq!(seen.largest, Some((3840, 2400)));
+        assert_eq!(seen.skipped, [1, 1, 1, 1, 0]);
+        assert_eq!(
+            seen.pick,
+            Some(Pick {
+                rank: 1,
+                width: 800,
+                height: 600,
+                why: Why::Fitting
+            })
+        );
+        assert_eq!(
+            std::format!("{seen}"),
+            "6 modes, largest 3840x2400, best usable 800x600, skipped: \
+             1 blt only, 1 bit mask, 1 under 640x400, 1 over 2880x1800"
+        );
+        // Le mode natif retenu n'arrête pas le compte des suivants.
+        let seen = survey(
+            [bgr(1024, 768), bgr(1920, 1080), bgr(2560, 1600)],
+            Some((1024, 768)),
+        );
+        assert_eq!((seen.modes, seen.skipped), (3, [0, 0, 0, 0, 2]));
+        assert_eq!(seen.pick.map(|p| (p.rank, p.why)), Some((0, Why::Panel)));
+        assert_eq!(seen.largest, Some((2560, 1600)));
+        // Rien d'offert, rien d'utilisable.
+        assert_eq!(std::format!("{}", survey([], None)), "0 modes, none usable");
+        assert_eq!(
+            std::format!("{}", survey([bgr(320, 200)], None)),
+            "1 modes, largest 320x200, none usable, skipped: 1 under 640x400"
+        );
+        // Tailles hostiles : pas de débordement.
+        let seen = survey([bgr(usize::MAX, usize::MAX), bgr(800, 600)], None);
+        assert_eq!(seen.largest, Some((usize::MAX, usize::MAX)));
+        assert_eq!(seen.pick.map(|p| p.rank), Some(1));
+        // Le relevé s'arrête où le choix s'arrête.
+        assert_eq!(
+            survey((0..).map(|n| bgr(640 + n, 400)), None).modes,
+            MAX_MODES
+        );
+    }
+
+    #[test]
+    fn the_survey_and_the_selection_agree() {
+        let lists: [&[Candidate]; 3] = [
+            &[bgr(800, 600), bgr(2560, 1600), bgr(1920, 1200)],
+            &[bgr(3840, 2160), bgr(2560, 1440), bgr(1920, 1080)],
+            &[bgr(320, 200)],
+        ];
+        for modes in lists {
+            for panel in [None, Some((1920, 1200)), Some((3840, 2160))] {
+                let pick = survey(modes.iter().copied(), panel).pick;
+                assert_eq!(
+                    pick.map(|p| (p.rank, p.why)),
+                    select(modes.iter().copied(), panel)
+                );
+                if let Some(p) = pick {
+                    assert_eq!(
+                        (p.width, p.height),
+                        (modes[p.rank].width, modes[p.rank].height)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_larger_discarded_modes_are_named_with_their_reason() {
+        let modes = [
+            bgr(3840, 2400),
+            bgr(800, 600),
+            bgr(640, 480),
+            of(PixelKind::BitMask, 1920, 1200),
+            of(PixelKind::BltOnly, 700, 500),
+            bgr(1920, 1200),
+        ];
+        let larger = |panel, kept_area| {
+            std::format!(
+                "{}",
+                Larger {
+                    modes: modes.iter().copied(),
+                    panel,
+                    kept_area
+                }
+            )
+        };
+        // Retenu : 800 × 600 ; ce qui est plus grand et écarté est dit, pas
+        // le reste (le mode de 700 × 500 est plus petit).
+        assert_eq!(
+            larger(Some((1280, 800)), 800 * 600),
+            "3840x2400 over 2880x1800, 1920x1200 bit mask, 1920x1200 over the panel"
+        );
+        // Rien de plus grand que le mode retenu : rien d'écrit.
+        assert_eq!(larger(None, 1920 * 1200), "3840x2400 over 2880x1800");
+        assert_eq!(larger(None, usize::MAX), "");
+        // Les plus grands d'abord, où qu'ils soient dans la liste.
+        let mixed = Larger {
+            modes: [bgr(3000, 2000), bgr(3840, 2400), bgr(3200, 2000)].into_iter(),
+            panel: None,
+            kept_area: 0,
+        };
+        assert_eq!(
+            std::format!("{mixed}"),
+            "3840x2400 over 2880x1800, 3200x2000 over 2880x1800, 3000x2000 over 2880x1800"
+        );
+        // Liste longue : les plus grands, puis le nombre des autres.
+        let many = Larger {
+            modes: (0..10).map(|n| bgr(3000 + n, 2000)),
+            panel: None,
+            kept_area: 0,
+        };
+        assert_eq!(
+            std::format!("{many}"),
+            "3009x2000 over 2880x1800, 3008x2000 over 2880x1800, \
+             3007x2000 over 2880x1800, 3006x2000 over 2880x1800, and 6 more"
+        );
+    }
+
+    const fn head(pick: Option<(usize, usize, Why)>, physical: bool) -> Head {
+        Head {
+            pick: match pick {
+                Some((width, height, why)) => Some(Pick {
+                    rank: 0,
+                    width,
+                    height,
+                    why,
+                }),
+                None => None,
+            },
+            physical,
+        }
+    }
+
+    #[test]
+    fn the_best_gop_handle_is_chosen_among_several() {
+        assert_eq!(pick_head([]), None);
+        assert_eq!(pick_head([head(None, false), head(None, true)]), None);
+        // La console virtuelle n'offre que 800 × 600, la sortie matérielle
+        // va plus haut : c'est elle, où qu'elle soit dans la liste.
+        let console = head(Some((800, 600, Why::Largest)), false);
+        let panel = head(Some((2560, 1600, Why::Largest)), true);
+        assert_eq!(pick_head([console, panel]), Some(1));
+        assert_eq!(pick_head([panel, console]), Some(0));
+        assert_eq!(pick_head([head(None, true), console]), Some(1));
+        // Le mode natif de la dalle passe avant un mode plus grand ailleurs.
+        let native = head(Some((1920, 1080, Why::Panel)), true);
+        let other = head(Some((2560, 1600, Why::Largest)), true);
+        assert_eq!(pick_head([other, native]), Some(1));
+        // Même mode des deux côtés : la sortie matérielle, puis la première.
+        let same = head(Some((1920, 1080, Why::Largest)), false);
+        let real = head(Some((1920, 1080, Why::Largest)), true);
+        assert_eq!(pick_head([same, real]), Some(1));
+        assert_eq!(pick_head([real, real]), Some(0));
+        assert_eq!(pick_head([same, same, same]), Some(0));
+        // À surface égale, le plus large.
+        let tall = head(Some((1000, 1200, Why::Largest)), true);
+        let wide = head(Some((1200, 1000, Why::Largest)), false);
+        assert_eq!(pick_head([tall, wide]), Some(1));
+    }
+
+    #[test]
+    fn the_manual_choice_walks_the_offered_sizes_and_wraps() {
+        let modes = [
+            bgr(800, 600),
+            of(PixelKind::Rgb, 800, 600),
+            bgr(320, 200),
+            bgr(1920, 1200),
+            of(PixelKind::BltOnly, 1280, 800),
+            bgr(3840, 2400),
+            bgr(2560, 1600),
+        ];
+        let step = |current, forward| {
+            step_mode(modes.iter().copied(), current, forward)
+                .map(|s| (s.rank, (s.width, s.height), s.position, s.total))
+        };
+        // Trois tailles proposées : 800 × 600 (une fois), 1 920 × 1 200,
+        // 2 560 × 1 600.
+        assert_eq!(step((800, 600), true), Some((3, (1920, 1200), 2, 3)));
+        assert_eq!(step((1920, 1200), true), Some((6, (2560, 1600), 3, 3)));
+        assert_eq!(step((2560, 1600), true), Some((0, (800, 600), 1, 3)));
+        assert_eq!(step((800, 600), false), Some((6, (2560, 1600), 3, 3)));
+        assert_eq!(step((2560, 1600), false), Some((3, (1920, 1200), 2, 3)));
+        // Mode courant hors de la liste (BltOnly du micrologiciel) : la
+        // première en avant, la dernière en arrière.
+        assert_eq!(step((1280, 800), true), Some((0, (800, 600), 1, 3)));
+        assert_eq!(step((1280, 800), false), Some((6, (2560, 1600), 3, 3)));
+        // Une seule taille : elle-même ; aucune : rien.
+        assert_eq!(
+            step_mode([bgr(1024, 768)].into_iter(), (1024, 768), true).map(|s| (s.rank, s.total)),
+            Some((0, 1))
+        );
+        assert_eq!(
+            step_mode([bgr(320, 200)].into_iter(), (320, 200), true),
+            None
+        );
+        assert_eq!(step_mode([].into_iter(), (0, 0), false), None);
+        // Liste sans fin : bornée.
+        let endless = (0..).map(|n| bgr(640 + n, 400));
+        assert_eq!(
+            step_mode(endless, (640, 400), false).map(|s| (s.rank, s.total)),
+            Some((MAX_MODES - 1, MAX_MODES))
         );
     }
 

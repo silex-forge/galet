@@ -1,4 +1,4 @@
-# Manuel de Galet (0.5.0)
+# Manuel de Galet (0.6.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -36,6 +36,7 @@ un journal exact.
 | ↑ / ↓ | ligne précédente / suivante ; la liste **boucle** (↑ sur la première ligne va à la dernière, ↓ sur la dernière à la première) |
 | Début / Fin | première / dernière ligne |
 | Entrée | démarre la ligne choisie |
+| ← / → | **autre mode d'écran** : le mode précédent / suivant parmi ceux que le micrologiciel offre ; l'écran change aussitôt et un bandeau en haut dit lequel (`Écran 3/7 : 1920 × 1200`) ; Entrée démarre avec |
 | Échap | **mode sûr** : remet le mode d'écran du micrologiciel et passe au menu texte (console de secours), même ligne choisie |
 | toute autre touche | arrête le compte à rebours |
 
@@ -57,6 +58,22 @@ menu sont jetées, le menu attend trois secondes). Galet remet le mode
 d'écran du micrologiciel et affiche le menu texte ; `1` ou Entrée y
 démarre Silex, dans ce mode. Le choix ne dure que ce démarrage.
 
+**Si l'écran n'est pas à la résolution de la dalle** (image floue,
+grossie) : les flèches **gauche** et **droite** du menu font défiler les
+modes offerts, l'écran change à chaque appui et le bandeau du haut dit
+où l'on en est (`Écran 3/7 : 1920 × 1200`). Entrée démarre Silex dans le
+mode affiché. Un mode que le micrologiciel refuse laisse l'écran comme
+il était, et le bandeau le dit. Seules les tailles de 640 × 400 à
+2 880 × 1 800 sont proposées ; la dalle ne borne pas ce choix (son EDID
+peut être faux). Le choix ne dure que ce démarrage. Pour savoir pourquoi
+Galet n'a pas pris de lui-même le bon mode : démarrer « Silex —
+diagnostic » et photographier l'écran (voir « Lire l'écran »).
+
+Avec plusieurs sorties graphiques (un micrologiciel en publie souvent
+deux ou trois : sa console, et une par carte), Galet les lit toutes et
+prend celle qui offre le mode natif de la dalle, sinon le plus grand
+mode ; à égalité, une sortie matérielle plutôt que la console.
+
 ### Menu texte (secours)
 
 Le menu texte d'avant 0.2.0, inchangé : `Silex boot menu`, une ligne
@@ -67,7 +84,8 @@ graphique (GOP), écran plus petit que 640 × 400 ou trop grand même
 réduit par l'échelle, format de pixels à masques, mémoire refusée par le
 micrologiciel, erreur du dessin ; et sur Échap. Une fois en texte, Galet
 y reste jusqu'au démarrage, et l'écran reste dans le mode du
-micrologiciel.
+micrologiciel tant que le menu est là. Si le menu graphique n'a manqué
+que de mémoire, Silex reçoit quand même le mode choisi.
 
 La première ligne porte le nom du système et la version de son noyau
 (`Silex 0.6.0`), lue dans `\silex\kernel.elf` ; si elle ne peut pas être
@@ -121,8 +139,38 @@ ce qui s'affiche ensuite vient du noyau.
   within the panel and 2880x1800`, ou `firmware mode kept (…)` avec la
   cause (menu texte ou mode sûr, aucun autre mode utilisable, `SetMode`
   refusé, pas de tampon d'image dans le mode choisi). Suivi de
-  `, firmware had <largeur>x<hauteur>` quand Galet a changé le mode. À
-  joindre à tout rapport.
+  `, firmware had <largeur>x<hauteur>` quand Galet a changé le mode ;
+  `mode chosen by hand in the menu` après les flèches gauche et droite.
+  À joindre à tout rapport.
+- **`boot: gop: <n> handles, using #<k>`** : le nombre de sorties
+  graphiques (poignées GOP) du micrologiciel et celle que Galet a prise.
+  Puis, pour celle-là (pour **toutes** en démarrage de diagnostic) :
+  - `boot: gop #<k>: <device|no device path>, now <L>x<H>, <n> modes,
+    largest <L>x<H>, best usable <L>x<H>, skipped: <n> <raison>, …` — une
+    sortie matérielle ou la console du micrologiciel, son mode courant,
+    combien de modes elle offre, le plus grand, le meilleur que Galet
+    sait prendre, et combien sont écartés par raison : `blt only` (pas de
+    tampon d'image), `bit mask` (pixels ni RGB ni BGR sur huit bits),
+    `under 640x400`, `over 2880x1800`, `over the panel` (plus grand que
+    la dalle de l'EDID) ; `none usable` si aucun ne convient ;
+  - `boot: gop #<k>: edid active <L>x<H>|none|unreadable (<n> bytes),
+    discovered …` — ce que donnent les deux protocoles EDID de cette
+    sortie, et `panel <L>x<H> taken from another handle` quand la dalle
+    est lue sur une autre ;
+  - `boot: gop #<k>: larger modes skipped: <L>x<H> <raison>, …` — les
+    quatre plus grands modes écartés au-dessus du mode retenu : ce qui
+    explique un écran plus petit que la dalle.
+- **`boot: mode: asked <L>x<H>, SetMode ok|refused (status 0x…), now
+  <L>x<H>`** : le mode demandé au micrologiciel, sa réponse (le code
+  UEFI d'un refus), et le mode où l'écran se trouve ; `already set,
+  SetMode not called` si c'était déjà le sien, `none asked` si rien n'a
+  été demandé.
+- **`boot: menu: graphical`** ou **`boot: menu: text (<raison>)`** : le
+  menu montré, et pourquoi il était en texte (`console` : Échap).
+- **En démarrage de diagnostic**, ces lignes restent à l'écran : `boot:
+  screen report above; press a key to go on (goes on alone after 30 s)`.
+  C'est l'écran à photographier quand la résolution n'est pas la bonne ;
+  une touche, ou trente secondes, et le démarrage continue.
 - **`boot: warning: no screen for the kernel: …`** : le mode d'écran du
   micrologiciel n'est pas de ceux où le noyau sait écrire ; il démarre
   sans écran.
@@ -231,8 +279,13 @@ Les empreintes des images de référence en 1 280 × 800 sont figées dans
 `galet-gfx` (`the_reference_images_are_unchanged`).
 
 Le choix du mode d'écran est décidé dans `galet-gfx` (`modes.rs` :
-`edid_native`, `select`, `scale_for`, testés sur l'hôte et sous Miri) ;
-`boot/src/gfx.rs` énumère, pose le mode et le remet. Scénarios :
+`edid_native`, `verdict`, `survey`, `select`, `pick_head`, `step_mode`,
+`scale_for`, testés sur l'hôte et sous Miri) ;
+`boot/src/gfx.rs` lit toutes les poignées GOP, pose le mode, le remet et
+en rend compte (`report`). Scénarios : `mode-report` (rapport du
+démarrage de diagnostic, pause), `mode-step` et `mode-step-refused`
+(flèches gauche et droite), `mode-two-cards` (deux cartes, trois
+poignées GOP),
 `gfx-default` (plus grand mode de la liste d'OVMF, échelle 2),
 `mode-small-list` (autre liste : VGA à 8 Mio de mémoire vidéo),
 `mode-edid` (`selftest-edid`), `mode-refused`

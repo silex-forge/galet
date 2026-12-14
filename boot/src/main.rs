@@ -104,6 +104,13 @@ pub static START_TSC: AtomicU64 = AtomicU64::new(0);
 /// l'écran jusqu'à une touche, qui ramène au menu.
 const RETURN_PROMPT: &str = "Press any key to return to the menu";
 
+/// Durée au plus de la pause du démarrage de diagnostic après les lignes
+/// `boot: gop`, `boot: mode` et `boot: menu`, en secondes.
+const SCREEN_REPORT_SECONDS: u64 = 30;
+/// Invite de cette pause.
+const SCREEN_REPORT_PROMPT: &str =
+    "boot: screen report above; press a key to go on (goes on alone after 30 s)";
+
 #[entry]
 fn main() -> Status {
     START_TSC.store(handoff::read_tsc(), Ordering::Relaxed);
@@ -198,6 +205,18 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     // L'écran d'abord : le bandeau d'erreur en dépend, et ce que le noyau
     // en recevra est dit avant tout le reste.
     let framebuffer = kernel_framebuffer();
+    // Ce que le chargeur a vu des écrans et fait du mode : en diagnostic,
+    // toutes les poignées GOP, et le temps de lire ou de photographier.
+    let mut screens = false;
+    gfx::report(diagnostic, |line| {
+        screens = true;
+        console::line(line);
+    });
+    if diagnostic && screens {
+        menu::discard_pending_keys();
+        say!("{SCREEN_REPORT_PROMPT}");
+        console::wait_key_for(SCREEN_REPORT_SECONDS);
+    }
     if diagnostic {
         let [cr0, cr4, efer, apic, pat, mtrr] = handoff::cpu_state();
         say!(

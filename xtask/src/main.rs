@@ -204,6 +204,7 @@ fn qemu_command(
         .headless(headless)
         .vga(machine.display.is_graphic())
         .vga_memory_mib(machine.display.video_memory_mib())
+        .second_display(machine.display.has_second_card())
         .kvm(kvm_enabled(settings))
         .reboots(machine.reboots)
         .esp_image(esp.is_file())

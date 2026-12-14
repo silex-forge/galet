@@ -172,6 +172,10 @@ pub enum Display {
     /// La même, avec cette mémoire vidéo en Mio : OVMF n'offre que les
     /// modes qui y tiennent, une autre liste de modes que [`Self::Vga`].
     VgaMemory(u32),
+    /// Deux cartes : la VGA à 8 Mio (1 920 × 1 080 au plus) puis une
+    /// `bochs-display` à 16 Mio (2 560 × 1 600) ; OVMF publie plusieurs
+    /// poignées GOP, dont celle de sa console.
+    TwoCards,
 }
 
 impl Display {
@@ -184,8 +188,14 @@ impl Display {
     pub const fn video_memory_mib(self) -> Option<u32> {
         match self {
             Self::VgaMemory(mib) => Some(mib),
+            Self::TwoCards => Some(8),
             Self::NoGop | Self::Vga => None,
         }
+    }
+
+    /// Vrai avec une seconde carte graphique.
+    pub const fn has_second_card(self) -> bool {
+        matches!(self, Self::TwoCards)
     }
 }
 
@@ -976,6 +986,10 @@ fn listed_scenarios() -> Vec<Scenario> {
         mode_small_list(),
         mode_edid(),
         mode_refused(),
+        mode_report(),
+        mode_step(),
+        mode_step_refused(),
+        mode_two_cards(),
         error_screen(),
         band_scenario(
             "panic-shown",
@@ -1248,6 +1262,9 @@ fn gfx_escape() -> Scenario {
                 "boot: screen: ".to_string(),
                 ", firmware mode kept (text menu, safe mode)".to_string(),
             ]),
+            // Le mode demandé avant le menu, et celui où l'écran est revenu.
+            contains("boot: mode: asked 2560x1600, SetMode ok, now 1280x800"),
+            contains("boot: menu: text (console)"),
             contains("init: all checks passed"),
         ],
         forbids: vec!["gfx: arena KEPT", testos::STARTED, ", firmware had "],
@@ -1316,14 +1333,201 @@ fn mode_small_list() -> Scenario {
 /// Dalle de 1 024 × 768 selon l'EDID (`selftest-edid`) : son mode natif est
 /// pris, ni celui d'OVMF ni le plus grand.
 fn mode_edid() -> Scenario {
-    mode_scenario(
+    let mut scenario = mode_scenario(
         "mode-edid",
         "EDID d'une dalle de 1024x768 : son mode natif est pris, ni celui du micrologiciel ni le plus grand",
         &["selftest-edid"],
         Display::Vga,
         "1024x768",
         "native mode of the panel (EDID), firmware had ",
-    )
+    );
+    // D'où vient la dalle, et ce qu'elle écarte.
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        contains(", panel 1024x768 taken from another handle"),
+    );
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        contains(": larger modes skipped: 2048x2048 over 2880x1800, 2560x1600 over the panel, "),
+    );
+    scenario
+}
+
+/// Invite de la pause du démarrage de diagnostic, après le rapport de
+/// l'écran.
+const SCREEN_REPORT_PROMPT: &str = "boot: screen report above; press a key to go on";
+const ARROW_RIGHT: &str = "\x1b[C";
+const ARROW_LEFT: &str = "\x1b[D";
+
+/// Démarrage de diagnostic depuis le menu graphique : le rapport de
+/// l'écran (poignées GOP, modes, EDID, mode demandé, réponse de `SetMode`,
+/// menu) est écrit et reste à l'écran jusqu'à une touche.
+fn mode_report() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains("boot: diagnostic boot: "),
+            Expect::AllOf(vec![
+                "boot: gop: ".to_string(),
+                " handles, using #".to_string(),
+            ]),
+            Expect::AllOf(vec![
+                "boot: gop #".to_string(),
+                ", now 2560x1600, ".to_string(),
+                " modes, largest 2048x2048, best usable 2560x1600, skipped: ".to_string(),
+                " over 2880x1800".to_string(),
+            ]),
+            contains(": edid active none, discovered none"),
+            contains(": larger modes skipped: 2048x2048 over 2880x1800"),
+            // La console virtuelle d'OVMF, sans chemin de périphérique : lue
+            // aussi, restée dans son mode.
+            Expect::AllOf(vec![
+                "boot: gop #".to_string(),
+                ": no device path, now ".to_string(),
+            ]),
+            contains("boot: mode: asked 2560x1600, SetMode ok, now 2560x1600"),
+            contains("boot: menu: graphical"),
+            contains(SCREEN_REPORT_PROMPT),
+            contains("boot: reading "),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            "boot: error",
+            testos::STARTED,
+        ],
+        // Rien n'est lu du noyau tant que la pause dure.
+        forbids_before_input: &[("boot: reading ", 1)],
+        input: vec![
+            // La liste boucle : de Silex à la dernière entrée, le diagnostic.
+            Input::on(frame(1), "\x1b[A\r"),
+            Input::on(SCREEN_REPORT_PROMPT, " ").after_waiting(Duration::from_millis(500)),
+        ],
+        ..gfx_base(
+            "mode-report",
+            "démarrage de diagnostic : le rapport de l'écran (poignées GOP, modes, EDID, SetMode) reste à l'écran jusqu'à une touche",
+            &["test-build"],
+        )
+    }
+}
+
+/// Choix manuel du mode : flèche droite (du plus grand mode au premier de
+/// la liste, celui d'OVMF), encore (le deuxième), flèche gauche (retour),
+/// flèche droite, Entrée ; Silex démarre dans le mode choisi, et les
+/// lignes le disent.
+fn mode_step() -> Scenario {
+    const FIRST: &str = "gfx: step to 1280x800 (1 of ";
+    const SECOND: &str = "gfx: step to 640x480 (2 of ";
+    Scenario {
+        expects: vec![
+            contains("gfx: mode 2560x1600 "),
+            contains(frame(1)),
+            contains(FIRST),
+            contains("gfx: mode 1280x800 "),
+            contains(SECOND),
+            contains(FIRST),
+            contains(SECOND),
+            contains("gfx: mode 640x480 "),
+            Expect::AllOf(vec![
+                "boot: screen: 640x480 BGR at ".to_string(),
+                ", mode chosen by hand in the menu, firmware had 1280x800".to_string(),
+            ]),
+            contains("boot: mode: asked 640x480, SetMode ok, now 640x480"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            "): false",
+            testos::STARTED,
+        ],
+        input: vec![
+            Input::on(frame(1), ARROW_RIGHT),
+            Input::on(frame(1), ARROW_RIGHT).after_waiting(Duration::from_millis(300)),
+            Input::on(frame(1), ARROW_LEFT).after_waiting(Duration::from_millis(300)),
+            Input::on(frame(1), ARROW_RIGHT).after_waiting(Duration::from_millis(300)),
+            Input::on(frame(1), "\r").after_waiting(Duration::from_millis(300)),
+        ],
+        ..gfx_base(
+            "mode-step",
+            "flèches gauche et droite dans le menu graphique : le mode d'écran change, Entrée démarre Silex avec",
+            &["test-build"],
+        )
+    }
+}
+
+/// Choix manuel refusé par `SetMode` (`selftest-setmode-refused`) : l'écran
+/// reste comme il était, le menu aussi, et Silex démarre dans le mode du
+/// micrologiciel ; la ligne `boot: mode` donne le code du refus.
+fn mode_step_refused() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            Expect::AllOf(vec!["gfx: step to ".to_string(), "): false".to_string()]),
+            Expect::AllOf(vec![
+                "boot: screen: ".to_string(),
+                ", firmware mode kept (SetMode refused)".to_string(),
+            ]),
+            Expect::AllOf(vec![
+                "boot: mode: asked ".to_string(),
+                ", SetMode refused (status 0x8000000000000003), now ".to_string(),
+            ]),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            ", firmware had ",
+            testos::STARTED,
+        ],
+        input: vec![
+            Input::on(frame(1), ARROW_RIGHT),
+            Input::on("): false", "\r").after_waiting(Duration::from_millis(700)),
+        ],
+        ..gfx_base(
+            "mode-step-refused",
+            "choix manuel d'un mode que SetMode refuse : écran inchangé, Silex démarre dans le mode du micrologiciel, le code du refus est dit",
+            &["selftest-setmode-refused"],
+        )
+    }
+}
+
+/// Deux cartes graphiques : OVMF publie plusieurs poignées GOP. Le
+/// chargeur les lit toutes et prend celle qui offre le plus grand mode (la
+/// seconde carte, 2 560 × 1 600), non la première venue.
+fn mode_two_cards() -> Scenario {
+    Scenario {
+        expects: vec![
+            // La première poignée est la VGA à 8 Mio (1 920 × 1 080 au
+            // plus), la seule que lisait la 0.5.0.
+            contains("gfx: gop handle 1 of 3"),
+            contains("gfx: mode 2560x1600 "),
+            contains(frame(1)),
+            contains("boot: screen: 2560x1600 BGR at "),
+            contains("boot: gop: 3 handles, using #1"),
+            contains("boot: gop #1: device, now 2560x1600, "),
+            contains("boot: mode: asked 2560x1600, SetMode ok, now 2560x1600"),
+            contains("boot: menu: graphical"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: text menu",
+            "boot: gop #0",
+            testos::STARTED,
+        ],
+        display: Display::TwoCards,
+        ..gfx_base(
+            "mode-two-cards",
+            "deux cartes graphiques, plusieurs poignées GOP : toutes sont lues, celle au plus grand mode est prise",
+            &["test-build"],
+        )
+    }
 }
 
 /// `SetMode` refusé (`selftest-setmode-refused`) : le mode du micrologiciel
@@ -1345,6 +1549,11 @@ fn mode_refused() -> Scenario {
             "boot: screen: ".to_string(),
             ", firmware mode kept (SetMode refused)".to_string(),
         ]),
+    );
+    // Le mode demandé et le code UEFI du refus.
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        contains("boot: mode: asked 2560x1600, SetMode refused (status 0x8000000000000003), now 1280x800"),
     );
     scenario.forbids.push(", firmware had ");
     scenario.forbids.push("gfx: mode 2560x1600");
@@ -1567,6 +1776,12 @@ fn gfx_no_memory() -> Scenario {
             contains(MENU_TITLE),
             contains(&TESTOS_ENTRY),
             contains(&countdown_line(3)),
+            // Le menu a manqué de mémoire, pas le mode : Silex le reçoit.
+            Expect::AllOf(vec![
+                "boot: screen: 2560x1600 BGR at ".to_string(),
+                ", largest mode offered (no EDID), firmware had ".to_string(),
+            ]),
+            contains("boot: menu: text (no memory for the back buffer)"),
             contains("init: all checks passed"),
         ],
         forbids: vec![
@@ -2434,6 +2649,10 @@ mod tests {
                 "mode-small-list",
                 "mode-edid",
                 "mode-refused",
+                "mode-report",
+                "mode-step",
+                "mode-step-refused",
+                "mode-two-cards",
                 "error-screen",
                 "panic-shown",
                 "panic-late",
@@ -2857,7 +3076,8 @@ mod tests {
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
                 "gfx-chainload-fail" | "mode-small-list" => &["test-build"],
                 "mode-edid" => &["selftest-edid"],
-                "mode-refused" => &["selftest-setmode-refused"],
+                "mode-refused" | "mode-step-refused" => &["selftest-setmode-refused"],
+                "mode-report" | "mode-step" | "mode-two-cards" => &["test-build"],
                 "diagnostic" | "silex-alone" => &["test-build"],
                 "gfx-no-memory" => &["selftest-gfx-no-memory"],
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],

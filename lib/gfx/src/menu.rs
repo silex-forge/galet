@@ -128,6 +128,19 @@ pub fn silex_label<'b>(version: &str, buf: &'b mut [u8; SILEX_LABEL_MAX]) -> &'b
         .unwrap_or("Silex")
 }
 
+/// Touche du choix manuel du mode d'écran, d'un `EFI_INPUT_KEY` : flèche
+/// droite (code de balayage 0x03), le mode suivant (`Some(true)`) ; flèche
+/// gauche (0x04), le précédent (`Some(false)`). Ces touches ne dépendent
+/// pas de la disposition du clavier, que le micrologiciel ignore.
+#[must_use]
+pub const fn mode_key(scan_code: u16, _unicode_char: u16) -> Option<bool> {
+    match scan_code {
+        0x03 => Some(true),
+        0x04 => Some(false),
+        _ => None,
+    }
+}
+
 /// Le menu graphique de Galet.
 pub struct GfxMenu {
     menu: BootMenu<'static, 'static>,
@@ -353,6 +366,18 @@ mod tests {
 
     use super::*;
     use std::vec;
+
+    #[test]
+    fn left_and_right_arrows_change_the_screen_mode() {
+        assert_eq!(mode_key(0x03, 0), Some(true));
+        assert_eq!(mode_key(0x04, 0), Some(false));
+        // Ni les autres flèches, ni Échap, ni Entrée, ni une lettre.
+        for scan in [0x00, 0x01, 0x02, 0x05, 0x06, 0x17] {
+            assert_eq!(mode_key(scan, 0), None);
+        }
+        assert_eq!(mode_key(0, 0x0D), None);
+        assert_eq!(mode_key(0, u16::from(b'm')), None);
+    }
 
     #[test]
     fn the_countdown_lasts_as_long_as_the_text_menu() {

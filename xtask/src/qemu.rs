@@ -46,6 +46,7 @@ pub struct QemuCommand {
     monitor: bool,
     vga: bool,
     vga_memory_mib: Option<u32>,
+    second_display: bool,
     reboots: bool,
     esp_image: bool,
 }
@@ -63,6 +64,7 @@ impl QemuCommand {
             monitor: false,
             vga: true,
             vga_memory_mib: None,
+            second_display: false,
             reboots: false,
             esp_image: false,
         }
@@ -97,6 +99,14 @@ impl QemuCommand {
     /// `None` : celle de QEMU (16 Mio).
     pub fn vga_memory_mib(mut self, mib: Option<u32>) -> Self {
         self.vga_memory_mib = mib;
+        self
+    }
+
+    /// Une seconde carte graphique (`bochs-display`, 16 Mio) après la
+    /// VGA : OVMF publie alors plusieurs poignées GOP, une par carte et
+    /// celle de sa console.
+    pub const fn second_display(mut self, yes: bool) -> Self {
+        self.second_display = yes;
         self
     }
 
@@ -152,7 +162,10 @@ impl QemuCommand {
         }
         args.extend(["-cpu".to_string(), cpu]);
         if self.kvm {
-            args.extend(["-accel", "kvm"].map(String::from));
+            // Contrôleur d'interruptions partagé avec QEMU : avec celui du
+            // noyau seul, KVM ne réveille parfois pas un processeur virtuel
+            // endormi dans le menu.
+            args.extend(["-accel", "kvm,kernel-irqchip=split"].map(String::from));
         }
         args.extend([
             "-m".to_string(),
@@ -188,6 +201,9 @@ impl QemuCommand {
             // `-global VGA.…` suffit à QEMU pour ne plus créer la sienne.
             args.extend(["-vga", "none", "-device"].map(String::from));
             args.push(format!("VGA,vgamem_mb={mib}"));
+        }
+        if self.vga && self.second_display {
+            args.extend(["-device", "bochs-display"].map(String::from));
         }
         if self.headless {
             args.extend(["-display", "none"].map(String::from));
@@ -273,6 +289,14 @@ mod tests {
             joined(cmd().vga_memory_mib(Some(8))).contains("-vga none -device VGA,vgamem_mb=8")
         );
         assert!(!joined(cmd().vga(false).vga_memory_mib(Some(8))).contains("vgamem_mb"));
+        // Seconde carte : après la VGA, jamais sans elle.
+        assert!(!joined(cmd()).contains("bochs-display"));
+        assert!(
+            joined(cmd().vga_memory_mib(Some(8)).second_display(true))
+                .contains("-device VGA,vgamem_mb=8 -device bochs-display")
+        );
+        assert!(!joined(cmd().vga(false).second_display(true)).contains("bochs-display"));
+        assert!(joined(cmd().kvm(true)).contains("-accel kvm,kernel-irqchip=split"));
     }
 
     #[test]

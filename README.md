@@ -1,10 +1,13 @@
 # Galet
 
-**État : 0.5.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.6.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
-résolution native de la dalle, jusqu'à 2 880 × 1 800) et agrandit menu
+résolution native de la dalle, jusqu'à 2 880 × 1 800) parmi toutes les
+sorties graphiques du micrologiciel, dit ce qu'il a vu et fait (lignes
+`boot: gop`, `boot: mode`, gardées à l'écran en diagnostic), laisse
+choisir le mode à la main (flèches gauche et droite) et agrandit menu
 et texte sur les écrans à haute densité ; le journal du noyau du démarrage
 précédent est retrouvé et écrit dans `\silex\dmesg.log` ; Galet suit
 Basalte 0.6.15 (contrat de démarrage 11) et Jaspe 0.41.5.**
@@ -100,14 +103,32 @@ de lire ce que le noyau a dit. Galet l'annonce avant de passer la main
 sortie graphique (GOP) et prend la **résolution native de la dalle**,
 lue dans son EDID (`EFI_EDID_ACTIVE_PROTOCOL`, sinon
 `EFI_EDID_DISCOVERED_PROTOCOL`) ; sans EDID lisible, le plus grand mode
-offert. Seuls comptent les modes directs de 32 bits (RGB ou BGR), d'au
+offert. Un micrologiciel publie souvent plusieurs sorties graphiques (sa
+console, et une par carte) : Galet les lit **toutes** et prend celle qui
+offre le mode natif de la dalle, sinon le plus grand mode, à égalité une
+sortie matérielle plutôt que la console (jusqu'à 0.5.0 il ne lisait que
+la première). Seuls comptent les modes directs de 32 bits (RGB ou BGR), d'au
 moins 640 × 400 et d'au plus **2 880 × 1 800** (ce que le bureau de Silex
 couvre), jamais plus grands que la dalle ; si le mode natif n'est pas
 offert ou dépasse cette limite, le plus grand qui reste, de préférence
 aux proportions de la dalle. Le menu, les lignes du démarrage et le
 noyau suivent ce mode. Si `SetMode` le refuse, ou si le mode n'a pas de
 tampon d'image où écrire, le mode du micrologiciel est gardé (ou remis).
-La ligne `boot: screen:` dit le mode retenu et pourquoi.
+La ligne `boot: screen:` dit le mode retenu et pourquoi ; les lignes
+`boot: gop`, `boot: mode` et `boot: menu` disent ce que le micrologiciel
+offrait, ce qui a été écarté et pourquoi, l'EDID lu, le mode demandé et
+la réponse de `SetMode` (le détail est dans le manuel, « Lire l'écran »).
+Dans l'entrée **« Silex — diagnostic »**, ces lignes portent sur toutes
+les sorties graphiques et restent à l'écran jusqu'à une touche (trente
+secondes au plus) : c'est l'écran à photographier quand la résolution
+n'est pas celle de la dalle.
+
+**Choix manuel : flèches gauche et droite.** Dans le menu graphique, ←
+et → font défiler les modes offerts (de 640 × 400 à 2 880 × 1 800, sans
+égard pour la dalle : son EDID peut être faux) ; l'écran change à chaque
+appui, un bandeau en haut dit lequel (`Écran 3/7 : 1920 × 1200`), et
+Entrée démarre Silex avec. Un mode refusé par le micrologiciel laisse
+l'écran comme il était, et le bandeau le dit.
 
 **Mode sûr : Échap.** Si l'écran reste noir ou illisible dans le mode
 choisi, appuyer sur **Échap** pendant le menu (trois secondes, puis
@@ -173,7 +194,8 @@ panel (EDID)`, `largest mode offered (no EDID)`, `largest mode offered
 within the panel and 2880x1800`, `firmware mode kept (text menu, safe
 mode)`, `firmware mode kept (no other usable mode)`, `firmware mode kept
 (SetMode refused)`, `firmware mode kept (no framebuffer in the chosen
-mode)` —, `boot: reading \silex\kernel.elf`,
+mode)`, `mode chosen by hand in the menu` —, les lignes `boot: gop`,
+`boot: mode` et `boot: menu`, `boot: reading \silex\kernel.elf`,
 `boot: loading the kernel (<n> bytes)`, `boot: reading \silex\boot.img`,
 `boot: mapping memory`, `boot: memory map: <n> entries, <m> RAM ranges
 (limit 256)`, `boot: measuring the clock`), et pour finir `boot: leaving
@@ -435,7 +457,7 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 44 scénarios QEMU (45 scénarios en tout, dont
+`cargo xtask test` lance 48 scénarios QEMU (49 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
 31 variantes compilées du chargeur et de testos.
 
@@ -453,7 +475,7 @@ choisie, dans le mode du micrologiciel remis : le mode sûr),
 `menu-text-fallback` (sans carte graphique : le menu texte, Silex
 démarré).
 
-**Mode d'écran** (trois scénarios, et ceux du menu graphique) : sous
+**Mode d'écran** (sept scénarios, et ceux du menu graphique) : sous
 QEMU, OVMF offre une liste de modes qui dépend de la mémoire vidéo de la
 carte et ne donne pas d'EDID. `gfx-default` exige le plus grand mode de la liste
 (`boot: screen: 2560x1600 … largest mode offered (no EDID), firmware had
@@ -463,7 +485,20 @@ qui est pris, menu à l'échelle 1) ; `mode-edid` (`selftest-edid` : une
 dalle de 1 024 × 768 annoncée par un EDID que le chargeur de test porte
 en lui) exige le mode natif de la dalle, ni celui d'OVMF ni le plus
 grand ; `mode-refused` (`selftest-setmode-refused`) exige le mode du
-micrologiciel gardé, menu graphique compris, et la raison dite ;
+micrologiciel gardé, menu graphique compris, la raison dite et le code
+UEFI du refus sur la ligne `boot: mode` ; `mode-report` choisit « Silex —
+diagnostic » dans le menu graphique et exige le rapport de l'écran (les
+deux poignées GOP d'OVMF, la carte et sa console sans chemin de
+périphérique, leurs modes, ce qui est écarté, l'EDID absent, le mode
+demandé, `SetMode ok`) puis la pause, rompue par une touche ; `mode-step`
+(→, →, ←, →, Entrée : l'écran passe par 1 280 × 800 et 640 × 480, Silex
+démarre en 640 × 480, `mode chosen by hand in the menu`) ;
+`mode-step-refused` (`selftest-setmode-refused` : choix manuel refusé,
+écran inchangé, code du refus dit) ; `mode-two-cards` (une VGA à 8 Mio
+puis une `bochs-display` : trois poignées GOP, la première n'offre que
+1 920 × 1 080, la seconde carte est prise, 2 560 × 1 600) ;
+`gfx-no-memory` exige que Silex reçoive le mode choisi quand le menu
+graphique n'a manqué que de mémoire ;
 `handoff-marks` exige à la capture les lignes du démarrage écrites par
 le chargeur dans le mode qu'il a posé. Rien de cela n'est prouvé sur
 matériel réel. Les constructions de test écrivent sur le port
@@ -595,6 +630,22 @@ suite et Silex démarre.
   protocoles EDID d'un vrai micrologiciel ne l'est pas. Sans EDID, le
   plus grand mode offert n'est pas forcément celui de la dalle. Un écran
   noir ou illisible se rattrape par Échap (mode sûr), à l'aveugle.
+- **800 × 600 sur un portable du commerce avec la 0.5.0 : cause non
+  établie.** La 0.6.0 corrige ce que la relecture a trouvé (une seule
+  poignée GOP lue, un menu graphique manqué qui emportait le mode) et
+  rend le reste visible (lignes `boot: gop`, `boot: mode`, `boot: menu`,
+  pause du diagnostic, choix manuel), mais rien ne dit encore lequel de
+  ces chemins la machine a pris : un micrologiciel qui n'offre que de
+  petits modes et le mode natif d'une dalle au-delà de 2 880 × 1 800
+  donnerait le même écran, et celui-là reste. Les pixels `PixelBitMask`
+  autres que RGB et BGR sur huit bits restent refusés (le contrat de
+  démarrage ne sait pas les dire au noyau). Plusieurs poignées GOP, le
+  choix manuel et le rapport ne sont éprouvés que sous QEMU.
+- Le bandeau du choix manuel n'est écrit que dans le tampon d'image :
+  un menu posé par `Blt` ne le montre pas (le mode change quand même).
+- Les scénarios sous KVM passent `kernel-irqchip=split` à QEMU : sur
+  certains hôtes, KVM ne réveille pas un processeur virtuel endormi dans
+  le menu avec le contrôleur d'interruptions du noyau seul.
 - L'échelle du menu et du texte est entière et ne dépend que de la
   taille de l'écran en pixels (2 à partir de 1 200 lignes), pas de sa
   taille physique : l'agrandissement répète les pixels, sans lissage.
