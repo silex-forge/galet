@@ -7,9 +7,10 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use basalte_arch::{PAGE_SIZE, TABLE_ENTRIES};
 use basalte_boot_info::{
-    BootInfo, FilledRegions, KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP,
-    LOADER_ALLOCATION_MAX, MemoryKind, MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, clip_usable,
-    fill_regions, memory_kind_from_uefi, normalize, region_capacity, reserve_unmapped,
+    BOOT_INFO_SMBIOS_OFFSET, BootInfo, BootInfoSmbios, BootInfoWithSmbios, FilledRegions,
+    KERNEL_STACK_GUARD, KERNEL_STACK_PAGES, KERNEL_STACK_TOP, LOADER_ALLOCATION_MAX, MemoryKind,
+    MemoryRegion, PHYS_OFFSET, PHYSMAP_LIMIT, clip_usable, fill_regions, memory_kind_from_uefi,
+    normalize, region_capacity, reserve_unmapped,
 };
 use basalte_paging::{
     CR4_LA57, FrameAllocator, KernelRange, KernelRanges, LOWER_HALF_ENTRIES, MAX_KERNEL_RANGES,
@@ -542,7 +543,36 @@ fn regions_of<'a>(
     })
 }
 
-/// Pages `LOADER_DATA` qui reçoivent le `BootInfo` puis le tableau des régions.
+/// Vrai si la plage physique `[start, start + len)`, non vide, tient
+/// entière dans UN descripteur de la carte mémoire actuelle que le
+/// micrologiciel garde pour ses données (régions `Firmware`,
+/// `FirmwareReserved`, `AcpiReclaimable`, `AcpiNvs` du noyau :
+/// `basalte_boot_info::in_firmware_data`, la règle que le noyau applique) : de la mémoire qui existe, qui
+/// n'est pas un périphérique, et que le noyau acceptera de lire. Faux si
+/// la carte est illisible.
+pub fn in_firmware_data(start: u64, len: u64) -> bool {
+    if cfg!(feature = "selftest-smbios-unreadable") {
+        return false;
+    }
+    let Ok(map) = boot::memory_map(MemoryType::LOADER_DATA) else {
+        return false;
+    };
+    map.entries().any(|desc| {
+        let kind = match desc.ty.0 {
+            u32::MAX => MemoryKind::Firmware,
+            ty => memory_kind_from_uefi(ty, u32::MAX),
+        };
+        let region = MemoryRegion {
+            start: desc.phys_start,
+            page_count: desc.page_count,
+            kind,
+        };
+        basalte_boot_info::in_firmware_data(&[region], start, len)
+    })
+}
+
+/// Pages `LOADER_DATA` qui reçoivent le `BootInfo`, sa suite SMBIOS, puis
+/// le tableau des régions.
 pub struct HandoffArea {
     base: u64,
     pages: usize,
@@ -550,7 +580,14 @@ pub struct HandoffArea {
 }
 
 /// Les régions suivent le `BootInfo` (72 octets, multiple de leur alignement).
-const REGIONS_OFFSET: u64 = size_of::<BootInfo>() as u64;
+/// Juste après le `BootInfo` : sa suite SMBIOS (`BootInfoSmbios`, lue par
+/// le noyau seulement si le drapeau `BOOT_INFO_SMBIOS` est posé) ; le
+/// tableau des régions vient ensuite, que le point d'entrée SMBIOS soit
+/// transmis ou non.
+const SMBIOS_OFFSET: u64 = BOOT_INFO_SMBIOS_OFFSET as u64;
+const REGIONS_OFFSET: u64 = size_of::<BootInfoWithSmbios>() as u64;
+const _: () = assert!(SMBIOS_OFFSET.is_multiple_of(align_of::<BootInfoSmbios>() as u64));
+const _: () = assert!(SMBIOS_OFFSET + size_of::<BootInfoSmbios>() as u64 <= REGIONS_OFFSET);
 const _: () = assert!(REGIONS_OFFSET.is_multiple_of(align_of::<MemoryRegion>() as u64));
 
 /// Capacité du tableau des régions avec `selftest-truncate` : bien moins
@@ -689,6 +726,18 @@ impl HandoffArea {
         });
         let len = if changed { normalize(regions) } else { len };
         (len, changed)
+    }
+
+    /// Écrit l'adresse physique du point d'entrée SMBIOS dans la suite du
+    /// `BootInfo` (`basalte_boot_info::BootInfoWithSmbios`).
+    pub fn write_smbios(&self, entry: u64) {
+        // SAFETY: la suite du `BootInfo`, dans les pages réservées
+        // (`allocate_handoff_area` la compte avant les régions, qui
+        // commencent à `REGIONS_OFFSET`), alignée (`SMBIOS_OFFSET`,
+        // vérifié à la compilation, depuis une base alignée sur 4 Kio).
+        unsafe {
+            ((self.base + SMBIOS_OFFSET) as *mut BootInfoSmbios).write(BootInfoSmbios { entry });
+        }
     }
 
     /// Écrit le `BootInfo` et renvoie son adresse dans la projection physique.

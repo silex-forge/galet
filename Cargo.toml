@@ -11,7 +11,7 @@ members = [
 default-members = ["xtask", "lib/bootmenu", "lib/gfx", "lib/heap"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/galet"
@@ -21,11 +21,11 @@ rust-version = "1.96"
 # dépôt de Basalte, à une révision épinglée. Changer de révision : voir le
 # README (« Mettre à jour la révision de Basalte »).
 [workspace.dependencies]
-basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
-basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
-basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
-basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
-basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "d8e5432ec0a215d8f63445e901c66d89f6978311" }
+basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "ceb59d2d367a130a56f2f56d7fe11037a78637ce" }
+basalte-boot-info = { git = "https://github.com/silex-forge/basalte.git", rev = "ceb59d2d367a130a56f2f56d7fe11037a78637ce" }
+basalte-elf = { git = "https://github.com/silex-forge/basalte.git", rev = "ceb59d2d367a130a56f2f56d7fe11037a78637ce" }
+basalte-paging = { git = "https://github.com/silex-forge/basalte.git", rev = "ceb59d2d367a130a56f2f56d7fe11037a78637ce" }
+basalte-tsc = { git = "https://github.com/silex-forge/basalte.git", rev = "ceb59d2d367a130a56f2f56d7fe11037a78637ce" }
 # Le menu graphique vient de la boîte à outils de Jaspe (profil de démarrage
 # `jaspe-boot`), à la révision écrite dans `jaspe.rev` (un test de xtask
 # vérifie l'accord) : texte par l'atlas pré-rendu (`atlas`), jamais par le

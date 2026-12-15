@@ -1,4 +1,4 @@
-# Manuel de Galet (0.6.0)
+# Manuel de Galet (0.7.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -171,6 +171,17 @@ ce qui s'affiche ensuite vient du noyau.
   screen report above; press a key to go on (goes on alone after 30 s)`.
   C'est l'écran à photographier quand la résolution n'est pas la bonne ;
   une touche, ou trente secondes, et le démarrage continue.
+- **`boot: smbios: …`** (à chaque démarrage) : `version <M>.<m> (_SM3_
+  entry point), handed to the kernel` (ou `_SM_`) quand le point d'entrée
+  SMBIOS du micrologiciel est remis au noyau ; `none in the configuration
+  table` quand le micrologiciel n'en annonce pas ; `<ancre> entry point
+  refused (<raison>), nothing handed to the kernel` quand il est annoncé
+  mais pas recevable — `null address`, `not in firmware memory` (hors de
+  ce que la carte mémoire attribue aux données du micrologiciel : non
+  lu), `no anchor`, `bad length`, `bad checksum`, `bad intermediate
+  anchor or checksum`. La ligne ne porte jamais rien de ce que les tables
+  contiennent (fabricant, modèle, numéros de série) : Galet ne les lit
+  pas.
 - **`boot: warning: no screen for the kernel: …`** : le mode d'écran du
   micrologiciel n'est pas de ceux où le noyau sait écrire ; il démarre
   sans écran.
@@ -292,6 +303,19 @@ poignées GOP),
 (`selftest-setmode-refused`), `gfx-escape` (mode sûr), `gfx-keys`
 (mode du micrologiciel remis avant un autre système), `handoff-marks`
 (lignes écrites par le chargeur, vues à la capture).
+
+### SMBIOS
+
+`galet_bootmenu::find_smbios` (`lib/bootmenu/src/smbios.rs`, sans
+`unsafe`, testé sur l'hôte et sous Miri avec une fausse mémoire qui fait
+échouer toute lecture non permise) choisit l'adresse à transmettre :
+SMBIOS 3 d'abord, sinon SMBIOS, avec les règles que le noyau applique au
+point d'entrée (`basalte_acpi::smbios`). `boot/src/main.rs` lit les deux
+GUID dans la table de configuration, `boot/src/memory.rs` répond pour la
+carte mémoire (`in_firmware_data`, sur `basalte_boot_info::in_firmware_data`)
+et écrit `BootInfoSmbios` après le `BootInfo` ; le tableau des régions
+commence après cette suite. Scénarios : `smbios`, `smbios-3`,
+`smbios-unreadable`.
 
 ### Mettre à jour Jaspe
 

@@ -20,6 +20,7 @@ mod menu;
 mod owned;
 mod preserved;
 mod render;
+mod smbios;
 // Aide aux tests : hors de la crate compilée pour le chargeur, mais
 // toujours présente pour les tests de la crate elle-même.
 #[cfg(any(test, feature = "testos"))]
@@ -63,4 +64,5 @@ pub use render::{
     COUNTDOWN_PREFIX, MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown,
     render_menu,
 };
+pub use smbios::{Smbios, SmbiosAnchor, SmbiosEntry, SmbiosRefusal, find_smbios};
 pub use wait::{TickSource, Wake, wait_key_or_tick};

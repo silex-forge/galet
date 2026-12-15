@@ -4,37 +4,37 @@ version = 4
 
 [[package]]
 name = "basalte-arch"
-version = "0.6.15"
-source = "git+https://github.com/silex-forge/basalte.git?rev=d8e5432ec0a215d8f63445e901c66d89f6978311#d8e5432ec0a215d8f63445e901c66d89f6978311"
+version = "0.10.1"
+source = "git+https://github.com/silex-forge/basalte.git?rev=ceb59d2d367a130a56f2f56d7fe11037a78637ce#ceb59d2d367a130a56f2f56d7fe11037a78637ce"
 
 [[package]]
 name = "basalte-boot-info"
-version = "0.6.15"
-source = "git+https://github.com/silex-forge/basalte.git?rev=d8e5432ec0a215d8f63445e901c66d89f6978311#d8e5432ec0a215d8f63445e901c66d89f6978311"
+version = "0.10.1"
+source = "git+https://github.com/silex-forge/basalte.git?rev=ceb59d2d367a130a56f2f56d7fe11037a78637ce#ceb59d2d367a130a56f2f56d7fe11037a78637ce"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-elf"
-version = "0.6.15"
-source = "git+https://github.com/silex-forge/basalte.git?rev=d8e5432ec0a215d8f63445e901c66d89f6978311#d8e5432ec0a215d8f63445e901c66d89f6978311"
+version = "0.10.1"
+source = "git+https://github.com/silex-forge/basalte.git?rev=ceb59d2d367a130a56f2f56d7fe11037a78637ce#ceb59d2d367a130a56f2f56d7fe11037a78637ce"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-paging"
-version = "0.6.15"
-source = "git+https://github.com/silex-forge/basalte.git?rev=d8e5432ec0a215d8f63445e901c66d89f6978311#d8e5432ec0a215d8f63445e901c66d89f6978311"
+version = "0.10.1"
+source = "git+https://github.com/silex-forge/basalte.git?rev=ceb59d2d367a130a56f2f56d7fe11037a78637ce#ceb59d2d367a130a56f2f56d7fe11037a78637ce"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-tsc"
-version = "0.6.15"
-source = "git+https://github.com/silex-forge/basalte.git?rev=d8e5432ec0a215d8f63445e901c66d89f6978311#d8e5432ec0a215d8f63445e901c66d89f6978311"
+version = "0.10.1"
+source = "git+https://github.com/silex-forge/basalte.git?rev=ceb59d2d367a130a56f2f56d7fe11037a78637ce#ceb59d2d367a130a56f2f56d7fe11037a78637ce"
 
 [[package]]
 name = "bit_field"
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "galet"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -88,11 +88,11 @@ dependencies = [
 
 [[package]]
 name = "galet-bootmenu"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "galet-gfx"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "galet-bootmenu",
  "galet-heap",
@@ -105,11 +105,11 @@ dependencies = [
 
 [[package]]
 name = "galet-heap"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "galet-testos"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "basalte-arch",
  "galet-bootmenu",
@@ -366,7 +366,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",

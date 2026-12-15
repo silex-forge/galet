@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.6.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.7.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -9,8 +9,9 @@ sorties graphiques du micrologiciel, dit ce qu'il a vu et fait (lignes
 `boot: gop`, `boot: mode`, gardées à l'écran en diagnostic), laisse
 choisir le mode à la main (flèches gauche et droite) et agrandit menu
 et texte sur les écrans à haute densité ; le journal du noyau du démarrage
-précédent est retrouvé et écrit dans `\silex\dmesg.log` ; Galet suit
-Basalte 0.6.15 (contrat de démarrage 11) et Jaspe 0.41.5.**
+précédent est retrouvé et écrit dans `\silex\dmesg.log` ; le point
+d'entrée SMBIOS du micrologiciel, vérifié, est remis au noyau ; Galet suit
+Basalte 0.10.1 (contrat de démarrage 11) et Jaspe 0.41.5.**
 
 ![Le menu de démarrage de Galet, thème sombre, capturé sous QEMU](docs/captures/menu-sombre.png)
 
@@ -130,6 +131,19 @@ appui, un bandeau en haut dit lequel (`Écran 3/7 : 1920 × 1200`), et
 Entrée démarre Silex avec. Un mode refusé par le micrologiciel laisse
 l'écran comme il était, et le bandeau le dit.
 
+**SMBIOS.** Si la table de configuration de l'UEFI annonce un point
+d'entrée SMBIOS 3 (ancre `_SM3_`), sinon SMBIOS (ancre `_SM_`), Galet le
+vérifie — il doit tenir dans la mémoire que la carte mémoire attribue aux
+données du micrologiciel, porter son ancre, une longueur possible et des
+sommes de contrôle justes ; rien n'est lu avant que la carte ne l'ait
+permis — puis remet son adresse au noyau : huit octets juste après le
+`BootInfo`, annoncés par le bit 5 des drapeaux (`BOOT_INFO_SMBIOS`,
+contrat de Basalte depuis 0.8.2, version 11 inchangée). Un point d'entrée
+absent ou refusé : rien n'est transmis, rien d'autre ne change. Galet ne
+lit que le point d'entrée, jamais la table de structures (elle porte les
+numéros de série de la machine), et la ligne `boot: smbios:` ne dit que
+la version de SMBIOS et le format, ou la raison du refus.
+
 **Mode sûr : Échap.** Si l'écran reste noir ou illisible dans le mode
 choisi, appuyer sur **Échap** pendant le menu (trois secondes, puis
 Silex démarre ; les touches frappées avant le menu sont jetées, on peut
@@ -198,7 +212,7 @@ mode)`, `mode chosen by hand in the menu` —, les lignes `boot: gop`,
 `boot: mode` et `boot: menu`, `boot: reading \silex\kernel.elf`,
 `boot: loading the kernel (<n> bytes)`, `boot: reading \silex\boot.img`,
 `boot: mapping memory`, `boot: memory map: <n> entries, <m> RAM ranges
-(limit 256)`, `boot: measuring the clock`), et pour finir `boot: leaving
+(limit 256)`, `boot: smbios: …`, `boot: measuring the clock`), et pour finir `boot: leaving
 the firmware, starting the kernel` : cette dernière ligne reste à l'écran
 après le saut, la suite est écrite par le noyau. En démarrage de
 diagnostic, une ligne `boot: cpu: cr0 … cr4 … efer … apic … pat … mtrr …`
@@ -350,8 +364,9 @@ basalte-arch = { git = "https://github.com/silex-forge/basalte.git", rev = "<sha
 ```
 
 Les cinq dépendances nomment la même révision (un test de `xtask` le
-vérifie) ; aujourd'hui Basalte 0.6.15 (`d8e5432`), contrat de démarrage
-en version 11 (région du journal préservé, drapeau de diagnostic). Ses scénarios démarrent le **vrai noyau** de Basalte à cette
+vérifie) ; aujourd'hui Basalte 0.10.1 (`ceb59d2`), contrat de démarrage
+en version 11 (région du journal préservé, drapeau de diagnostic, suite
+SMBIOS du `BootInfo` depuis Basalte 0.8.2). Ses scénarios démarrent le **vrai noyau** de Basalte à cette
 même révision : `xtask` clone Basalte une fois dans
 `target/basalte/<révision>` (depuis `GALET_BASALTE_SOURCE` si elle est
 posée, sinon le dépôt frère `../basalte` s'il existe, sinon l'URL du
@@ -457,9 +472,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 48 scénarios QEMU (49 scénarios en tout, dont
+`cargo xtask test` lance 51 scénarios QEMU (52 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-31 variantes compilées du chargeur et de testos.
+32 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -562,7 +577,22 @@ démarre ; aucun type de mémoire propre au chargeur dans la carte finale),
 noyau chargées : la capture doit porter ses cinq pavés, chacun plein de
 sa couleur, les trois petits pavés d'une sortie acceptée du premier coup,
 aucun type de mémoire propre au chargeur dans la carte finale, et le
-contrat annoncer la fenêtre du tampon d'image, `boot: flags 0x14`). Les six scénarios de
+contrat annoncer la fenêtre du tampon d'image et le point d'entrée
+SMBIOS, `boot: flags 0x34`).
+
+**SMBIOS** (trois scénarios, sans carte graphique) : `smbios` exige la
+chaîne entière avec le point d'entrée que QEMU publie par défaut (SMBIOS
+2.8, ancre `_SM_`) — `boot: smbios: version 2.8 (_SM_ entry point),
+handed to the kernel`, `boot: flags 0x24`, puis, du noyau, `smbios:
+version 2.8, <n> bytes of structures` et `smbios: copied for init` ;
+`smbios-3` la même avec le point d'entrée SMBIOS 3 sur 64 bits
+(`-machine smbios-entry-point-type=64`, ancre `_SM3_`) ;
+`smbios-unreadable` (`selftest-smbios-unreadable` : la carte mémoire
+donnée pour ne rien permettre) exige qu'aucun point d'entrée ne soit lu
+ni transmis (`… refused (not in firmware memory), nothing handed to the
+kernel`, `boot: flags 0x4`, et du noyau `smbios: not given by the
+loader`). Les sommes fausses et les longueurs absurdes ne sont éprouvées
+que sur l'hôte, avec de faux points d'entrée. Les six scénarios de
 refus du noyau (`corrupt-kernel`, `lowhalf-segment`, `wx-segment`,
 `la57`, `no-nx`, `outside-physmap`) attendent l'invite, envoient une
 touche et exigent le retour du menu. `gfx-blt` donne le mode pour
@@ -607,9 +637,17 @@ suite et Silex démarre.
   elle prouve ce que le micrologiciel rend du volume, pas ce que le
   support a gravé (un cache du pilote peut répondre).
 - Le scénario `diagnostic` prouve le drapeau transmis ; le redémarrage du
-  noyau en diagnostic n'est pas dans le banc tant que le noyau épinglé
-  est Basalte 0.6.15 (il vient avec 0.6.20) : il a été vu à la main avec
-  le noyau 0.6.22.
+  noyau en diagnostic n'est pas exigé par le banc : il a été vu à la main
+  avec le noyau 0.6.22.
+- **SMBIOS non éprouvé sur matériel réel.** Le point d'entrée n'est
+  transmis que s'il tient dans une région que le micrologiciel garde pour
+  ses données (services d'exécution, ACPI, mémoire réservée du
+  micrologiciel selon la traduction de `basalte_boot_info`) : sur une
+  machine qui le range ailleurs, rien n'est transmis et la ligne `boot:
+  smbios:` le dit. Qu'un noyau antérieur à Basalte 0.8.2 démarre avec le
+  drapeau posé n'est pas rejoué par le banc (il n'a qu'un noyau, le
+  0.10.1) : cela tient à ce qu'un tel noyau ne lit ni le bit 5 ni les
+  octets qui suivent le `BootInfo`.
 
 - Rien de ce qui suit le menu n'a été vu sur un vrai PC : étapes, erreur,
   bandeau et refus de sortie ne sont prouvés que sous QEMU (OVMF). Un

@@ -43,6 +43,7 @@ pub struct QemuCommand {
     kvm: bool,
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
+    machine_flags: &'static [&'static str],
     monitor: bool,
     vga: bool,
     vga_memory_mib: Option<u32>,
@@ -61,6 +62,7 @@ impl QemuCommand {
             kvm: false,
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             monitor: false,
             vga: true,
             vga_memory_mib: None,
@@ -121,6 +123,13 @@ impl QemuCommand {
         self
     }
 
+    /// Propriétés ajoutées à la machine (`-machine q35,…`) :
+    /// `smbios-entry-point-type=64` pour le scénario `smbios-3`.
+    pub const fn machine_flags(mut self, flags: &'static [&'static str]) -> Self {
+        self.machine_flags = flags;
+        self
+    }
+
     /// Propriétés ajoutées au modèle de processeur (`-cpu`), après
     /// `la57=off` : `x2apic=off` pour le scénario `no-x2apic`.
     pub fn cpu_flags(mut self, flags: &'static [&'static str]) -> Self {
@@ -153,7 +162,12 @@ impl QemuCommand {
     /// (débloquée par la seule connexion au moniteur : la boucle principale
     /// de QEMU attend), alors qu'avec ce réseau aucun gel en vingt essais.
     pub fn args(&self) -> Vec<String> {
-        let mut args = vec!["-machine".to_string(), "q35".to_string()];
+        let mut machine = "q35".to_string();
+        for flag in self.machine_flags {
+            machine.push(',');
+            machine.push_str(flag);
+        }
+        let mut args = vec!["-machine".to_string(), machine];
         let model = if self.kvm { "host" } else { "max" };
         let mut cpu = format!("{model},la57=off");
         for flag in self.cpu_flags {
@@ -297,6 +311,11 @@ mod tests {
         );
         assert!(!joined(cmd().vga(false).second_display(true)).contains("bochs-display"));
         assert!(joined(cmd().kvm(true)).contains("-accel kvm,kernel-irqchip=split"));
+        assert!(
+            joined(cmd().machine_flags(&["smbios-entry-point-type=64"]))
+                .contains("-machine q35,smbios-entry-point-type=64 ")
+        );
+        assert!(joined(cmd()).contains("-machine q35 "));
     }
 
     #[test]

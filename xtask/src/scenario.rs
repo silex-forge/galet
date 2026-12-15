@@ -103,6 +103,9 @@ pub struct Scenario {
     /// Propriétés ajoutées au modèle de processeur de QEMU (`-cpu`) : vide
     /// partout, sauf `no-x2apic` (`x2apic=off`).
     pub cpu_flags: &'static [&'static str],
+    /// Propriétés ajoutées à la machine de QEMU (`-machine q35,…`) : vide
+    /// partout, sauf `smbios-3` (`smbios-entry-point-type=64`).
+    pub machine_flags: &'static [&'static str],
     /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
     pub slow: bool,
     /// Scénario sensible au temps (sa vérification dépend de la vitesse de
@@ -470,6 +473,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -512,6 +516,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -570,6 +575,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -597,6 +603,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -626,6 +633,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -655,6 +663,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -694,6 +703,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[(COUNTDOWN, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -739,6 +749,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[(COUNTDOWN, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -791,6 +802,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -832,6 +844,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -884,6 +897,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -920,6 +934,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[(MENU_TITLE, 1)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -951,6 +966,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: false,
             serial: false,
             display: Display::NoGop,
@@ -1015,6 +1031,9 @@ fn listed_scenarios() -> Vec<Scenario> {
         gfx_no_memory(),
         diagnostic(),
         silex_alone(),
+        smbios(),
+        smbios_3(),
+        smbios_unreadable(),
         dmesg_recovered(),
         dmesg_rotated(),
         dmesg_corrupt(),
@@ -1039,6 +1058,7 @@ fn listed_scenarios() -> Vec<Scenario> {
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
             memory_mib: MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             slow: true,
             serial: false,
             display: Display::NoGop,
@@ -1102,6 +1122,7 @@ fn gfx_base(
         max_count: &[],
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
+        machine_flags: &[],
         slow: false,
         serial: false,
         timeout: None,
@@ -1733,7 +1754,7 @@ fn handoff_marks() -> Scenario {
             contains("boot: leaving the firmware, starting the kernel"),
             contains("descriptors, 0 of a custom type"),
             contains("gfx: firmware left at attempt 1"),
-            contains("boot: flags 0x14"),
+            contains("boot: flags 0x34"),
         ],
         exit_code: None,
         forbids: vec![
@@ -1744,7 +1765,7 @@ fn handoff_marks() -> Scenario {
         ],
         testos: None,
         input: vec![
-            shot_input("boot: flags 0x14", "handoff-marks", "jalons")
+            shot_input("boot: flags 0x34", "handoff-marks", "jalons")
                 .after_waiting(Duration::from_millis(300)),
         ],
         shots: vec![Shot {
@@ -1800,7 +1821,8 @@ fn gfx_no_memory() -> Scenario {
 }
 
 /// La dernière entrée du menu démarre Silex avec le drapeau de diagnostic
-/// (bit 3 des drapeaux du `BootInfo`, avec l'heure UTC : `0xc`).
+/// (bit 3 des drapeaux du `BootInfo`, avec l'heure UTC et le point d'entrée
+/// SMBIOS d'OVMF : `0x2c`).
 fn diagnostic() -> Scenario {
     Scenario {
         expects: vec![
@@ -1808,7 +1830,7 @@ fn diagnostic() -> Scenario {
             contains(&TESTOS_ENTRY),
             contains(&format!("  3. {DIAGNOSTIC_LABEL}")),
             contains("boot: diagnostic boot: "),
-            contains("boot: flags 0xc"),
+            contains("boot: flags 0x2c"),
             contains("init: all checks passed"),
         ],
         forbids: vec!["boot: error", testos::STARTED],
@@ -1824,15 +1846,15 @@ fn diagnostic() -> Scenario {
 }
 
 /// Silex seul : le menu est quand même montré (Silex, diagnostic), et le
-/// compte à rebours démarre Silex sans le drapeau de diagnostic (`0x4` :
-/// l'heure UTC seule).
+/// compte à rebours démarre Silex sans le drapeau de diagnostic (`0x24` :
+/// l'heure UTC et le point d'entrée SMBIOS d'OVMF).
 fn silex_alone() -> Scenario {
     Scenario {
         expects: vec![
             contains(MENU_TITLE),
             contains(&format!("  2. {DIAGNOSTIC_LABEL}")),
             contains(&countdown_line(1)),
-            contains("boot: flags 0x4"),
+            contains("boot: flags 0x24"),
             contains("init: all checks passed"),
         ],
         forbids: vec!["boot: error", "boot: diagnostic boot"],
@@ -1843,6 +1865,98 @@ fn silex_alone() -> Scenario {
             "silex-alone",
             "sans autre système, le menu propose Silex et son diagnostic ; le compte à rebours démarre Silex",
             &["test-build"],
+        )
+    }
+}
+
+/// SMBIOS : le chargeur vérifie le point d'entrée que le micrologiciel
+/// publie (ancre `anchor`, version majeure `major`), le dit (sans rien de
+/// ce que les tables contiennent), pose le drapeau `BOOT_INFO_SMBIOS`
+/// (`0x24` avec l'heure UTC) et écrit l'adresse après le `BootInfo` ; le
+/// noyau lit le drapeau, suit l'adresse, vérifie le point d'entrée et
+/// copie les tables pour son premier service.
+fn smbios_handed(
+    name: &'static str,
+    purpose: &'static str,
+    machine_flags: &'static [&'static str],
+    anchor: &str,
+    major: u8,
+) -> Scenario {
+    Scenario {
+        expects: vec![
+            Expect::AllOf(vec![
+                format!("boot: smbios: version {major}."),
+                format!(" ({anchor} entry point), handed to the kernel"),
+            ]),
+            contains("boot: flags 0x24"),
+            Expect::AllOf(vec![
+                format!("smbios: version {major}."),
+                " bytes of structures".to_string(),
+            ]),
+            contains("smbios: copied for init ("),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            "boot: error",
+            "boot: panic",
+            "entry point refused",
+            "smbios: not given by the loader",
+            "smbios: refused",
+        ],
+        testos: None,
+        display: Display::NoGop,
+        machine_flags,
+        ..gfx_base(name, purpose, &["test-build"])
+    }
+}
+
+/// Le point d'entrée que QEMU publie par défaut : SMBIOS 2.8, sur 32 bits.
+fn smbios() -> Scenario {
+    smbios_handed(
+        "smbios",
+        "le point d'entrée SMBIOS (_SM_) du micrologiciel est vérifié, dit et remis au noyau (drapeau 0x20), qui le lit",
+        &[],
+        "_SM_",
+        2,
+    )
+}
+
+/// Le point d'entrée SMBIOS 3, sur 64 bits, que QEMU publie sur demande.
+fn smbios_3() -> Scenario {
+    smbios_handed(
+        "smbios-3",
+        "le point d'entrée SMBIOS 3 (_SM3_) du micrologiciel est vérifié, dit et remis au noyau, qui le lit",
+        &["smbios-entry-point-type=64"],
+        "_SM3_",
+        3,
+    )
+}
+
+/// Point d'entrée SMBIOS hors de la mémoire que la carte dit lisible
+/// (`selftest-smbios-unreadable`) : il n'est pas lu, rien n'est transmis
+/// (`0x4` : l'heure UTC seule), la ligne dit pourquoi, Silex démarre.
+fn smbios_unreadable() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(
+                "boot: smbios: _SM_ entry point refused (not in firmware memory), nothing handed to the kernel",
+            ),
+            contains("boot: flags 0x4"),
+            contains("smbios: not given by the loader"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            "boot: error",
+            "boot: panic",
+            "boot: flags 0x24",
+            "smbios: copied for init",
+        ],
+        testos: None,
+        display: Display::NoGop,
+        ..gfx_base(
+            "smbios-unreadable",
+            "point d'entrée SMBIOS hors de la mémoire lisible : non lu, rien de transmis au noyau, raison dite",
+            &["selftest-smbios-unreadable"],
         )
     }
 }
@@ -2175,6 +2289,7 @@ fn testos_started(
         max_count: &[],
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
+        machine_flags: &[],
         slow: false,
         serial: false,
         display: Display::NoGop,
@@ -2225,6 +2340,7 @@ fn reconnect(
         max_count: &[],
         memory_mib: MEMORY_MIB,
         cpu_flags: &[],
+        machine_flags: &[],
         slow: false,
         serial: false,
         display: Display::NoGop,
@@ -2413,10 +2529,10 @@ mod tests {
         let diagnostic = named("diagnostic");
         assert_eq!(diagnostic.input, [Input::on(DIAGNOSTIC_LABEL, "3")]);
         let out = "Silex boot menu\n> 1. Silex 0.6.0\n  2. Silex test OS\n  3. Silex - diagnostic\n\
-                   boot: diagnostic boot: on\nboot: flags 0xc\ninit: all checks passed\n";
+                   boot: diagnostic boot: on\nboot: flags 0x2c\ninit: all checks passed\n";
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         assert!(verdict(&diagnostic, out, &ok, &[]).is_ok());
-        let plain = out.replace("flags 0xc", "flags 0x4");
+        let plain = out.replace("flags 0x2c", "flags 0x24");
         assert!(verdict(&diagnostic, &plain, &ok, &[]).is_err());
         let alone = named("silex-alone");
         assert!(alone.testos.is_none());
@@ -2575,7 +2691,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 20);
+        assert_eq!(count(Package::Boot), 21);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2663,6 +2779,9 @@ mod tests {
                 "gfx-no-memory",
                 "diagnostic",
                 "silex-alone",
+                "smbios",
+                "smbios-3",
+                "smbios-unreadable",
                 "dmesg-recovered",
                 "dmesg-rotated",
                 "dmesg-corrupt",
@@ -3078,7 +3197,8 @@ mod tests {
                 "mode-edid" => &["selftest-edid"],
                 "mode-refused" | "mode-step-refused" => &["selftest-setmode-refused"],
                 "mode-report" | "mode-step" | "mode-two-cards" => &["test-build"],
-                "diagnostic" | "silex-alone" => &["test-build"],
+                "diagnostic" | "silex-alone" | "smbios" | "smbios-3" => &["test-build"],
+                "smbios-unreadable" => &["selftest-smbios-unreadable"],
                 "gfx-no-memory" => &["selftest-gfx-no-memory"],
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],
                 "dmesg-corrupt" => &["selftest-dmesg-corrupt"],

@@ -210,6 +210,7 @@ fn qemu_command(
         .esp_image(esp.is_file())
         .memory_mib(machine.memory_mib)
         .cpu_flags(machine.cpu_flags)
+        .machine_flags(machine.machine_flags)
         .monitor(monitor);
     let mut cmd = check::root_command("qemu-system-x86_64");
     cmd.args(qemu.args());
@@ -223,6 +224,7 @@ struct Machine {
     reboots: bool,
     memory_mib: u32,
     cpu_flags: &'static [&'static str],
+    machine_flags: &'static [&'static str],
     display: Display,
 }
 
@@ -233,6 +235,7 @@ impl Machine {
             reboots: scenario.reboots,
             memory_mib: scenario.memory_mib,
             cpu_flags: scenario.cpu_flags,
+            machine_flags: scenario.machine_flags,
             display,
         }
     }
@@ -277,6 +280,7 @@ fn run_window() -> io::Result<()> {
             reboots: false,
             memory_mib: qemu::MEMORY_MIB,
             cpu_flags: &[],
+            machine_flags: &[],
             display: Display::Vga,
         },
     )
@@ -1295,6 +1299,7 @@ mod tests {
                 reboots: false,
                 memory_mib: 512,
                 cpu_flags: &[],
+                machine_flags: &[],
                 display: Display::NoGop,
             },
         );
