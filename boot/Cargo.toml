@@ -91,6 +91,8 @@ selftest-edid = ["test-build"]
 # `SetMode` donné pour refusé : le mode du micrologiciel est gardé, et dit
 # (scénario `mode-refused`).
 selftest-setmode-refused = ["test-build"]
+# Refuse le premier `SetMode` seulement : le mode suivant est essayé.
+selftest-setmode-refused-once = ["test-build"]
 # Point d'entrée SMBIOS donné pour hors de la mémoire du micrologiciel : il
 # n'est pas lu, rien n'est transmis au noyau, et la ligne le dit (scénario
 # `smbios-unreadable`).

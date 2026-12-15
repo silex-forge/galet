@@ -12,12 +12,14 @@
 
 extern crate alloc;
 
+mod dress;
 mod handoff;
 mod menu;
 mod modes;
 mod output;
 mod plain;
 
+pub use dress::{BRAND, KEYS, ScreenNote, key_rows, screen_line};
 pub use handoff::{
     BOOT_INFO_SCREEN_MAPPED, EXIT_MARK_ATTEMPTS, ExitStep, MARK_COLOURS, MARK_CONTRACT_WRITTEN,
     MARK_FIRMWARE_LEFT, MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_SLOTS, MARK_TIME_READ, Mark,
@@ -31,8 +33,9 @@ pub use menu::{
     TIMEOUT_SECONDS, Theme, entry_icon, entry_icons, fingerprint, mode_key, silex_label,
 };
 pub use modes::{
-    Candidate, Head, Kept, Larger, MAX_HEIGHT, MAX_MODES, MAX_WIDTH, Pick, Step, Survey, Verdict,
-    Why, edid_native, pick_head, scale_for, select, step_mode, survey, verdict,
+    Candidate, Head, Kept, Larger, MAX_HEIGHT, MAX_MODES, MAX_WIDTH, Pick, Sizes, Step, Survey,
+    Verdict, Why, edid_native, keeps_firmware_mode, pick_head, scale_for, select, step_mode,
+    survey, survey_unbound, verdict,
 };
 pub use output::{
     MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,

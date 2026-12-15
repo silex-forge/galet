@@ -11,7 +11,7 @@ use galet_bootmenu::{
     SELFTEST_LOG, SkippedEntry, TICK_MS, entry_label, render_countdown, testos,
 };
 
-use galet_gfx::Theme;
+use galet_gfx::{Kept, ScreenNote, Theme, Why};
 
 use crate::build::{KernelImage, Package, Variant};
 use crate::qemu::MEMORY_MIB;
@@ -104,7 +104,8 @@ pub struct Scenario {
     /// partout, sauf `no-x2apic` (`x2apic=off`).
     pub cpu_flags: &'static [&'static str],
     /// Propriétés ajoutées à la machine de QEMU (`-machine q35,…`) : vide
-    /// partout, sauf `smbios-3` (`smbios-entry-point-type=64`).
+    /// partout, sauf les scénarios SMBIOS (`smbios-entry-point-type=32`
+    /// ou `=64` : jamais le défaut de QEMU).
     pub machine_flags: &'static [&'static str],
     /// Scénario lent : lancé seulement par `cargo xtask test --slow`.
     pub slow: bool,
@@ -217,6 +218,8 @@ pub struct Shot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Screen {
     pub theme: Theme,
+    /// Ce que l'habillage du menu dit du mode d'écran.
+    pub note: ScreenNote,
     /// Touches UEFI (code de balayage, caractère).
     pub keys: &'static [(u16, u16)],
     pub seconds: u32,
@@ -385,7 +388,7 @@ pub const FIRMWARE_LOAD_FAILED: &str = "BdsDxe: failed to start";
 
 /// Invite du chargeur sous une erreur du chargement : l'erreur reste à
 /// l'écran, une touche ramène au menu.
-pub const RETURN_PROMPT: &str = "Press any key to return to the menu";
+pub const RETURN_PROMPT: &str = "Appuyez sur une touche pour revenir au menu.";
 
 /// Refus d'un segment à la fois inscriptible et exécutable.
 const WX_REFUSAL: &str = "boot: error: cannot map kernel: writable and executable segment";
@@ -462,6 +465,9 @@ fn listed_scenarios() -> Vec<Scenario> {
             kernel_image: KernelImage::Garbage,
             expects: vec![
                 contains("boot: error: bad ELF magic"),
+                // En clair : ce qui se passe, puis quoi faire.
+                contains(", ou ce n'est pas un noyau de Silex."),
+                contains("Que faire : r"),
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
@@ -987,6 +993,7 @@ fn listed_scenarios() -> Vec<Scenario> {
                 name: "attente-clair",
                 screen: Screen {
                     theme: Theme::Light,
+                    note: LARGEST,
                     keys: &[],
                     seconds: 0,
                     band: false,
@@ -1002,6 +1009,8 @@ fn listed_scenarios() -> Vec<Scenario> {
         mode_small_list(),
         mode_edid(),
         mode_refused(),
+        mode_refused_once(),
+        mode_tiny_list(),
         mode_report(),
         mode_step(),
         mode_step_refused(),
@@ -1085,9 +1094,14 @@ fn gfx_key(scan: u16, selected: usize) -> String {
     format!("gfx: key {scan:#x},0x0 selected Some({selected})")
 }
 
+/// Sous QEMU, OVMF ne donne pas d'EDID : le mode posé est le plus grand
+/// offert, et l'habillage du menu le dit.
+const LARGEST: ScreenNote = ScreenNote::Chosen(Why::Largest);
+
 /// Menu graphique neuf, thème sombre.
 const WAITING_DARK: Screen = Screen {
     theme: Theme::Dark,
+    note: LARGEST,
     keys: &[],
     seconds: 0,
     band: false,
@@ -1362,14 +1376,17 @@ fn mode_edid() -> Scenario {
         "1024x768",
         "native mode of the panel (EDID), firmware had ",
     );
+    for shot in &mut scenario.shots {
+        shot.screen.note = ScreenNote::Chosen(Why::Panel);
+    }
     // D'où vient la dalle, et ce qu'elle écarte.
     scenario.expects.insert(
         scenario.expects.len() - 1,
-        contains(", panel 1024x768 taken from another handle"),
+        contains(", panel 1024x768 (selftest)"),
     );
     scenario.expects.insert(
         scenario.expects.len() - 1,
-        contains(": larger modes skipped: 2048x2048 over 2880x1800, 2560x1600 over the panel, "),
+        contains(": larger modes skipped: 2048x2048 over the panel, 2560x1600 over the panel, "),
     );
     scenario
 }
@@ -1395,18 +1412,26 @@ fn mode_report() -> Scenario {
             Expect::AllOf(vec![
                 "boot: gop #".to_string(),
                 ", now 2560x1600, ".to_string(),
-                " modes, largest 2048x2048, best usable 2560x1600, skipped: ".to_string(),
-                " over 2880x1800".to_string(),
+                " modes, largest 2048x2048, best usable 2560x1600".to_string(),
             ]),
             contains(": edid active none, discovered none"),
-            contains(": larger modes skipped: 2048x2048 over 2880x1800"),
+            // Toutes les tailles offertes, poignée par poignée.
+            Expect::AllOf(vec![
+                "boot: gop #".to_string(),
+                ": sizes: ".to_string(),
+                " 640x480 ".to_string(),
+                " 2560x1600".to_string(),
+                " 2048x2048".to_string(),
+            ]),
             // La console virtuelle d'OVMF, sans chemin de périphérique : lue
             // aussi, restée dans son mode.
             Expect::AllOf(vec![
                 "boot: gop #".to_string(),
                 ": no device path, now ".to_string(),
             ]),
-            contains("boot: mode: asked 2560x1600, SetMode ok, now 2560x1600"),
+            contains(
+                "boot: mode: asked 2560x1600, SetMode ok, now 2560x1600, firmware started in 1280x800",
+            ),
             contains("boot: menu: graphical"),
             contains(SCREEN_REPORT_PROMPT),
             contains("boot: reading "),
@@ -1574,10 +1599,62 @@ fn mode_refused() -> Scenario {
     // Le mode demandé et le code UEFI du refus.
     scenario.expects.insert(
         scenario.expects.len() - 1,
-        contains("boot: mode: asked 2560x1600, SetMode refused (status 0x8000000000000003), now 1280x800"),
+        Expect::AllOf(vec![
+            "boot: mode: asked 2560x1600, SetMode refused (status 0x8000000000000003); asked "
+                .to_string(),
+            ", now 1280x800, firmware started in 1280x800".to_string(),
+        ]),
     );
+    for shot in &mut scenario.shots {
+        shot.screen.note = ScreenNote::Chosen(Why::Firmware(Kept::Refused));
+    }
     scenario.forbids.push(", firmware had ");
     scenario.forbids.push("gfx: mode 2560x1600");
+    scenario
+}
+
+/// Premier `SetMode` refusé (`selftest-setmode-refused-once`) : le chargeur
+/// ne retombe pas dans le mode du micrologiciel, il essaie le meilleur des
+/// modes restants, et la ligne `boot: mode` dit les deux demandes.
+fn mode_refused_once() -> Scenario {
+    let mut scenario = mode_scenario(
+        "mode-refused-once",
+        "premier SetMode refusé : le meilleur des modes restants est essayé et pris, les deux demandes sont dites",
+        &["selftest-setmode-refused-once"],
+        Display::Vga,
+        "2560x1440",
+        "largest mode offered (no EDID), firmware had ",
+    );
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        contains(
+            "boot: mode: asked 2560x1600, SetMode refused (status 0x8000000000000003); \
+             asked 2560x1440, SetMode ok, now 2560x1440",
+        ),
+    );
+    scenario
+}
+
+/// Micrologiciel qui n'offre que de petits modes (2 Mio de mémoire vidéo :
+/// rien au-delà de 832 × 624, et OVMF démarre en 800 × 600) : le chargeur
+/// prend le plus grand et dit que
+/// rien de plus grand n'est offert, et où regarder.
+fn mode_tiny_list() -> Scenario {
+    let mut scenario = mode_scenario(
+        "mode-tiny-list",
+        "le micrologiciel n'offre rien au-delà de 832x624 : ce mode est pris, et le chargeur dit que rien de plus grand n'est offert",
+        &["test-build"],
+        Display::VgaMemory(2),
+        "832x624",
+        "largest mode offered (no EDID), firmware had 800x600",
+    );
+    scenario.expects.insert(
+        scenario.expects.len() - 1,
+        contains(
+            "boot: gop: nothing above 832x624 is offered: look at the firmware setup \
+             (CSM or legacy boot off)",
+        ),
+    );
     scenario
 }
 
@@ -1592,7 +1669,11 @@ fn gfx_blt() -> Scenario {
         "gfx: output Blt",
         Shot {
             name: "attente-blt",
-            screen: WAITING_DARK,
+            // Aucun mode n'a de tampon d'image : celui du micrologiciel reste.
+            screen: Screen {
+                note: ScreenNote::Chosen(Why::Firmware(Kept::Unusable)),
+                ..WAITING_DARK
+            },
         },
     );
     scenario.expects.insert(
@@ -1619,6 +1700,7 @@ fn error_screen() -> Scenario {
             contains("marrage de Silex"),
             contains("boot: screen: "),
             contains("boot: error: bad ELF magic"),
+            contains("Que faire : r"),
             contains(RETURN_PROMPT),
             Expect::AllOf(vec![frame(1).to_string(), "countdown None".to_string()]),
         ],
@@ -2440,7 +2522,10 @@ mod tests {
     }
 
     /// Ligne d'OVMF après le retour du chargeur avec `LOAD_ERROR`.
-    const FAILED: &str = "Press any key to return to the menu\nSilex boot menu\n";
+    /// Les deux phrases en clair sous un noyau refusé.
+    const ADVICE: &str = "Le fichier du noyau est abime, ou ce n'est pas un noyau de Silex.\n\
+                          Que faire : reinstallez Silex, ou demarrez depuis la cle d'installation.\n";
+    const FAILED: &str = "Appuyez sur une touche pour revenir au menu.\nSilex boot menu\n";
 
     #[test]
     fn every_scenario_but_big_memory_runs_with_the_common_memory() {
@@ -2710,7 +2795,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 21);
+        assert_eq!(count(Package::Boot), 22);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2784,6 +2869,8 @@ mod tests {
                 "mode-small-list",
                 "mode-edid",
                 "mode-refused",
+                "mode-refused-once",
+                "mode-tiny-list",
                 "mode-report",
                 "mode-step",
                 "mode-step-refused",
@@ -3212,7 +3299,8 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
-                "gfx-chainload-fail" | "mode-small-list" => &["test-build"],
+                "gfx-chainload-fail" | "mode-small-list" | "mode-tiny-list" => &["test-build"],
+                "mode-refused-once" => &["selftest-setmode-refused-once"],
                 "mode-edid" => &["selftest-edid"],
                 "mode-refused" | "mode-step-refused" => &["selftest-setmode-refused"],
                 "mode-report" | "mode-step" | "mode-two-cards" => &["test-build"],
@@ -3437,7 +3525,7 @@ mod tests {
         let s = named("corrupt-kernel");
         let refused = "boot: error: bad ELF magic\n";
         assert!(verdict(&s, refused, &RunEnd::Matched, &[]).is_err());
-        let failed = format!("{refused}{RETURN_PROMPT}\n{MENU_TITLE}\n");
+        let failed = format!("{refused}{ADVICE}{RETURN_PROMPT}\n{MENU_TITLE}\n");
         assert!(verdict(&s, &failed, &RunEnd::Matched, &[]).is_ok());
     }
 
@@ -3548,7 +3636,7 @@ mod tests {
             .into_iter()
             .find(|s| s.name == "corrupt-kernel")
             .unwrap();
-        let out = format!("boot: error: bad ELF magic\n{FAILED}");
+        let out = format!("boot: error: bad ELF magic\n{ADVICE}{FAILED}");
         assert!(verdict(&s, &out, &RunEnd::Matched, &[]).is_ok());
         assert!(verdict(&s, "", &RunEnd::Matched, &[]).is_err());
     }

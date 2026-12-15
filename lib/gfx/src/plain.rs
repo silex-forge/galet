@@ -58,6 +58,15 @@ impl<'a> Surface<'a> {
         }
     }
 
+    /// Le pixel en (`x`, `y`) ; `None` hors de l'écran.
+    pub(crate) fn get(&self, x: usize, y: usize) -> Option<u32> {
+        if x < self.width && y < self.height {
+            self.pixels.get(y * self.stride + x).copied()
+        } else {
+            None
+        }
+    }
+
     /// Largeur et hauteur visibles, en pixels.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {
@@ -174,7 +183,7 @@ fn draw_glyph(
 }
 
 /// Mise en page d'un texte dans la face du chargeur, à une échelle.
-struct Typeset<'a> {
+pub(crate) struct Typeset<'a> {
     atlas: &'a Atlas<'a>,
     face: &'a Face<'a>,
     scale: usize,
@@ -183,15 +192,60 @@ struct Typeset<'a> {
 impl<'a> Typeset<'a> {
     /// `None` si l'atlas n'a pas la face du chargeur.
     fn new(scale: usize) -> Option<Self> {
+        Self::with_face(FACE, scale)
+    }
+
+    /// La face de `size` px par em et de graisse `weight` de l'atlas du
+    /// menu, agrandie `scale` fois ; `None` si l'atlas ne l'a pas.
+    pub(crate) fn with_face((size, weight): (u16, u16), scale: usize) -> Option<Self> {
         let atlas = &jaspe_atlas::BOOT;
-        let face = atlas
-            .face(FACE.0, FACE.1)
-            .and_then(|f| atlas.faces.get(f))?;
+        let face = atlas.face(size, weight).and_then(|f| atlas.faces.get(f))?;
         Some(Self { atlas, face, scale })
     }
 
+    /// Le glyphe de `c`, sinon celui de `?`.
+    fn glyph(&self, c: char) -> Option<usize> {
+        self.atlas.glyph(c).or_else(|| self.atlas.glyph('?'))
+    }
+
+    /// Largeur de `text` sur une ligne, en pixels.
+    pub(crate) fn width(&self, text: &str) -> usize {
+        text.chars()
+            .filter_map(|c| self.glyph(c))
+            .map(|g| advance(self.atlas, self.face, g) * self.scale)
+            .sum()
+    }
+
+    /// Écrit `text` sur une ligne dont le haut est en `top`, à partir de
+    /// `x`, sans retour à la ligne : ce qui dépasse le bord droit n'est
+    /// pas dessiné.
+    pub(crate) fn row(
+        &self,
+        surface: &mut Surface<'_>,
+        (x, top): (usize, usize),
+        text: &str,
+        colours: (u32, u32),
+    ) {
+        let size = usize::from(self.face.size);
+        let upem = usize::from(self.atlas.upem.max(1));
+        let ascent = usize::try_from(self.atlas.ascender.max(0)).unwrap_or(0) * size / upem;
+        let baseline = top.saturating_add(ascent * self.scale);
+        let mut x = x;
+        for c in text.chars() {
+            let Some(g) = self.glyph(c) else {
+                continue;
+            };
+            let step = advance(self.atlas, self.face, g) * self.scale;
+            if x.saturating_add(step) > surface.width {
+                break;
+            }
+            draw_glyph(surface, self.face, g, (x, baseline), self.scale, colours);
+            x += step;
+        }
+    }
+
     /// Hauteur d'une ligne, en pixels de l'écran.
-    fn line_height(&self) -> usize {
+    pub(crate) fn line_height(&self) -> usize {
         let size = usize::from(self.face.size);
         (size + size / 2) * self.scale
     }

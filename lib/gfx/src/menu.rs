@@ -2,9 +2,12 @@
 //! ticks de Galet ([`TICK_MS`]), libellés pris tels que Galet les a
 //! validés.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::dress::{Bands, ScreenNote, dress, screen_line};
 use crate::modes::scale_for;
+use crate::plain::Surface;
 use galet_bootmenu::{MAX_ENTRIES, MENU_TIMEOUT_TICKS, TICK_MS};
 use jaspe_boot::{Action, BootError, BootIcon, BootMenu, GopFormat, Key};
 use jaspe_geom::{Rect, Size};
@@ -153,6 +156,12 @@ pub struct GfxMenu {
     /// À une échelle de 2 ou plus : le menu réduit, tel que Jaspe le
     /// recopie, avant agrandissement (vide à l'échelle 1).
     small: Vec<u32>,
+    /// Couleurs du thème, pour l'habillage.
+    palette: AppPalette,
+    /// La ligne de l'écran de l'habillage (vide : aucune).
+    screen_line: String,
+    /// Bandes de l'habillage, retenues au premier rendu.
+    bands: Option<Bands>,
 }
 
 impl core::fmt::Debug for GfxMenu {
@@ -214,6 +223,9 @@ impl GfxMenu {
             screen: (width, height),
             scale,
             small,
+            palette: theme.palette(),
+            screen_line: String::new(),
+            bands: None,
         })
     }
 
@@ -253,7 +265,20 @@ impl GfxMenu {
         format: GopFormat,
     ) -> Result<Rect, BootError> {
         if self.scale == 1 {
-            return self.menu.render(out, stride, format);
+            let rect = self.menu.render(out, stride, format)?;
+            let (width, height) = self.screen;
+            if !rect.is_empty()
+                && let Some(mut surface) = Surface::new(out, stride, width, height)
+            {
+                self.bands = Some(dress(
+                    &mut surface,
+                    format,
+                    &self.palette,
+                    &self.screen_line,
+                    self.bands,
+                ));
+            }
+            return Ok(rect);
         }
         let (width, height) = self.screen;
         let need = stride
@@ -264,6 +289,18 @@ impl GfxMenu {
         }
         let small = (width / self.scale, height / self.scale);
         let rect = self.menu.render(&mut self.small, small.0, format)?;
+        // L'habillage est écrit dans le menu réduit : il est agrandi avec.
+        if !rect.is_empty()
+            && let Some(mut surface) = Surface::new(&mut self.small, small.0, small.0, small.1)
+        {
+            self.bands = Some(dress(
+                &mut surface,
+                format,
+                &self.palette,
+                &self.screen_line,
+                self.bands,
+            ));
+        }
         Ok(enlarge(
             &self.small,
             small,
@@ -273,6 +310,13 @@ impl GfxMenu {
             stride,
             self.screen,
         ))
+    }
+
+    /// Ce que l'habillage dit du mode d'écran, sous le menu
+    /// ([`screen_line`]) ; à poser avant le premier rendu.
+    pub fn set_screen_note(&mut self, note: ScreenNote) {
+        let (width, height) = self.screen;
+        self.screen_line = screen_line(width, height, note);
     }
 
     /// Entrée choisie.
@@ -366,6 +410,39 @@ mod tests {
 
     use super::*;
     use std::vec;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
+    fn the_first_frame_carries_the_dress_at_every_scale() {
+        use crate::modes::Why;
+        let frame = |w: usize, h: usize, note| {
+            let mut menu =
+                GfxMenu::new(&["Silex 0.2.0", "autre"], 0, 3, w, h, Theme::Dark).unwrap();
+            menu.set_screen_note(note);
+            let mut out = vec![0; w * h];
+            let rect = menu.render(&mut out, w, GopFormat::Bgrx).unwrap();
+            // Tout l'écran est recopié : l'habillage part avec, par `Blt`
+            // comme par le tampon d'image.
+            let side = |v| usize::try_from(v).unwrap();
+            assert_eq!((rect.x0(), rect.y0()), (0, 0));
+            assert_eq!((side(rect.width()), side(rect.height())), (w, h));
+            out
+        };
+        for (w, h) in [(640, 400), (1280, 800), (2560, 1600), (3840, 2400)] {
+            let out = frame(w, h, ScreenNote::Chosen(Why::Largest));
+            let scale = scale_for(w, h);
+            let ink = |rows: core::ops::Range<usize>| {
+                rows.flat_map(|y| out[y * w..(y + 1) * w].iter())
+                    .filter(|p| **p != out[0])
+                    .count()
+            };
+            assert!(ink(0..45 * scale) > 0, "{w}x{h}: nothing at the top");
+            assert!(ink(h - 45 * scale..h) > 0, "{w}x{h}: nothing at the bottom");
+            // La ligne de l'écran est en plus des touches.
+            let silent = frame(w, h, ScreenNote::Silent);
+            assert!(silent != out, "{w}x{h}: the screen line is missing");
+        }
+    }
 
     #[test]
     fn left_and_right_arrows_change_the_screen_mode() {
@@ -626,7 +703,7 @@ mod tests {
     }
 
     /// Empreinte du menu neuf de trois entrées en 1 280 × 800 (la taille
-    /// d'OVMF sous QEMU), après `keys`.
+    /// d'OVMF sous QEMU), après `keys`, habillage du bas compris.
     fn reference(theme: Theme, keys: &[(u16, u16)]) -> u64 {
         let labels = ["Silex 0.0.0", "Silex test OS", DIAGNOSTIC_LABEL];
         let mut menu = GfxMenu::new(&labels, 0, TIMEOUT_SECONDS, 1280, 800, theme).unwrap();
@@ -635,7 +712,9 @@ mod tests {
         }
         let mut out = vec![0; 1280 * 800];
         menu.render(&mut out, 1280, GopFormat::Bgrx).unwrap();
-        fingerprint(out)
+        // Sans la bande du haut : elle porte la version de Galet, qui
+        // change à chaque version (l'habillage a ses propres essais).
+        fingerprint(out.split_off(1280 * 48))
     }
 
     /// Images de référence figées : un changement de Jaspe (révision
@@ -659,9 +738,9 @@ mod tests {
         );
     }
 
-    const REF_DARK: u64 = 0xdaba_7cbc_b60a_e46b;
-    const REF_LIGHT: u64 = 0xb896_00f7_4967_5ae8;
-    const REF_DARK_KEY: u64 = 0x6fbb_853f_cecd_ec31;
+    const REF_DARK: u64 = 0xc826_fcb7_e96b_b856;
+    const REF_LIGHT: u64 = 0xc678_f942_3c80_2e71;
+    const REF_DARK_KEY: u64 = 0x96f3_0b9b_e29d_5d2c;
 
     #[test]
     #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]

@@ -10,6 +10,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod advice;
 mod boot_order;
 mod device_path;
 mod entries;
@@ -27,6 +28,7 @@ mod smbios;
 pub mod testos;
 mod wait;
 
+pub use advice::{RETURN_PROMPT, Spoken, Trouble, advice};
 pub use boot_order::{
     BOOT_ORDER_MAX_BYTES, BootOrderIds, VARIABLE_READ_ATTEMPTS, VariableRead, boot_order_ids,
     read_growing,

@@ -1,4 +1,4 @@
-# Manuel de Galet (0.7.1)
+# Manuel de Galet (0.8.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -36,9 +36,16 @@ un journal exact.
 | ↑ / ↓ | ligne précédente / suivante ; la liste **boucle** (↑ sur la première ligne va à la dernière, ↓ sur la dernière à la première) |
 | Début / Fin | première / dernière ligne |
 | Entrée | démarre la ligne choisie |
-| ← / → | **autre mode d'écran** : le mode précédent / suivant parmi ceux que le micrologiciel offre ; l'écran change aussitôt et un bandeau en haut dit lequel (`Écran 3/7 : 1920 × 1200`) ; Entrée démarre avec |
+| ← / → | **autre mode d'écran** : le mode précédent / suivant parmi ceux que le micrologiciel offre ; l'écran change aussitôt et la ligne de l'écran, sous le menu, dit lequel (« Écran : 1920 × 1200 — choisi à la main (3 sur 7) ») ; Entrée démarre avec |
 | Échap | **mode sûr** : remet le mode d'écran du micrologiciel et passe au menu texte (console de secours), même ligne choisie |
 | toute autre touche | arrête le compte à rebours |
+
+Autour du menu, Galet écrit en haut son nom (« Galet · Amorceur ») et
+sa version, en bas le mode d'écran et sa raison (« Écran : 2560 × 1600 —
+mode natif de la dalle », « plus grand mode offert par le
+micrologiciel », « mode du micrologiciel, gardé : rien de plus grand
+n'est offert »…), puis l'aide des touches, visible dès le compte à
+rebours. La version est celle à donner dans un rapport.
 
 La première touche arrête le compte à rebours et remplace sa ligne par
 l'aide du clavier. Si un autre système rend la main (ou n'a pas pu être
@@ -48,7 +55,8 @@ lancé), le menu revient, sur la même ligne, sans compte à rebours.
 
 Avant le menu graphique, Galet choisit le mode d'écran : la résolution
 native de la dalle (lue dans son EDID), sinon le plus grand mode que le
-micrologiciel offre, sans dépasser 2 880 × 1 800. Sur un écran de
+micrologiciel offre, sans dépasser 3 840 × 2 400 et sans jamais réduire
+le mode que le micrologiciel avait déjà posé. Sur un écran de
 1 200 lignes ou plus, le menu et les lignes du démarrage sont agrandis
 deux fois (trois à partir de 2 400 lignes). Silex démarre dans ce mode.
 
@@ -60,11 +68,14 @@ démarre Silex, dans ce mode. Le choix ne dure que ce démarrage.
 
 **Si l'écran n'est pas à la résolution de la dalle** (image floue,
 grossie) : les flèches **gauche** et **droite** du menu font défiler les
-modes offerts, l'écran change à chaque appui et le bandeau du haut dit
-où l'on en est (`Écran 3/7 : 1920 × 1200`). Entrée démarre Silex dans le
-mode affiché. Un mode que le micrologiciel refuse laisse l'écran comme
-il était, et le bandeau le dit. Seules les tailles de 640 × 400 à
-2 880 × 1 800 sont proposées ; la dalle ne borne pas ce choix (son EDID
+modes offerts, l'écran change à chaque appui et la ligne de l'écran,
+sous le menu, dit où l'on en est (« choisi à la main (3 sur 7) »).
+Entrée démarre Silex dans le mode affiché. Un mode que le micrologiciel
+refuse laisse l'écran comme il était, et la même ligne le dit. Si elle
+dit « plus grand mode offert par le micrologiciel » devant un écran
+resté petit, c'est le micrologiciel qui n'offre rien de mieux : regarder
+ses réglages (désactiver « CSM » ou « Legacy boot »). Seules les tailles
+de 640 × 400 à 3 840 × 2 400 sont proposées ; la dalle ne borne pas ce choix (son EDID
 peut être faux). Le choix ne dure que ce démarrage. Pour savoir pourquoi
 Galet n'a pas pris de lui-même le bon mode : démarrer « Silex —
 diagnostic » et photographier l'écran (voir « Lire l'écran »).
@@ -100,8 +111,14 @@ noyau et de l'image de démarrage, la carte mémoire, puis `boot: leaving
 the firmware, starting the kernel`. Cette dernière ligne reste à l'écran :
 ce qui s'affiche ensuite vient du noyau.
 
-- **`boot: error: …` puis `Press any key to return to the menu`** : le
-  chargement a échoué, rien n'a démarré. Le message reste jusqu'à une
+- **`boot: error: …`, deux phrases, puis `Appuyez sur une touche pour
+  revenir au menu.`** : le chargement a échoué, rien n'a démarré. La
+  première phrase dit ce qui se passe, la seconde (« Que faire : … »)
+  quoi faire : réinstaller Silex ou démarrer depuis la clé (noyau absent,
+  abîmé ou illisible), éteindre et rallumer (mémoire), activer NX ou
+  désactiver la pagination à cinq niveaux dans les réglages du
+  micrologiciel ; pour `cannot map kernel`, rien ne se règle d'ici : noter
+  la ligne `boot: error` et la signaler. Le message reste jusqu'à une
   touche, qui ramène au menu (sans compte à rebours).
 - **Bandeau rouge en haut de l'écran** : le chargeur s'est arrêté pour de
   bon — panique (« Galet : panique du chargeur », avec le message et
@@ -136,9 +153,11 @@ ce qui s'affiche ensuite vient du noyau.
   (à chaque démarrage) : le mode d'écran retenu, l'adresse physique du
   tampon d'image, et pourquoi ce mode — `native mode of the panel
   (EDID)`, `largest mode offered (no EDID)`, `largest mode offered
-  within the panel and 2880x1800`, ou `firmware mode kept (…)` avec la
+  within the panel and 3840x2400`, ou `firmware mode kept (…)` avec la
   cause (menu texte ou mode sûr, aucun autre mode utilisable, `SetMode`
-  refusé, pas de tampon d'image dans le mode choisi). Suivi de
+  refusé, pas de tampon d'image dans le mode choisi, ou `larger than any
+  mode the loader may choose` : le micrologiciel avait déjà un mode plus
+  grand que tout ce que Galet peut choisir, il n'est pas réduit). Suivi de
   `, firmware had <largeur>x<hauteur>` quand Galet a changé le mode ;
   `mode chosen by hand in the menu` après les flèches gauche et droite.
   À joindre à tout rapport.
@@ -151,24 +170,38 @@ ce qui s'affiche ensuite vient du noyau.
     combien de modes elle offre, le plus grand, le meilleur que Galet
     sait prendre, et combien sont écartés par raison : `blt only` (pas de
     tampon d'image), `bit mask` (pixels ni RGB ni BGR sur huit bits),
-    `under 640x400`, `over 2880x1800`, `over the panel` (plus grand que
+    `under 640x400`, `over 3840x2400`, `over the panel` (plus grand que
     la dalle de l'EDID) ; `none usable` si aucun ne convient ;
   - `boot: gop #<k>: edid active <L>x<H>|none|unreadable (<n> bytes),
     discovered …` — ce que donnent les deux protocoles EDID de cette
-    sortie, et `panel <L>x<H> taken from another handle` quand la dalle
-    est lue sur une autre ;
+    sortie, et `panel <L>x<H> read on another handle (a hint, bounds
+    nothing)` quand la dalle est lue sur une autre (son mode natif est
+    pris s'il est offert, rien n'est écarté pour elle) ;
+  - `boot: gop #<k>: sizes: 640x480 800x600 …` (en diagnostic) — **toutes**
+    les tailles que cette sortie offre, dans son ordre, avec la raison
+    de celles que Galet ne sait pas prendre (`1024x768(blt only)`) : si
+    la taille de la dalle n'y est pas, le micrologiciel ne l'offre pas ;
   - `boot: gop #<k>: larger modes skipped: <L>x<H> <raison>, …` — les
     quatre plus grands modes écartés au-dessus du mode retenu : ce qui
     explique un écran plus petit que la dalle.
+- **`boot: gop: nothing above <L>x<H> is offered: look at the firmware
+  setup (CSM or legacy boot off)`** : l'écran est resté à 1 024 × 768 ou
+  moins parce qu'aucune sortie n'offre mieux. Galet n'y peut rien ; dans
+  les réglages du micrologiciel, désactiver « CSM » ou « Legacy boot »,
+  ou choisir le démarrage UEFI seul.
 - **`boot: mode: asked <L>x<H>, SetMode ok|refused (status 0x…), now
-  <L>x<H>`** : le mode demandé au micrologiciel, sa réponse (le code
-  UEFI d'un refus), et le mode où l'écran se trouve ; `already set,
+  <L>x<H>, firmware started in <L>x<H>`** : le mode demandé au
+  micrologiciel, sa réponse (le code UEFI d'un refus), le mode où
+  l'écran se trouve, et celui où le micrologiciel l'avait mis ; après un
+  refus, la demande suivante est sur la même ligne (`; asked …`, quatre
+  au plus) ; `already set,
   SetMode not called` si c'était déjà le sien, `none asked` si rien n'a
   été demandé.
 - **`boot: menu: graphical`** ou **`boot: menu: text (<raison>)`** : le
   menu montré, et pourquoi il était en texte (`console` : Échap).
 - **En démarrage de diagnostic**, ces lignes restent à l'écran : `boot:
   screen report above; press a key to go on (goes on alone after 30 s)`.
+  L'écran est vidé avant ce rapport, qui tient ainsi d'une pièce.
   C'est l'écran à photographier quand la résolution n'est pas la bonne ;
   une touche, ou trente secondes, et le démarrage continue.
 - **`boot: smbios: …`** (à chaque démarrage) : `version <M>.<m> (_SM3_
@@ -238,6 +271,41 @@ ce qui s'affiche ensuite vient du noyau.
   `computer` d'IconPark) ; l'icône d'une ligne suit son genre (Silex ou
   chaînage), jamais une donnée lue. Aucun SVG n'est lu au démarrage.
 
+### Galet ou GRUB
+
+Galet remplace GRUB **pour démarrer Silex** ; il ne le remplace pas en
+général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
+GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
+pour cette page est noté « à vérifier ».
+
+| | Galet 0.8.0 | GRUB 2 |
+|---|---|---|
+| Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
+| Taille | un fichier, `BOOTX64.EFI`, 294 400 octets (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
+| Micrologiciels | UEFI x86_64 seulement | BIOS, UEFI (x86, ARM, RISC-V…), coreboot, IEEE 1275 et d'autres |
+| Systèmes démarrés | Silex (noyau Basalte, par son contrat de démarrage) ; les autres systèmes seulement en lançant leur chargeur EFI connu du micrologiciel (entrées `Boot####`) | Linux, Multiboot et Multiboot 2, les BSD, Xen, et tout autre chargeur par chaînage |
+| Systèmes de fichiers lus | aucun pilote : la partition EFI (FAT), par le micrologiciel | ext2/3/4, Btrfs, XFS, FAT, NTFS, ISO 9660, ZFS et d'autres ; LVM et RAID logiciel |
+| Secure Boot | non : binaire non signé, pas de `shim`, aucune signature vérifiée sur le noyau | oui dans les distributions (avec `shim`) ; signatures détachées des fichiers |
+| Chiffrement | aucun | ouvre un volume LUKS ; LUKS2 seulement en partie (état actuel : à vérifier) |
+| Mot de passe | aucun | entrées et ligne de commande protégées par mot de passe |
+| Configuration | aucune : pas de fichier, entrées déduites (Silex, puis ce que le micrologiciel connaît), délai fixe de 3 s | `grub.cfg`, langage de script, variables conservées, édition des entrées et ligne de commande au démarrage |
+| Dépannage au démarrage | entrée « Silex — diagnostic », rapport de l'écran, phrases d'erreur ; pas de ligne de commande | ligne de commande complète (`ls`, `set`, `linux`, `chainloader`…), mode de secours |
+| Thèmes | deux, fixés à la compilation (sombre, clair), charte de Silex | thèmes graphiques (`gfxmenu`), images, polices |
+| Réseau | aucun | PXE, TFTP, HTTP |
+| Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
+| Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
+| Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
+| Essais | essais de l'hôte, Miri, 53 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
+| Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
+| Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
+
+Ce que GRUB fait et que Galet ne fait pas : démarrer autre chose que
+Silex sans passer par un autre chargeur, lire un système de fichiers,
+ouvrir un volume chiffré, démarrer par le réseau, tourner ailleurs que
+sur un PC UEFI x86_64, se configurer, se scripter, se réparer à la main
+depuis une ligne de commande, démarrer sous Secure Boot.
+
 ## 3. Développeur
 
 ### Architecture
@@ -300,9 +368,41 @@ poignées GOP),
 `gfx-default` (plus grand mode de la liste d'OVMF, échelle 2),
 `mode-small-list` (autre liste : VGA à 8 Mio de mémoire vidéo),
 `mode-edid` (`selftest-edid`), `mode-refused`
-(`selftest-setmode-refused`), `gfx-escape` (mode sûr), `gfx-keys`
+(`selftest-setmode-refused`), `mode-refused-once` (premier `SetMode`
+refusé, mode suivant pris), `mode-tiny-list` (2 Mio de mémoire vidéo :
+rien au-delà de 832 × 624, et la ligne qui le dit), `gfx-escape` (mode sûr), `gfx-keys`
 (mode du micrologiciel remis avant un autre système), `handoff-marks`
 (lignes écrites par le chargeur, vues à la capture).
+
+### Habillage du menu et phrases d'erreur
+
+`galet_gfx::dress` écrit autour du panneau de `jaspe-boot`, dans le
+tampon où le menu vient d'être rendu (le menu réduit, aux échelles 2 et
+3 : l'habillage est agrandi avec lui ; par `Blt` comme par le tampon
+d'image) : `BRAND` et la version en haut, `screen_line` (taille et
+`ScreenNote` : raison du mode, ou résultat du choix manuel) et `KEYS`
+(`key_rows` : autant de lignes qu'il faut) en bas, couleur `texte_doux`
+de la palette. Les bandes sont décidées au premier rendu : une bande où
+tout n'est pas du fond appartient au menu et n'est pas écrite. Les
+scénarios comparent l'écran au même rendu, note comprise (`Screen::note`
+du banc). Les empreintes de référence de `lib/gfx/src/menu.rs` laissent
+de côté la bande du haut, qui porte la version.
+
+`galet_bootmenu::advice` donne, pour chaque `Trouble` (ce que
+`BootError::trouble` fait d'une erreur du chargement), deux phrases : ce
+qui se passe, et « Que faire : … ». `Spoken` les écrit sans accents
+quand la console du micrologiciel ne les a pas. Toute nouvelle erreur
+doit avoir ses deux phrases (l'essai `every_trouble_says_what_happens_and_what_to_do`).
+
+### Choix du mode d'écran
+
+`galet_gfx::survey` (dalle de la sortie : elle borne), `survey_unbound`
+(dalle lue ailleurs : un indice), `keeps_firmware_mode` (le mode du
+micrologiciel n'est jamais réduit), `pick_head` (quelle sortie),
+`Sizes` et `Larger` (lignes du rapport). `boot/src/gfx.rs` :
+`choose_mode` essaie jusqu'à `TRIES` modes si `SetMode` refuse, et
+`report` écrit les lignes `boot: gop` et `boot: mode`. Les plafonds
+sont `MAX_WIDTH` × `MAX_HEIGHT` (3 840 × 2 400).
 
 ### SMBIOS
 

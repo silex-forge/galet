@@ -111,6 +111,7 @@ pub fn expected(
     let fail = |e| format!("menu attendu : {e:?}");
     let mut menu =
         GfxMenu::new(&labels, 0, TIMEOUT_SECONDS, width, height, screen.theme).map_err(fail)?;
+    menu.set_screen_note(screen.note);
     for &(scan, unicode) in screen.keys {
         menu.key(scan, unicode).map_err(fail)?;
     }
@@ -470,6 +471,7 @@ mod tests {
             expected(
                 &Screen {
                     theme,
+                    note: galet_gfx::ScreenNote::Silent,
                     keys,
                     seconds,
                     band: false,

@@ -31,7 +31,10 @@ use basalte_boot_info::{
 };
 use basalte_elf::{ElfError, ElfFile};
 use basalte_paging::{KernelRanges, MapError, MapFailure, Mapper};
-use galet_bootmenu::{KERNEL_VERSION_MAX, LogReport, Smbios, find_smbios, kernel_version};
+pub(crate) use galet_bootmenu::RETURN_PROMPT;
+use galet_bootmenu::{
+    KERNEL_VERSION_MAX, LogReport, Smbios, Spoken, Trouble, advice, find_smbios, kernel_version,
+};
 use galet_gfx::{
     BOOT_INFO_SCREEN_MAPPED, GopFormat, MARK_CONTRACT_WRITTEN, MARK_FIRMWARE_LEFT,
     MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_TIME_READ, kernel_screen, screen_window,
@@ -79,6 +82,23 @@ impl fmt::Display for BootError {
     }
 }
 
+impl BootError {
+    /// Ce que cette erreur est pour la personne devant l'écran
+    /// (`galet_bootmenu::advice` : ce qui se passe et quoi faire).
+    const fn trouble(&self) -> Trouble {
+        match self {
+            Self::KernelNotFound => Trouble::KernelMissing,
+            Self::KernelUnreadable => Trouble::KernelUnreadable,
+            Self::BootImageUnreadable => Trouble::BootImageUnreadable,
+            Self::Elf(_) => Trouble::KernelDamaged,
+            Self::OutOfMemory => Trouble::NoMemory,
+            Self::CannotMap(_) => Trouble::CannotMap,
+            Self::UnsupportedPagingMode => Trouble::FiveLevelPaging,
+            Self::NoExecuteUnsupported => Trouble::NoExecuteOff,
+        }
+    }
+}
+
 impl From<MapFailure> for BootError {
     fn from(reason: MapFailure) -> Self {
         Self::CannotMap(reason)
@@ -100,10 +120,6 @@ static TEST_BUILD: [u8; 29] = *b"GALET-TEST-BUILD: test loader";
 
 /// TSC lu à l'entrée du chargeur (trace du temps jusqu'au menu).
 pub static START_TSC: AtomicU64 = AtomicU64::new(0);
-
-/// Invite affichée sous une erreur du chargement : l'erreur reste à
-/// l'écran jusqu'à une touche, qui ramène au menu.
-const RETURN_PROMPT: &str = "Press any key to return to the menu";
 
 /// Durée au plus de la pause du démarrage de diagnostic après les lignes
 /// `boot: gop`, `boot: mode` et `boot: menu`, en secondes.
@@ -149,6 +165,23 @@ fn main() -> Status {
             Err(err) => err,
         };
         say!("boot: error: {err}");
+        // En clair, pour qui est devant l'écran : ce qui se passe, quoi faire.
+        let accents = accents();
+        let (what, todo) = advice(err.trouble());
+        say!(
+            "{}",
+            Spoken {
+                text: what,
+                accents
+            }
+        );
+        say!(
+            "{}",
+            Spoken {
+                text: todo,
+                accents
+            }
+        );
         if let Some(before) = held_before {
             report_freed(before, memory::held_pages());
         }
@@ -175,12 +208,17 @@ fn kernel_version_into(buf: &mut [u8; KERNEL_VERSION_MAX]) -> &str {
     core::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
+/// Vrai si l'écran sait écrire les accents : la console du micrologiciel
+/// le dit, et le chargeur qui écrit lui-même a la police du menu.
+fn accents() -> bool {
+    let firmware = console::with_out(|out| out.test_string(cstr16!("\u{e9}")).unwrap_or(false));
+    firmware == Some(true) || console::owns_screen()
+}
+
 /// Première ligne après le choix de Silex ; sans accent si la console du
 /// micrologiciel ne sait pas l'écrire.
 fn headline() -> &'static str {
-    let accents = console::with_out(|out| out.test_string(cstr16!("\u{e9}")).unwrap_or(false));
-    // Le chargeur qui écrit lui-même a la police du menu, accents compris.
-    if accents == Some(true) || console::owns_screen() {
+    if accents() {
         "D\u{e9}marrage de Silex..."
     } else {
         "Demarrage de Silex..."
@@ -205,6 +243,13 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     }
     // L'écran d'abord : le bandeau d'erreur en dépend, et ce que le noyau
     // en recevra est dit avant tout le reste.
+    // En diagnostic, le rapport de l'écran part du haut d'un écran vide :
+    // il tient d'une pièce sur une photo, même en 800 × 600. Seulement
+    // quand le chargeur écrit lui-même : la console du micrologiciel
+    // défile sans rien perdre, et la réinitialiser pourrait changer le mode.
+    if diagnostic && console::owns_screen() {
+        console::clear();
+    }
     let framebuffer = kernel_framebuffer();
     // Ce que le chargeur a vu des écrans et fait du mode : en diagnostic,
     // toutes les poignées GOP, et le temps de lire ou de photographier.

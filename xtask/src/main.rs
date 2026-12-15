@@ -1227,7 +1227,7 @@ mod tests {
     }
 
     const REFUSED_THEN_RETURNED: &str = "echo 'boot: error: cannot map kernel: writable and \
-         executable segment'; echo 'Press any key to return to the menu'; echo 'Silex boot menu'";
+         executable segment'; echo 'Appuyez sur une touche pour revenir au menu.'; echo 'Silex boot menu'";
 
     #[test]
     fn a_refusal_followed_by_a_boot_fails_the_scenario() {

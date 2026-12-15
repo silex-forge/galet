@@ -27,8 +27,9 @@ use crate::trace::trace;
 use galet_bootmenu::{Event, RawKey};
 use galet_gfx::{
     Action, Candidate, GfxMenu, GopFormat, Head, Kept, Larger, MAX_MODES, Mode, Output, PixelKind,
-    Rect, Surface, Survey, TextReason, Theme, Why, arena_bytes, choose_output, console_line,
-    edid_native, kernel_screen, mode_key, pick_head, step_mode, survey,
+    Rect, ScreenNote, Sizes, Survey, TextReason, Theme, Why, arena_bytes, choose_output,
+    edid_native, keeps_firmware_mode, kernel_screen, mode_key, pick_head, step_mode, survey,
+    survey_unbound,
 };
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol, SearchType};
 use uefi::proto::ProtocolPointer;
@@ -296,6 +297,25 @@ struct Panel {
     borrowed: bool,
 }
 
+impl Panel {
+    /// La dalle qui borne le choix : celle que la poignée annonce
+    /// elle-même. Un EDID pris ailleurs peut être celui d'un autre écran.
+    fn bound(&self) -> Option<(usize, usize)> {
+        self.native.filter(|_| !self.borrowed)
+    }
+
+    /// Relevé de `modes` pour cette dalle : bornés par elle si elle est
+    /// celle de la poignée ; sinon elle n'est qu'un indice (son mode natif
+    /// est pris s'il est offert, rien n'est écarté pour elle).
+    fn survey(&self, modes: impl Iterator<Item = Candidate>) -> Survey {
+        if self.borrowed {
+            survey_unbound(modes, self.native)
+        } else {
+            survey(modes, self.native)
+        }
+    }
+}
+
 /// La dalle de la poignée GOP `handle`.
 fn panel_of(handle: Handle) -> Panel {
     let active = open::<EdidActive>(handle).map_or(Edid::Absent, |p| Edid::of(p.edid()));
@@ -306,7 +326,7 @@ fn panel_of(handle: Handle) -> Panel {
             active,
             discovered,
             native: edid_native(&SELFTEST_EDID),
-            borrowed: true,
+            borrowed: false,
         };
     }
     // La console virtuelle du micrologiciel n'a pas d'EDID : celui du
@@ -344,7 +364,7 @@ fn inspect(handle: Handle) -> Option<HeadInfo> {
     let (width, height, ..) = describe(&gop.current_mode_info());
     let modes = Modes::of(&gop);
     let panel = panel_of(handle);
-    let survey = survey(modes.iter(), panel.native);
+    let survey = panel.survey(modes.iter());
     Some(HeadInfo {
         physical: open::<DevicePath>(handle).is_some(),
         panel,
@@ -431,7 +451,7 @@ fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
 }
 
 /// Raisons du mode d'écran, dans l'ordre de leur code ([`WHY`]).
-const WHYS: [Why; 8] = [
+const WHYS: [Why; 9] = [
     Why::Firmware(Kept::Text),
     Why::Firmware(Kept::NoMode),
     Why::Firmware(Kept::Refused),
@@ -440,6 +460,7 @@ const WHYS: [Why; 8] = [
     Why::Largest,
     Why::Fitting,
     Why::Manual,
+    Why::Firmware(Kept::Larger),
 ];
 
 /// Raisons du menu texte, dans l'ordre de leur code ([`MENU_TEXT`]).
@@ -464,16 +485,31 @@ fn menu_text() -> Option<TextReason> {
     TEXTS.get(code.checked_sub(1)?).copied()
 }
 
-/// [`SET_STATUS`] : aucun mode demandé.
-const NOT_ASKED: usize = usize::MAX;
-/// [`SET_STATUS`] : mode demandé déjà en place, `SetMode` non appelé.
+/// Réponse retenue pour un mode demandé déjà en place : `SetMode` n'est
+/// pas appelé.
 const ALREADY_SET: usize = usize::MAX - 1;
-/// Taille du dernier mode demandé au micrologiciel.
-static ASKED_WIDTH: AtomicUsize = AtomicUsize::new(0);
-static ASKED_HEIGHT: AtomicUsize = AtomicUsize::new(0);
-/// Ce que `SetMode` en a dit : son code UEFI brut (0 : accepté), ou
-/// [`NOT_ASKED`], [`ALREADY_SET`].
-static SET_STATUS: AtomicUsize = AtomicUsize::new(NOT_ASKED);
+/// Modes essayés au plus avant de garder celui du micrologiciel : le
+/// meilleur, puis les suivants si `SetMode` refuse.
+const TRIES: usize = 4;
+/// Les modes demandés au micrologiciel depuis le dernier choix, dans
+/// l'ordre : largeur, hauteur, et ce que `SetMode` en a dit (son code UEFI
+/// brut, 0 : accepté, ou [`ALREADY_SET`]).
+static ASKS: [[AtomicUsize; 3]; TRIES] = [const { [const { AtomicUsize::new(0) }; 3] }; TRIES];
+/// Nombre de modes demandés retenus dans [`ASKS`].
+static ASK_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Appels à `SetMode` (`selftest-setmode-refused-once` refuse le premier).
+static SET_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Retient un mode demandé et la réponse (les [`TRIES`] premiers).
+fn note_ask(width: usize, height: usize, status: usize) {
+    let count = ASK_COUNT.load(Ordering::Relaxed);
+    if let Some([w, h, s]) = ASKS.get(count) {
+        w.store(width, Ordering::Relaxed);
+        h.store(height, Ordering::Relaxed);
+        s.store(status, Ordering::Relaxed);
+        ASK_COUNT.store(count + 1, Ordering::Relaxed);
+    }
+}
 
 /// Rang du mode choisi à la main dans le menu ; `usize::MAX` : aucun.
 static MANUAL_RANK: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -553,17 +589,23 @@ fn set_rank(gop: &mut GraphicsOutput, rank: usize) -> bool {
     mode.is_some_and(|mode| gop.set_mode(&mode).is_ok())
 }
 
-/// Choisit le mode d'écran et le pose ; un refus, ou un mode sans tampon
-/// d'image où écrire, laisse (ou remet) celui du micrologiciel. La raison
-/// est retenue pour la ligne `boot: screen:` ([`screen_choice`]). Un mode
-/// choisi à la main dans le menu passe avant celui de `galet_gfx::survey`.
+/// Choisit le mode d'écran et le pose. La raison est retenue pour la ligne
+/// `boot: screen:` ([`screen_choice`]). Un mode choisi à la main dans le
+/// menu passe avant celui de `galet_gfx::survey`. Le chargeur ne réduit
+/// jamais l'écran : un mode du micrologiciel plus grand que le mode retenu
+/// reste (`galet_gfx::keeps_firmware_mode`). Si `SetMode` refuse le mode
+/// retenu, ou s'il n'a pas de tampon d'image où écrire, le meilleur des
+/// autres est essayé ([`TRIES`] essais), puis le mode du micrologiciel
+/// reste ou revient.
 fn choose_mode(gop: &mut GraphicsOutput) {
     // Retour au menu après une erreur du chargement : le mode est posé.
     if OWN_MODE.load(Ordering::Relaxed) {
         return;
     }
     let current = describe(&gop.current_mode_info());
-    let (width, height, ..) = current;
+    let (width, height, _, kind) = current;
+    FIRMWARE_WIDTH.store(width, Ordering::Relaxed);
+    FIRMWARE_HEIGHT.store(height, Ordering::Relaxed);
     // Sans le rang du mode du micrologiciel, pas de retour possible : rien
     // n'est changé. Reconnu à sa taille, son pas et son format (le reste
     // de sa description peut différer d'une lecture à l'autre).
@@ -573,28 +615,71 @@ fn choose_mode(gop: &mut GraphicsOutput) {
         .position(|mode| describe(mode.info()) == current);
     if let Some(rank) = firmware {
         FIRMWARE_RANK.store(rank, Ordering::Relaxed);
-        FIRMWARE_WIDTH.store(width, Ordering::Relaxed);
-        FIRMWARE_HEIGHT.store(height, Ordering::Relaxed);
         FIRMWARE_KNOWN.store(true, Ordering::Relaxed);
     }
-    let panel = head().and_then(|handle| panel_of(handle).native);
-    let picked = match MANUAL_RANK.load(Ordering::Relaxed) {
-        usize::MAX => survey(Modes::of(gop).iter(), panel)
-            .pick
-            .map(|pick| (pick.rank, pick.why)),
-        rank => Some((rank, Why::Manual)),
-    };
+    ASK_COUNT.store(0, Ordering::Relaxed);
     trace!(
-        "screen {width}x{height} rank {firmware:?} of {}, panel {panel:?}, picked {picked:?}",
+        "screen {width}x{height} rank {firmware:?} of {}",
         gop.modes().len()
     );
-    let (Some(_), Some((rank, why))) = (firmware, picked) else {
+    if firmware.is_none() {
         set_why(Why::Firmware(Kept::NoMode));
         return;
-    };
-    if let Err(kept) = apply(gop, rank, why) {
-        set_why(Why::Firmware(kept));
     }
+    let manual = MANUAL_RANK.load(Ordering::Relaxed);
+    if manual != usize::MAX {
+        if let Err(kept) = apply(gop, manual, Why::Manual) {
+            set_why(Why::Firmware(kept));
+        }
+        return;
+    }
+    let panel = head().map(panel_of);
+    let modes = Modes::of(gop);
+    let mut refused = [usize::MAX; TRIES];
+    let mut failure = None;
+    for slot in 0..TRIES {
+        // Un mode déjà refusé ne compte plus.
+        let left = modes.iter().enumerate().map(|(rank, mode)| Candidate {
+            kind: if refused.contains(&rank) {
+                PixelKind::BltOnly
+            } else {
+                mode.kind
+            },
+            ..mode
+        });
+        let pick = match &panel {
+            Some(panel) => panel.survey(left).pick,
+            None => survey(left, None).pick,
+        };
+        trace!("screen try {slot}: picked {pick:?}");
+        let Some(pick) = pick else {
+            break;
+        };
+        let here = Candidate {
+            width,
+            height,
+            kind,
+        };
+        if keeps_firmware_mode(here, Some(pick)) {
+            failure.get_or_insert(Kept::Larger);
+            break;
+        }
+        // Après un refus, retomber sur le mode du micrologiciel n'est pas
+        // un choix : la raison du refus reste dite.
+        if failure.is_some() && (pick.width, pick.height) == (width, height) {
+            break;
+        }
+        match apply(gop, pick.rank, pick.why) {
+            Ok(()) => return,
+            Err(kept) => {
+                failure.get_or_insert(kept);
+                if let Some(slot) = refused.get_mut(slot) {
+                    *slot = pick.rank;
+                }
+            }
+        }
+    }
+    set_why(Why::Firmware(failure.unwrap_or(Kept::NoMode)));
 }
 
 /// Pose le mode `rank` pour la raison `why` ; ce qui est demandé et ce que
@@ -611,10 +696,8 @@ fn apply(gop: &mut GraphicsOutput, rank: usize, why: Why) -> Result<(), Kept> {
         return Err(Kept::NoMode);
     };
     let wanted = describe(asked.info());
-    ASKED_WIDTH.store(wanted.0, Ordering::Relaxed);
-    ASKED_HEIGHT.store(wanted.1, Ordering::Relaxed);
     if wanted == before {
-        SET_STATUS.store(ALREADY_SET, Ordering::Relaxed);
+        note_ask(wanted.0, wanted.1, ALREADY_SET);
         set_why(why);
         return Ok(());
     }
@@ -623,13 +706,16 @@ fn apply(gop: &mut GraphicsOutput, rank: usize, why: Why) -> Result<(), Kept> {
     console::with_out(|out| {
         let _ = out.enable_cursor(false);
     });
-    let status = if cfg!(feature = "selftest-setmode-refused") {
+    let call = SET_CALLS.fetch_add(1, Ordering::Relaxed);
+    let status = if cfg!(feature = "selftest-setmode-refused")
+        || (cfg!(feature = "selftest-setmode-refused-once") && call == 0)
+    {
         Status::UNSUPPORTED
     } else {
         gop.set_mode(&asked)
             .map_or_else(|err| err.status(), |()| Status::SUCCESS)
     };
-    SET_STATUS.store(status.0, Ordering::Relaxed);
+    note_ask(wanted.0, wanted.1, status.0);
     let back = |gop: &mut GraphicsOutput| {
         if let Some(previous) = previous {
             set_rank(gop, previous);
@@ -657,7 +743,7 @@ fn apply(gop: &mut GraphicsOutput, rank: usize, why: Why) -> Result<(), Kept> {
 /// Choix manuel : pose le mode suivant (`forward`) ou précédent parmi les
 /// tailles offertes (`galet_gfx::step_mode`), à partir du dernier essayé.
 /// Un mode refusé laisse l'écran comme il était ; le bandeau du menu dit
-/// ce qu'il en est ([`step_text`]).
+/// ce qu'il en est ([`screen_note`]).
 fn step(gop: &mut GraphicsOutput, forward: bool) {
     // Sans le rang du mode du micrologiciel, le mode sûr ne pourrait plus
     // le remettre : rien n'est changé.
@@ -665,6 +751,7 @@ fn step(gop: &mut GraphicsOutput, forward: bool) {
         STEP_STATE.store(STEP_IMPOSSIBLE, Ordering::Relaxed);
         return;
     }
+    ASK_COUNT.store(0, Ordering::Relaxed);
     let (width, height, ..) = describe(&gop.current_mode_info());
     let from = match STEP_STATE.load(Ordering::Relaxed) {
         STEP_SET | STEP_REFUSED => (
@@ -692,29 +779,20 @@ fn step(gop: &mut GraphicsOutput, forward: bool) {
     STEP_STATE.store(if set { STEP_SET } else { STEP_REFUSED }, Ordering::Relaxed);
 }
 
-/// Bandeau du choix manuel, en haut du menu graphique ; vide tant que les
-/// flèches gauche et droite n'ont pas servi.
-fn step_text() -> Text<192> {
-    let (width, height) = (
-        STEP_WIDTH.load(Ordering::Relaxed),
-        STEP_HEIGHT.load(Ordering::Relaxed),
-    );
-    let (position, total) = (
-        STEP_POSITION.load(Ordering::Relaxed),
-        STEP_TOTAL.load(Ordering::Relaxed),
-    );
-    const KEYS: &str = "gauche, droite : autre mode";
+/// Ce que l'habillage du menu dit du mode d'écran : pourquoi il est là,
+/// ou ce que le choix manuel (flèches gauche et droite) vient de donner.
+fn screen_note() -> ScreenNote {
     match STEP_STATE.load(Ordering::Relaxed) {
-        STEP_SET => Text::of(format_args!(
-            "\u{c9}cran {position}/{total} : {width} \u{d7} {height} \u{2014} {KEYS} ; Entr\u{e9}e : d\u{e9}marrer"
-        )),
-        STEP_REFUSED => Text::of(format_args!(
-            "\u{c9}cran {position}/{total} : {width} \u{d7} {height} refus\u{e9} par le micrologiciel, \u{e9}cran inchang\u{e9} \u{2014} {KEYS}"
-        )),
-        STEP_IMPOSSIBLE => Text::of(format_args!(
-            "\u{c9}cran : aucun autre mode \u{e0} proposer"
-        )),
-        _ => Text::new(),
+        STEP_SET => ScreenNote::Stepped {
+            position: STEP_POSITION.load(Ordering::Relaxed),
+            total: STEP_TOTAL.load(Ordering::Relaxed),
+        },
+        STEP_REFUSED => ScreenNote::Refused {
+            width: STEP_WIDTH.load(Ordering::Relaxed),
+            height: STEP_HEIGHT.load(Ordering::Relaxed),
+        },
+        STEP_IMPOSSIBLE => ScreenNote::NoOther,
+        _ => ScreenNote::Chosen(screen_choice().0),
     }
 }
 
@@ -730,6 +808,9 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
         return;
     }
     let using = HEAD_INDEX.load(Ordering::Relaxed);
+    // Le plus grand mode offert, tous formats confondus, par les poignées
+    // lues ici.
+    let mut largest = (0, 0);
     emit(format_args!(
         "boot: gop: {} handles, using #{using}",
         heads.total
@@ -759,15 +840,36 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
             "edid active {}, discovered {}",
             info.panel.active, info.panel.discovered
         ));
+        if let Some((w, h)) = info.survey.largest
+            && w.saturating_mul(h) > largest.0 * largest.1
+        {
+            largest = (w, h);
+        }
         if let Some((width, height)) = info.panel.native.filter(|_| info.panel.borrowed) {
-            let _ = write!(edid, ", panel {width}x{height} taken from another handle");
+            let _ = write!(
+                edid,
+                ", panel {width}x{height} read on another handle (a hint, bounds nothing)"
+            );
+        } else if let Some((width, height)) = info
+            .panel
+            .native
+            .filter(|_| cfg!(feature = "selftest-edid"))
+        {
+            let _ = write!(edid, ", panel {width}x{height} (selftest)");
         }
         emit(format_args!("boot: gop #{index}: {}", edid.as_str()));
+        if full {
+            let sizes = Text::<640>::of(format_args!("{}", Sizes(info.modes.iter())));
+            emit(format_args!(
+                "boot: gop #{index}: sizes: {}",
+                sizes.as_str()
+            ));
+        }
         let larger = Text::<256>::of(format_args!(
             "{}",
             Larger {
                 modes: info.modes.iter(),
-                panel: info.panel.native,
+                panel: info.panel.bound(),
                 kept_area: info
                     .survey
                     .pick
@@ -787,25 +889,51 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
             heads.total - MAX_HEADS
         ));
     }
-    let mut mode = Text::<160>::new();
-    let (width, height) = (
-        ASKED_WIDTH.load(Ordering::Relaxed),
-        ASKED_HEIGHT.load(Ordering::Relaxed),
+    // Un écran resté petit parce que rien de plus grand n'est offert : le
+    // chargeur n'y peut rien, le réglage du micrologiciel si.
+    let now = current_mode().map(|(mode, _)| (mode.width, mode.height));
+    let small = |(width, height): (usize, usize)| width.saturating_mul(height) <= 1024 * 768;
+    if largest != (0, 0) && small(largest) && now.is_some_and(small) {
+        emit(format_args!(
+            "boot: gop: nothing above {}x{} is offered: look at the firmware setup \
+             (CSM or legacy boot off)",
+            largest.0, largest.1
+        ));
+    }
+    let mut mode = Text::<400>::new();
+    let asks = ASK_COUNT.load(Ordering::Relaxed);
+    if asks == 0 {
+        let _ = write!(mode, "none asked");
+    }
+    for (index, [width, height, status]) in ASKS.iter().take(asks).enumerate() {
+        let (width, height) = (
+            width.load(Ordering::Relaxed),
+            height.load(Ordering::Relaxed),
+        );
+        if index > 0 {
+            let _ = write!(mode, "; ");
+        }
+        let _ = match status.load(Ordering::Relaxed) {
+            ALREADY_SET => write!(
+                mode,
+                "asked {width}x{height}, already set, SetMode not called"
+            ),
+            0 => write!(mode, "asked {width}x{height}, SetMode ok"),
+            status => write!(
+                mode,
+                "asked {width}x{height}, SetMode refused (status {status:#x})"
+            ),
+        };
+    }
+    if let Some((width, height)) = now {
+        let _ = write!(mode, ", now {width}x{height}");
+    }
+    let firmware = (
+        FIRMWARE_WIDTH.load(Ordering::Relaxed),
+        FIRMWARE_HEIGHT.load(Ordering::Relaxed),
     );
-    let _ = match SET_STATUS.load(Ordering::Relaxed) {
-        NOT_ASKED => write!(mode, "none asked"),
-        ALREADY_SET => write!(
-            mode,
-            "asked {width}x{height}, already set, SetMode not called"
-        ),
-        0 => write!(mode, "asked {width}x{height}, SetMode ok"),
-        status => write!(
-            mode,
-            "asked {width}x{height}, SetMode refused (status {status:#x})"
-        ),
-    };
-    if let Some((now, _)) = current_mode() {
-        let _ = write!(mode, ", now {}x{}", now.width, now.height);
+    if firmware != (0, 0) {
+        let _ = write!(mode, ", firmware started in {}x{}", firmware.0, firmware.1);
     }
     emit(format_args!("boot: mode: {}", mode.as_str()));
     match menu_text() {
@@ -893,14 +1021,13 @@ fn session(
         }
         blt.resize(pixels, 0);
     }
-    let step = step_text();
+    menu.set_screen_note(screen_note());
     let mut screen = Screen {
         gop,
         mode,
         output,
         blt,
         frames: 0,
-        banner: step.as_str(),
     };
     // Ni curseur clignotant ni touche frappée avant le menu (dans le mode
     // de Galet, le curseur est déjà éteint : la console du micrologiciel
@@ -972,19 +1099,16 @@ fn report_first_frame(start: u64) {
 }
 
 /// L'écran du menu : le GOP et sa sortie.
-struct Screen<'g, 'm, 't> {
+struct Screen<'g, 'm> {
     gop: &'g mut GraphicsOutput,
     mode: &'m Mode,
     output: Output,
     /// Tampon posé par `Blt` (vide pour le tampon d'image).
     blt: Vec<u32>,
     frames: u32,
-    /// Bandeau du choix manuel du mode, écrit en haut du menu (vide :
-    /// aucun) ; seulement dans le tampon d'image.
-    banner: &'t str,
 }
 
-impl Screen<'_, '_, '_> {
+impl Screen<'_, '_> {
     /// Rend les dégâts du menu et les recopie à l'écran.
     fn draw(&mut self, menu: &mut GfxMenu) -> Result<(), ()> {
         let rect = match self.output {
@@ -1023,17 +1147,7 @@ impl Screen<'_, '_, '_> {
         // personne d'autre n'écrit dans ce tampon pendant le menu (aucun
         // texte n'est écrit sur la console).
         let out = unsafe { core::slice::from_raw_parts_mut(base.cast::<u32>(), pixels) };
-        let rect = menu.render(out, self.mode.stride, format).map_err(|_| ())?;
-        // Le bandeau du choix manuel, par-dessus ce que le menu vient de
-        // recopier.
-        if !self.banner.is_empty()
-            && !rect.is_empty()
-            && let Some(mut surface) =
-                Surface::new(out, self.mode.stride, self.mode.width, self.mode.height)
-        {
-            console_line(&mut surface, format, 0, self.banner);
-        }
-        Ok(rect)
+        menu.render(out, self.mode.stride, format).map_err(|_| ())
     }
 
     /// Rendu dans le tampon de Galet (en BGRX, l'ordre des pixels de
