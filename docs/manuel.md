@@ -1,4 +1,4 @@
-# Manuel de Galet (0.7.0)
+# Manuel de Galet (0.7.1)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,

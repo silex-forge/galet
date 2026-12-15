@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.7.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.7.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -581,13 +581,16 @@ contrat annoncer la fenêtre du tampon d'image et le point d'entrée
 SMBIOS, `boot: flags 0x34`).
 
 **SMBIOS** (trois scénarios, sans carte graphique) : `smbios` exige la
-chaîne entière avec le point d'entrée que QEMU publie par défaut (SMBIOS
-2.8, ancre `_SM_`) — `boot: smbios: version 2.8 (_SM_ entry point),
+chaîne entière avec le point d'entrée SMBIOS sur 32 bits, demandé à QEMU
+(`-machine smbios-entry-point-type=32`, SMBIOS 2.8, ancre `_SM_` ; le
+défaut de QEMU change d'une version à l'autre, aucun scénario n'en
+dépend) — `boot: smbios: version 2.8 (_SM_ entry point),
 handed to the kernel`, `boot: flags 0x24`, puis, du noyau, `smbios:
 version 2.8, <n> bytes of structures` et `smbios: copied for init` ;
 `smbios-3` la même avec le point d'entrée SMBIOS 3 sur 64 bits
 (`-machine smbios-entry-point-type=64`, ancre `_SM3_`) ;
-`smbios-unreadable` (`selftest-smbios-unreadable` : la carte mémoire
+`smbios-unreadable` (`selftest-smbios-unreadable`, même point d'entrée
+sur 32 bits : la carte mémoire
 donnée pour ne rien permettre) exige qu'aucun point d'entrée ne soit lu
 ni transmis (`… refused (not in firmware memory), nothing handed to the
 kernel`, `boot: flags 0x4`, et du noyau `smbios: not given by the

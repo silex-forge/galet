@@ -1910,12 +1910,14 @@ fn smbios_handed(
     }
 }
 
-/// Le point d'entrée que QEMU publie par défaut : SMBIOS 2.8, sur 32 bits.
+/// Le point d'entrée SMBIOS sur 32 bits, demandé à QEMU : son défaut
+/// change d'une version de QEMU à l'autre (32 ou 64 bits), et chaque
+/// scénario prouve un cas précis sur toute machine.
 fn smbios() -> Scenario {
     smbios_handed(
         "smbios",
         "le point d'entrée SMBIOS (_SM_) du micrologiciel est vérifié, dit et remis au noyau (drapeau 0x20), qui le lit",
-        &[],
+        &["smbios-entry-point-type=32"],
         "_SM_",
         2,
     )
@@ -1953,6 +1955,8 @@ fn smbios_unreadable() -> Scenario {
         ],
         testos: None,
         display: Display::NoGop,
+        // Le type du point d'entrée est fixé : la ligne attendue le nomme.
+        machine_flags: &["smbios-entry-point-type=32"],
         ..gfx_base(
             "smbios-unreadable",
             "point d'entrée SMBIOS hors de la mémoire lisible : non lu, rien de transmis au noyau, raison dite",
@@ -2404,6 +2408,21 @@ mod tests {
 
     fn contains(s: &str) -> Expect {
         Expect::Contains(s.to_string())
+    }
+
+    #[test]
+    fn smbios_scenarios_fix_the_entry_point_type_they_expect() {
+        // Jamais le défaut de QEMU : il dépend de sa version.
+        let flags = |name: &str| {
+            scenarios()
+                .into_iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .machine_flags
+        };
+        assert_eq!(flags("smbios"), ["smbios-entry-point-type=32"]);
+        assert_eq!(flags("smbios-unreadable"), ["smbios-entry-point-type=32"]);
+        assert_eq!(flags("smbios-3"), ["smbios-entry-point-type=64"]);
     }
 
     #[test]

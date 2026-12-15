@@ -6,6 +6,13 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.7.1 — 2026-12-15 · « Des scénarios SMBIOS qui ne dépendent plus du QEMU de la machine »
+
+- **Correctif du banc, aucun changement du chargeur.** Les scénarios `smbios` et `smbios-unreadable` attendaient le point d'entrée SMBIOS que QEMU publie par défaut, et ce défaut change d'une version de QEMU à l'autre : sur 32 bits (`_SM_`, SMBIOS 2.8) sur la machine de développement, sur 64 bits (`_SM3_`, SMBIOS 3.0) sur l'exécuteur de l'intégration continue, où les deux scénarios ont échoué alors que Galet avait fait juste (`boot: smbios: version 3.0 (_SM3_ entry point), handed to the kernel`, puis `_SM3_ entry point refused (not in firmware memory)`). Les deux demandent maintenant `-machine smbios-entry-point-type=32` ; `smbios-3` demandait déjà `=64`. Chaque scénario prouve un cas précis sur toute machine.
+- Un essai du banc exige que les trois scénarios fixent le type qu'ils attendent (écrit avec le correctif : son échec n'a pas été constaté avant).
+- README : le paragraphe des scénarios SMBIOS ne parle plus du défaut de QEMU.
+- **Non prouvé** : le correctif est joué ici avec le QEMU de la machine de développement seulement ; le passage sur l'exécuteur de l'intégration continue reste à voir en ligne.
+
 ## 0.7.0 — 2026-12-15 · « Le point d'entrée SMBIOS »
 
 - **SMBIOS remis au noyau.** Si la table de configuration de l'UEFI annonce un point d'entrée SMBIOS 3 (GUID `F2FD1544-…`, ancre `_SM3_`), sinon SMBIOS (GUID `EB9D2D31-…`, ancre `_SM_`), Galet écrit son adresse physique dans les huit octets qui suivent le `BootInfo` (`basalte_boot_info::BootInfoSmbios`) et pose le bit 5 des drapeaux (`BOOT_INFO_SMBIOS`, 0x20). Contrat de démarrage en version 11, inchangé : sans point d'entrée recevable, rien n'est transmis et rien d'autre ne change.
