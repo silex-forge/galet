@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.8.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.8.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -384,10 +384,10 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.8.0 | GRUB 2 |
+| | Galet 0.8.1 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
-| Taille | un fichier, `BOOTX64.EFI`, 294 400 octets (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
+| Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
 | Micrologiciels | UEFI x86_64 seulement | BIOS, UEFI (x86, ARM, RISC-V…), coreboot, IEEE 1275 et d'autres |
 | Systèmes démarrés | Silex (noyau Basalte, par son contrat de démarrage) ; les autres systèmes seulement en lançant leur chargeur EFI connu du micrologiciel (entrées `Boot####`) | Linux, Multiboot et Multiboot 2, les BSD, Xen, et tout autre chargeur par chaînage |
 | Systèmes de fichiers lus | aucun pilote : la partition EFI (FAT), par le micrologiciel | ext2/3/4, Btrfs, XFS, FAT, NTFS, ISO 9660, ZFS et d'autres ; LVM et RAID logiciel |
@@ -686,17 +686,22 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.4.6)
+## Limites connues (0.8.1)
 
-- **Cause du gel non prouvée.** Sur un portable réel, la 0.4.2 s'arrête
-  au pavé jaune : le micrologiciel ne revient pas de `GetMemoryMap` ou
-  d'`ExitBootServices`. Sous QEMU tout passe. La 0.4.3 retire ce qui est
-  la cause la plus probable à la lecture (les types de mémoire propres
-  au chargeur), mais rien ne le **prouve** tant que l'essai n'est pas
-  refait sur cette machine ; les petits pavés de la sortie diront, si le
-  gel demeure, lequel des deux appels ne revient pas. Le noyau n'a jamais
-  été atteint sur matériel réel : la fenêtre du tampon d'image dans ses
-  tables n'est prouvée que sous QEMU.
+- **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
+  essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y
+  démarre jusqu'au bureau, en 800 × 600. Les versions 0.7.0 (SMBIOS),
+  0.7.1 et 0.8.0 (choix du mode d'écran revu, habillage du menu, phrases
+  d'erreur) n'ont tourné que sous QEMU, avec OVMF. Tout ce que cette
+  page dit d'elles est prouvé là, ou par des essais de l'hôte, et nulle
+  part ailleurs.
+- **Le gel de la 0.4.2 ne s'est plus produit, sa cause n'est pas
+  isolée.** Sur ce portable, la 0.4.2 s'arrêtait au pavé jaune : le
+  micrologiciel ne revenait pas de `GetMemoryMap` ou
+  d'`ExitBootServices`. La 0.4.3 a retiré la cause la plus probable à la
+  lecture (les types de mémoire propres au chargeur), et le noyau y
+  démarre en entier depuis la 0.4.4 ; aucun essai n'a remis ces types
+  pour prouver que c'était bien eux.
 
 - **Journal préservé, au mieux.** La région est de la mémoire vive : elle
   ne survit ni à une coupure d'alimentation ni à un micrologiciel qui
@@ -734,15 +739,23 @@ suite et Silex démarre.
   0.10.1) : cela tient à ce qu'un tel noyau ne lit ni le bit 5 ni les
   octets qui suivent le `BootInfo`.
 
-- Rien de ce qui suit le menu n'a été vu sur un vrai PC : étapes, erreur,
-  bandeau et refus de sortie ne sont prouvés que sous QEMU (OVMF). Un
+- Sur matériel réel, seul le chemin qui réussit a été vu (menu, étapes,
+  passage au noyau, bureau) : l'écran d'erreur, le bandeau d'une panique
+  et le refus de sortie ne sont prouvés que sous QEMU (OVMF). Un
   micrologiciel qui arrête ses services au premier refus
   d'`ExitBootServices` ne laisse que le bandeau, pas la ligne de console ;
   sans tampon d'image (`PixelBltOnly`, pas de GOP), il n'y a pas de
   bandeau, seulement la console.
-- Les lignes du chargement sont en anglais sur la console du
-  micrologiciel (sa police n'a pas forcément d'accents ; `Démarrage de
-  Silex...` perd le sien si elle le refuse) ; le bandeau est en français.
+- **Deux langues à l'écran.** Le menu graphique, son habillage, la
+  première ligne (`Démarrage de Silex...`), le bandeau d'une panique,
+  les deux phrases d'une erreur de chargement et l'invite qui les suit
+  sont en français (sans accents si la console du micrologiciel ne les a
+  pas). **Le menu texte et toutes les lignes `boot:` sont en anglais**,
+  y compris le rapport de l'écran et son invite en diagnostic : ce sont
+  celles que le banc et les rapports lisent.
+- Lancer un autre système depuis le menu a échoué sur ce portable avant
+  la 0.4.3, qui en a retiré la cause la plus probable ; rien ici
+  n'établit que l'essai ait été refait depuis.
 - Après une erreur, le chargeur ne rend plus la main au micrologiciel :
   l'option de démarrage suivante n'est plus essayée d'elle-même, il faut
   la choisir dans le menu.
@@ -768,12 +781,11 @@ suite et Silex démarre.
   phrases d'erreur ne sont éprouvés que sous QEMU ; un EDID lu sur une
   autre sortie, un mode du micrologiciel plus grand que le mode retenu
   et le mode en paysage préféré ne le sont que par des essais de l'hôte.
-- Le menu lui-même (panneau, titre, entrées, compte à rebours) est
-  dessiné par `jaspe-boot` à taille fixe : sur un écran de 1 920 × 1 080
-  il reste petit, et Galet n'y change rien. L'habillage est écrit autour.
-- Le menu texte et les lignes `boot:` restent en anglais ; seules les
-  phrases d'une erreur de chargement et l'invite qui suit sont en
-  français (sans accents si la console du micrologiciel ne les a pas).
+- **Le panneau du menu a une taille fixe.** Le panneau lui-même (titre,
+  entrées, compte à rebours) est dessiné par `jaspe-boot`, large de 520
+  pixels avant agrandissement : sur un écran de 1 920 × 1 080, où
+  l'échelle reste 1, il est petit au milieu de l'écran, et Galet n'y
+  change rien. L'habillage est écrit autour, à la même échelle.
 - Les scénarios sous KVM passent `kernel-irqchip=split` à QEMU : sur
   certains hôtes, KVM ne réveille pas un processeur virtuel endormi dans
   le menu avec le contrôleur d'interruptions du noyau seul.
@@ -784,17 +796,19 @@ suite et Silex démarre.
   par la console du micrologiciel : une console redirigée par le
   micrologiciel ailleurs que sur son port série
   (`EFI_SERIAL_IO_PROTOCOL`) ne les reçoit pas.
-- Aucun mode de plus de 2 880 × 1 800 n'est choisi ; si le micrologiciel
-  n'offre rien d'autre, son mode est gardé, et un écran qui, réduit par
-  l'échelle, dépasse encore 2 048 pixels de côté a le menu texte.
+- Aucun mode de plus de 3 840 × 2 400 n'est choisi ; si le micrologiciel
+  était déjà dans un mode plus grand, ou n'offre rien d'autre, son mode
+  est gardé, et un écran qui, réduit par l'échelle, dépasse encore
+  2 048 pixels de côté a le menu texte.
 - Le menu graphique n'a pas les touches `1` à `9` du menu texte, ni de
   ligne pour les messages (lancement manqué, entrées trop grandes ou en
   trop) : ils passent par la console texte avant que le menu soit
   redessiné en entier.
-- Titre et aide du menu graphique en français seulement (ceux de
-  `jaspe-boot`) ; le menu texte reste en anglais.
-- Thème choisi à la construction seulement. Le menu graphique de 0.3.0 a
-  été vu sur un portable réel (affichage et chaînage) ; les captures
+- Le titre et l'aide du panneau sont ceux de `jaspe-boot`, fixes : son
+  aide dit « Échap : console » là où l'habillage dit « menu texte (mode
+  sûr) », et ne parle pas des flèches gauche et droite.
+- Thème choisi à la construction seulement. Le menu graphique a été vu
+  sur un portable réel sans son habillage (jusqu'à la 0.6.0) ; les captures
   comparées viennent de QEMU (OVMF, VGA standard en BGR).
 - Les scénarios graphiques démarrent une construction de test : elle ne
   diffère du chargeur de version que par les lignes `gfx: …` de la trace.

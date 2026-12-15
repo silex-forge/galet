@@ -6,6 +6,16 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.8.1 — 2026-12-15 · « Les limites, relues »
+
+- **Version documentaire : aucun code changé**, même chargeur que la 0.8.0.
+- **README, « Limites connues »** : le titre portait encore la 0.4.6 ; la section est relue contre ce que la 0.8.0 livre.
+  - Ajouté en tête : **rien n'a été essayé sur matériel réel depuis la 0.6.0** (0.7.0, 0.7.1 et 0.8.0 n'ont tourné que sous QEMU).
+  - Ajouté : **le panneau du menu a une taille fixe** (celui de `jaspe-boot`, 520 pixels de large avant agrandissement : petit en 1 920 × 1 080) ; **deux langues à l'écran** (le menu texte et toutes les lignes `boot:` sont en anglais) ; le titre et l'aide du panneau, fixes, ne disent pas la même chose que l'habillage ; le lancement d'un autre système, en échec sur le portable avant la 0.4.3, dont rien n'établit qu'il ait été réessayé.
+  - Redressé : le gel de la 0.4.2 (il ne s'est plus produit, le noyau démarre en entier sur le portable depuis la 0.4.4, la cause n'est pas isolée — la section disait encore que le noyau n'avait jamais été atteint) ; « rien de ce qui suit le menu n'a été vu sur un vrai PC » (le chemin qui réussit l'a été, pas l'erreur, la panique ni le refus de sortie) ; le plafond du mode d'écran (3 840 × 2 400, et non plus 2 880 × 1 800) ; deux lignes sur les langues fondues en une.
+- La capture de l'écran entier du README montre encore « version 0.8.0 » (le chargeur écrit sa version en haut à droite) et la taille du tableau Galet / GRUB est celle mesurée sur la 0.8.0 : ni l'une ni l'autre n'ont été refaites.
+- Vérifié : `cargo fmt --check` et clippy seulement ; ni porte complète ni scénarios rejoués, puisque aucun code ne change.
+
 ## 0.8.0 — 2026-12-15 · « La résolution de la machine, et un menu qui parle »
 
 - **Résolution native : les causes que le banc ne couvrait pas.** Sur un portable du commerce, la 0.6.0 restait en 800 × 600 sans Échap, cause non établie. Chaque cause possible a maintenant sa parade ou sa ligne :
