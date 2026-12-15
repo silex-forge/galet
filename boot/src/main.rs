@@ -30,7 +30,9 @@ use basalte_boot_info::{
 };
 use basalte_elf::{ElfError, ElfFile};
 use basalte_paging::{KernelRanges, MapError, MapFailure, Mapper};
-use galet_bootmenu::{KERNEL_VERSION_MAX, LogReport, kernel_version};
+use galet_bootmenu::{
+    BOOT_INFO_SMBIOS, KERNEL_VERSION_MAX, LogReport, Smbios, find_smbios, kernel_version,
+};
 use galet_gfx::{
     BOOT_INFO_SCREEN_MAPPED, GopFormat, MARK_CONTRACT_WRITTEN, MARK_FIRMWARE_LEFT,
     MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_TIME_READ, kernel_screen, screen_window,
@@ -285,6 +287,10 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     memory::check_stack_guard_unmapped(&mut mapper)?;
 
     let rsdp = rsdp();
+    // Le point d'entrée SMBIOS, s'il est recevable : vérifié maintenant,
+    // tant que la carte mémoire peut être lue ; dit, jamais son contenu.
+    let smbios = smbios();
+    say!("{smbios}");
     say!("boot: measuring the clock");
     let tsc_hz = handoff::measured_tsc_hz();
     let cpuid_tsc_hz = handoff::cpuid_tsc_hz();
@@ -390,6 +396,11 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
                 BOOT_INFO_SCREEN_MAPPED
             } else {
                 0
+            }
+            | if smbios.entry().is_some() {
+                BOOT_INFO_SMBIOS
+            } else {
+                0
             },
         phys_offset: PHYS_OFFSET,
         regions_ptr: handoff.regions_virt(),
@@ -408,6 +419,10 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     handoff::com1_write(
         Text::<64>::of(format_args!("boot: flags {:#x}\r\n", info.flags)).as_bytes(),
     );
+    // La suite du `BootInfo`, que le noyau ne lit qu'avec son drapeau.
+    if let Some(entry) = smbios.entry() {
+        handoff.write_smbios(entry);
+    }
     let info_virt = handoff.write_boot_info(info);
     console::mark(MARK_CONTRACT_WRITTEN);
     let last_mark = screen_window
@@ -545,6 +560,39 @@ fn rsdp() -> u64 {
             .find(|e| e.guid == ConfigTableEntry::ACPI2_GUID)
             .map_or(0, |e| e.address as u64)
     })
+}
+
+/// Point d'entrée SMBIOS à remettre au noyau : celui de la table de
+/// configuration de l'UEFI pour SMBIOS 3, sinon pour SMBIOS, s'il tient
+/// dans la mémoire que le micrologiciel garde pour ses données et s'il est
+/// bien formé (`galet_bootmenu::find_smbios`). Seul le point d'entrée est
+/// lu ; la table de structures, qui porte les numéros de série de la
+/// machine, ne l'est pas.
+fn smbios() -> Smbios {
+    let address = |guid| {
+        system::with_config_table(|table| {
+            table
+                .iter()
+                .find(|e| e.guid == guid)
+                .map(|e| e.address as u64)
+        })
+    };
+    find_smbios(
+        address(ConfigTableEntry::SMBIOS3_GUID),
+        address(ConfigTableEntry::SMBIOS_GUID),
+        memory::in_firmware_data,
+        |start, buf| {
+            // SAFETY: `find_smbios` ne lit qu'une plage que
+            // `in_firmware_data` vient de permettre : `buf.len()` octets
+            // d'un seul descripteur de la carte mémoire, de la mémoire que
+            // le micrologiciel garde pour ses données et projette à
+            // l'identique tant que ses services de démarrage sont là ;
+            // lecture seule, vers un tampon du chargeur.
+            unsafe {
+                core::ptr::copy_nonoverlapping(start as *const u8, buf.as_mut_ptr(), buf.len());
+            }
+        },
+    )
 }
 
 /// Aucun chemin du chargeur ne panique volontairement. Si cela arrive

@@ -20,6 +20,7 @@ mod menu;
 mod owned;
 mod preserved;
 mod render;
+mod smbios;
 // Aide aux tests : hors de la crate compilée pour le chargeur, mais
 // toujours présente pour les tests de la crate elle-même.
 #[cfg(any(test, feature = "testos"))]
@@ -58,6 +59,10 @@ pub use owned::{Owned, Pieces, split_owned};
 pub use preserved::{
     DMESG_OLD_PATH, DMESG_PATH, EFI_CONVENTIONAL_MEMORY, LOG_FLOOR, LogReport, SELFTEST_LOG,
     log_address,
+};
+pub use smbios::{
+    BOOT_INFO_SMBIOS, BOOT_INFO_SMBIOS_BYTES, Smbios, SmbiosAnchor, SmbiosEntry, SmbiosRefusal,
+    find_smbios,
 };
 pub use render::{
     COUNTDOWN_PREFIX, MENU_TITLE, ascii_to_utf16le, boot_variable_name, render_countdown,

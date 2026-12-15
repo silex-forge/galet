@@ -1015,6 +1015,8 @@ fn listed_scenarios() -> Vec<Scenario> {
         gfx_no_memory(),
         diagnostic(),
         silex_alone(),
+        smbios(),
+        smbios_unreadable(),
         dmesg_recovered(),
         dmesg_rotated(),
         dmesg_corrupt(),
@@ -1733,7 +1735,7 @@ fn handoff_marks() -> Scenario {
             contains("boot: leaving the firmware, starting the kernel"),
             contains("descriptors, 0 of a custom type"),
             contains("gfx: firmware left at attempt 1"),
-            contains("boot: flags 0x14"),
+            contains("boot: flags 0x34"),
         ],
         exit_code: None,
         forbids: vec![
@@ -1744,7 +1746,7 @@ fn handoff_marks() -> Scenario {
         ],
         testos: None,
         input: vec![
-            shot_input("boot: flags 0x14", "handoff-marks", "jalons")
+            shot_input("boot: flags 0x34", "handoff-marks", "jalons")
                 .after_waiting(Duration::from_millis(300)),
         ],
         shots: vec![Shot {
@@ -1800,7 +1802,8 @@ fn gfx_no_memory() -> Scenario {
 }
 
 /// La dernière entrée du menu démarre Silex avec le drapeau de diagnostic
-/// (bit 3 des drapeaux du `BootInfo`, avec l'heure UTC : `0xc`).
+/// (bit 3 des drapeaux du `BootInfo`, avec l'heure UTC et le point d'entrée
+/// SMBIOS d'OVMF : `0x2c`).
 fn diagnostic() -> Scenario {
     Scenario {
         expects: vec![
@@ -1808,7 +1811,7 @@ fn diagnostic() -> Scenario {
             contains(&TESTOS_ENTRY),
             contains(&format!("  3. {DIAGNOSTIC_LABEL}")),
             contains("boot: diagnostic boot: "),
-            contains("boot: flags 0xc"),
+            contains("boot: flags 0x2c"),
             contains("init: all checks passed"),
         ],
         forbids: vec!["boot: error", testos::STARTED],
@@ -1824,15 +1827,15 @@ fn diagnostic() -> Scenario {
 }
 
 /// Silex seul : le menu est quand même montré (Silex, diagnostic), et le
-/// compte à rebours démarre Silex sans le drapeau de diagnostic (`0x4` :
-/// l'heure UTC seule).
+/// compte à rebours démarre Silex sans le drapeau de diagnostic (`0x24` :
+/// l'heure UTC et le point d'entrée SMBIOS d'OVMF).
 fn silex_alone() -> Scenario {
     Scenario {
         expects: vec![
             contains(MENU_TITLE),
             contains(&format!("  2. {DIAGNOSTIC_LABEL}")),
             contains(&countdown_line(1)),
-            contains("boot: flags 0x4"),
+            contains("boot: flags 0x24"),
             contains("init: all checks passed"),
         ],
         forbids: vec!["boot: error", "boot: diagnostic boot"],
@@ -1843,6 +1846,59 @@ fn silex_alone() -> Scenario {
             "silex-alone",
             "sans autre système, le menu propose Silex et son diagnostic ; le compte à rebours démarre Silex",
             &["test-build"],
+        )
+    }
+}
+
+/// SMBIOS : OVMF publie un point d'entrée SMBIOS 3 ; le chargeur le
+/// vérifie, le dit (sans rien de ce que les tables contiennent), pose le
+/// drapeau `BOOT_INFO_SMBIOS` (`0x24` avec l'heure UTC) et écrit l'adresse
+/// après le `BootInfo`. Le noyau épinglé, plus ancien que ce drapeau,
+/// démarre comme avant.
+fn smbios() -> Scenario {
+    Scenario {
+        expects: vec![
+            Expect::AllOf(vec![
+                "boot: smbios: version 3.".to_string(),
+                " (_SM3_ entry point), handed to the kernel".to_string(),
+            ]),
+            contains("boot: flags 0x24"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", "boot: panic", "entry point refused"],
+        testos: None,
+        display: Display::NoGop,
+        ..gfx_base(
+            "smbios",
+            "le point d'entrée SMBIOS 3 d'OVMF est vérifié, dit et remis au noyau (drapeau 0x20), qui démarre",
+            &["test-build"],
+        )
+    }
+}
+
+/// Point d'entrée SMBIOS hors de la mémoire que la carte dit lisible
+/// (`selftest-smbios-unreadable`) : il n'est pas lu, rien n'est transmis
+/// (`0x4` : l'heure UTC seule), la ligne dit pourquoi, Silex démarre.
+fn smbios_unreadable() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(
+                "boot: smbios: _SM3_ entry point refused (not in firmware memory), nothing handed to the kernel",
+            ),
+            contains("boot: flags 0x4"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            "boot: error",
+            "boot: panic",
+            "boot: flags 0x24",
+        ],
+        testos: None,
+        display: Display::NoGop,
+        ..gfx_base(
+            "smbios-unreadable",
+            "point d'entrée SMBIOS hors de la mémoire lisible : non lu, rien de transmis au noyau, raison dite",
+            &["selftest-smbios-unreadable"],
         )
     }
 }
@@ -2413,10 +2469,10 @@ mod tests {
         let diagnostic = named("diagnostic");
         assert_eq!(diagnostic.input, [Input::on(DIAGNOSTIC_LABEL, "3")]);
         let out = "Silex boot menu\n> 1. Silex 0.6.0\n  2. Silex test OS\n  3. Silex - diagnostic\n\
-                   boot: diagnostic boot: on\nboot: flags 0xc\ninit: all checks passed\n";
+                   boot: diagnostic boot: on\nboot: flags 0x2c\ninit: all checks passed\n";
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         assert!(verdict(&diagnostic, out, &ok, &[]).is_ok());
-        let plain = out.replace("flags 0xc", "flags 0x4");
+        let plain = out.replace("flags 0x2c", "flags 0x24");
         assert!(verdict(&diagnostic, &plain, &ok, &[]).is_err());
         let alone = named("silex-alone");
         assert!(alone.testos.is_none());
@@ -2663,6 +2719,8 @@ mod tests {
                 "gfx-no-memory",
                 "diagnostic",
                 "silex-alone",
+                "smbios",
+                "smbios-unreadable",
                 "dmesg-recovered",
                 "dmesg-rotated",
                 "dmesg-corrupt",
@@ -3078,7 +3136,8 @@ mod tests {
                 "mode-edid" => &["selftest-edid"],
                 "mode-refused" | "mode-step-refused" => &["selftest-setmode-refused"],
                 "mode-report" | "mode-step" | "mode-two-cards" => &["test-build"],
-                "diagnostic" | "silex-alone" => &["test-build"],
+                "diagnostic" | "silex-alone" | "smbios" => &["test-build"],
+                "smbios-unreadable" => &["selftest-smbios-unreadable"],
                 "gfx-no-memory" => &["selftest-gfx-no-memory"],
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],
                 "dmesg-corrupt" => &["selftest-dmesg-corrupt"],
