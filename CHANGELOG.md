@@ -6,6 +6,20 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.11.0 — 2026-12-23 · « CI, xtask, découpage, documentation : le lot 4 de l'audit »
+
+Dernier des quatre lots de l'audit de la 0.8.1.
+
+- **Taille mesurée par symbole** (version compilée avec ses symboles, hors du dépôt) : 193 338 octets de code en 662 fonctions — Galet 60 960 (dont `main`, tout le démarrage incorporé, 36 080), `galet-gfx` 10 440, `galet-bootmenu` 6 700, `galet-heap` 787 ; Jaspe 76 679 (`jaspe-ui`, `jaspe-layout`, `jaspe-boot`…), `uefi` 8 963, `core::fmt` 8 882, Basalte 6 541. Deux pistes de l'audit sont déjà acquises : `open_protocol` n'a que deux copies en version (277 octets, les autres incorporées), et aucune chaîne de `trace!` n'y reste (`cfg!` les retire déjà). Ce qui reste à gagner sans toucher au plafond est surtout chez Jaspe, hors de ce dépôt.
+- **Variantes d'essai compilées** : `clippy-boot-all` et `clippy-testos-all` passent clippy sur toutes les fonctionnalités ensemble, dont `selftest-high-framebuffer` et `selftest-reserved-framebuffer` que seule la suite de Basalte compilait ; `no-c` lit l'arbre de toutes les variantes (`--all-features`).
+- **CI** : trois machines en même temps (lints ; suite QEMU et `dist` ; scénario lent seul), sysroot de Miri en cache, caches repris du dernier verrou (`restore-keys`), `qemu-test-tcg` sauté quand `qemu-test` a déjà tourné sans KVM. Non prouvé : le fichier n'a pas tourné sur GitHub (aucun push) ; seul le test qui compare ses étapes à `check` le vérifie, et l'analyse YAML.
+- **xtask** : ELF synthétique de 208 octets pour les essais des en-têtes (plus de clone ni de compilation de Basalte dans `test-host`) ; `differences` compte toute l'image quand les tailles diffèrent (essai rouge d'abord : 0 différence avant) ; `fatimg::read` ouvre l'image en lecture seule (essai rouge : une image en lecture seule était refusée) ; `cargo xtask bump` change aussi le tableau Galet / GRUB et « Limites connues » du README, le titre et le tableau du manuel (essai rouge) ; `Default` pour `Scenario` (203 lignes de valeurs par défaut retirées, scénarios relus identiques champ par champ) ; `memory_mib` et `cpu_flags`, hérités de Basalte et jamais variés, retirés ; commentaires de documentation rattachés à leur fonction (`dist`, `monitor`, `ADVICE`) ; restes d'un essai de `render.rs` retirés.
+- **Chargeur** : codes des raisons de l'écran par `match` exhaustif (`Why::code`, `TextReason::code` et leurs inverses, dans `galet-gfx`, essais) au lieu de tables où une raison nouvelle prenait le code 0 ; une seule ouverture `GetProtocol` (`shared::open`) pour les six qui restaient ; une seule règle de bornes du tampon (`pixels_needed`, essai) ; `boot` coupé en deux, la seconde moitié (`leave_and_enter`) ne commence qu'avec tout ce qui a été vérifié (`Ready`) ; `gfx.rs` découpé en `gfx/` (`heads`, `state`, `choice`, `report`, la session dans `mod.rs`), contenu identique ligne pour ligne.
+- **Documentation** : le manuel ne dit plus que Galet ne change jamais de mode ; tailles du README et du manuel à jour ; `no-c` et les deux nouvelles étapes dans la ligne de `cargo xtask check`.
+- **Écarté, avec raison** : le regroupement des variantes LTO (37 compilations, 93 à 130 s à froid sous charge 11 à 15, 3 s à chaud) — lire les fautes d'essai sur l'ESP au lieu de les compiler mettrait le code des 22 fautes dans chaque construction d'essai et changerait le moment où chacune agit ; à faire seul, avec sa propre preuve. Les `String::leak` de xtask (quelques chaînes construites une fois par exécution) restent : un `Cow` traverserait `Expect`, `Input` et `Step` sans rien gagner. Le champ `serial` de `Scenario` reste : il n'est pas mort, l'ordonnanceur le lit et l'essaie.
+- **Taille de `BOOTX64.EFI`** : 300 032 octets avant, 301 056 après (plafond 327 680, marge 26 624).
+- 60 scénarios, 59 lancés par `cargo xtask test`, 37 variantes compilées.
+
 ## 0.10.0 — 2026-12-23 · « Performance et confort : le lot 3 de l'audit »
 
 Troisième des quatre lots de l'audit de la 0.8.1 : lectures, allocations, minuterie, port série, libellés.

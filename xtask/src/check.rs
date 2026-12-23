@@ -146,18 +146,13 @@ fn cargo_args(command: &[&str], target_dir: &Path, rest: &[&str]) -> Vec<String>
     args
 }
 
-/// `cargo clippy --locked --target-dir <dir> -p <package> --target <target>
-/// -- -D warnings`.
-fn clippy_target(name: &'static str, package: &str, target: &str, target_dir: &Path) -> Step {
-    plain_step(
-        name,
-        cargo_args(
-            &["clippy"],
-            target_dir,
-            &["-p", package, "--target", target, "--", "-D", "warnings"],
-        ),
-    )
-    .expecting(Expect::Finished)
+/// `cargo clippy --locked --target-dir <dir> -p <package> --target
+/// x86_64-unknown-uefi <extra> -- -D warnings`.
+fn clippy_target(name: &'static str, package: &str, extra: &[&str], target_dir: &Path) -> Step {
+    let mut args = vec!["-p", package, "--target", "x86_64-unknown-uefi"];
+    args.extend(extra);
+    args.extend(["--", "-D", "warnings"]);
+    plain_step(name, cargo_args(&["clippy"], target_dir, &args)).expecting(Expect::Finished)
 }
 
 /// Étape lancée sans condition sur ce qui existe dans le dépôt, sans
@@ -249,18 +244,16 @@ pub fn steps(lib_dirs: &[String], target_dir: &Path) -> Vec<Step> {
         .expecting(Expect::Lines(crate::build::NO_C_LINES)),
     ];
     steps.extend(miri_steps(&libs, target_dir));
-    steps.push(clippy_target(
-        "clippy-boot",
-        crate::build::BOOT,
-        "x86_64-unknown-uefi",
-        target_dir,
-    ));
-    steps.push(clippy_target(
-        "clippy-testos",
-        crate::build::TESTOS,
-        "x86_64-unknown-uefi",
-        target_dir,
-    ));
+    // Chaque cible deux fois : la variante de version, puis toutes les
+    // variantes d'essai ensemble (`-all`), dont celles que seule la suite de
+    // Basalte compile (audit 6.2.1).
+    for (name, all, package) in [
+        ("clippy-boot", "clippy-boot-all", crate::build::BOOT),
+        ("clippy-testos", "clippy-testos-all", crate::build::TESTOS),
+    ] {
+        steps.push(clippy_target(name, package, &[], target_dir));
+        steps.push(clippy_target(all, package, &["--all-features"], target_dir));
+    }
     // Taille du chargeur de version, plafonnée (`build::LOADER_MAX_BYTES`).
     steps.push(
         plain_step(
@@ -775,7 +768,9 @@ mod tests {
                     "test-host",
                     "no-c",
                     "clippy-boot",
+                    "clippy-boot-all",
                     "clippy-testos",
+                    "clippy-testos-all",
                     "size-boot",
                     "qemu-test",
                     "qemu-test-tcg"
@@ -1042,6 +1037,21 @@ mod tests {
         assert!(failure.as_deref().unwrap().contains("lancement impossible"));
     }
 
+    /// Audit 6.2.1 : les variantes d'essai que la suite ne compile pas
+    /// (banc de Basalte) sont compilées ensemble par clippy.
+    #[test]
+    fn the_targets_are_also_linted_with_every_feature() {
+        for s in steps(&[], Path::new("/w/target")) {
+            let args = s.args.join(" ");
+            assert_eq!(
+                args.contains("--all-features"),
+                s.name.ends_with("-all"),
+                "{}: {args}",
+                s.name
+            );
+        }
+    }
+
     #[test]
     fn check_runs_fmt_clippy_tests_then_miri_in_order() {
         let names: Vec<_> = steps(&[], Path::new("/w/target"))
@@ -1057,7 +1067,9 @@ mod tests {
                 "no-c",
                 "miri",
                 "clippy-boot",
+                "clippy-boot-all",
                 "clippy-testos",
+                "clippy-testos-all",
                 "size-boot",
                 "qemu-test",
                 "qemu-test-tcg"

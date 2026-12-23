@@ -33,10 +33,10 @@ impl<'a> Surface<'a> {
     /// la largeur, tampon trop court, produit qui déborde).
     #[must_use]
     pub fn new(pixels: &'a mut [u32], stride: usize, width: usize, height: usize) -> Option<Self> {
-        if width == 0 || height == 0 || stride < width {
+        if width == 0 || height == 0 {
             return None;
         }
-        let needed = stride.checked_mul(height - 1)?.checked_add(width)?;
+        let needed = crate::output::pixels_needed(stride, width, height)?;
         (pixels.len() >= needed).then_some(Self {
             pixels,
             stride,

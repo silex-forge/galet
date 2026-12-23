@@ -478,6 +478,41 @@ pub fn step_mode(
 }
 
 impl Why {
+    /// Code d'un octet de la raison, pour un statique atomique du
+    /// chargeur ; 0 : le mode du micrologiciel au menu texte. Le `match`
+    /// exhaustif oblige à coder toute nouvelle raison.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Firmware(Kept::Text) => 0,
+            Self::Firmware(Kept::NoMode) => 1,
+            Self::Firmware(Kept::Refused) => 2,
+            Self::Firmware(Kept::Unusable) => 3,
+            Self::Panel => 4,
+            Self::Largest => 5,
+            Self::Fitting => 6,
+            Self::Manual => 7,
+            Self::Firmware(Kept::Larger) => 8,
+        }
+    }
+
+    /// Raison de code `code` ([`Self::code`]) ; `None` : aucun.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Firmware(Kept::Text),
+            1 => Self::Firmware(Kept::NoMode),
+            2 => Self::Firmware(Kept::Refused),
+            3 => Self::Firmware(Kept::Unusable),
+            4 => Self::Panel,
+            5 => Self::Largest,
+            6 => Self::Fitting,
+            7 => Self::Manual,
+            8 => Self::Firmware(Kept::Larger),
+            _ => return None,
+        })
+    }
+
     /// Raison écrite sur la ligne `boot: screen:`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -576,6 +611,19 @@ mod tests {
 
     use super::*;
     use std::vec::Vec;
+
+    /// Audit 6.3 : chaque raison a son code d'un octet, relu à l'identique ;
+    /// le code 0 est le mode du micrologiciel au menu texte (valeur des
+    /// statiques au démarrage du chargeur).
+    #[test]
+    fn each_reason_has_its_own_code_read_back_unchanged() {
+        let decoded: Vec<Why> = (0..=u8::MAX).filter_map(Why::from_code).collect();
+        assert_eq!(decoded.len(), 9);
+        for why in &decoded {
+            assert_eq!(Why::from_code(why.code()), Some(*why));
+        }
+        assert_eq!(Why::from_code(0), Some(Why::Firmware(Kept::Text)));
+    }
 
     const fn bgr(width: usize, height: usize) -> Candidate {
         Candidate {

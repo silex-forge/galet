@@ -292,10 +292,7 @@ impl GfxMenu {
             return Ok(rect);
         }
         let (width, height) = self.screen;
-        let need = stride
-            .checked_mul(height.saturating_sub(1))
-            .and_then(|n| n.checked_add(width));
-        if stride < width || need.is_none_or(|n| out.len() < n) {
+        if crate::output::pixels_needed(stride, width, height).is_none_or(|n| out.len() < n) {
             return Err(BootError::Buffer);
         }
         let small = (width / self.scale, height / self.scale);

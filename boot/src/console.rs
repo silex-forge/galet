@@ -19,7 +19,7 @@ use galet_gfx::{
 };
 
 use crate::handoff::KernelMark;
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::boot;
 use uefi::proto::console::serial::Serial;
 use uefi::proto::console::text::{Color, Output};
 
@@ -144,19 +144,7 @@ fn serial_write(parts: &[&[u8]]) {
     let Ok(handle) = boot::get_handle_for_protocol::<Serial>() else {
         return;
     };
-    // SAFETY: ouverture non exclusive (`GetProtocol`), sans déconnecter le
-    // terminal que le micrologiciel a posé sur ce port ; le protocole est
-    // refermé avant de revenir.
-    let serial = unsafe {
-        boot::open_protocol::<Serial>(
-            OpenProtocolParams {
-                handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    };
+    let serial = crate::shared::open::<Serial>(handle);
     if let Ok(mut serial) = serial {
         for part in parts {
             if serial.write_exact(part).is_err() {

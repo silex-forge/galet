@@ -208,8 +208,6 @@ fn qemu_command(
         .kvm(kvm_enabled(settings))
         .reboots(machine.reboots)
         .esp_image(esp.is_file())
-        .memory_mib(machine.memory_mib)
-        .cpu_flags(machine.cpu_flags)
         .machine_flags(machine.machine_flags)
         .monitor(monitor);
     let mut cmd = check::root_command("qemu-system-x86_64");
@@ -217,13 +215,11 @@ fn qemu_command(
     cmd
 }
 
-/// Machine virtuelle d'une exécution : mémoire, propriétés du processeur,
-/// carte graphique.
+/// Machine virtuelle d'une exécution : redémarrage, propriétés de la
+/// machine, carte graphique.
 #[derive(Debug, Clone, Copy)]
 struct Machine {
     reboots: bool,
-    memory_mib: u32,
-    cpu_flags: &'static [&'static str],
     machine_flags: &'static [&'static str],
     display: Display,
 }
@@ -233,8 +229,6 @@ impl Machine {
     fn of(scenario: &Scenario, display: Display) -> Self {
         Self {
             reboots: scenario.reboots,
-            memory_mib: scenario.memory_mib,
-            cpu_flags: scenario.cpu_flags,
             machine_flags: scenario.machine_flags,
             display,
         }
@@ -278,8 +272,6 @@ fn run_window() -> io::Result<()> {
         false,
         Machine {
             reboots: false,
-            memory_mib: qemu::MEMORY_MIB,
-            cpu_flags: &[],
             machine_flags: &[],
             display: Display::Vga,
         },
@@ -710,16 +702,6 @@ fn jobs_line(scenarios: usize, jobs: usize, slow: usize) -> String {
     )
 }
 
-/// `dist` : le chargeur à distribuer, `target/dist/galet-<version>/BOOTX64.EFI`.
-///
-/// Compilé ici même, sans fonctionnalité, juste avant la copie : son
-/// artefact est celui du dossier des constructions simples, qu'aucune
-/// variante n'écrit (`build::variant_target_dir`). Refusé s'il nomme un
-/// chemin de cette machine (`build::verify_anonymous`) ou porte la marque
-/// d'une construction de test (`build::verify_not_test_build`). Un arbre
-/// de travail qui diffère de `HEAD` (fichier suivi modifié, ou nouveau
-/// fichier non ignoré) est refusé avant toute construction
-/// (`refuse_dirty_tree`) : même commit, même chargeur.
 /// `size` : compile le chargeur de version (sans fonctionnalité de test,
 /// comme `dist`, mais sur un arbre quelconque), affiche sa taille et
 /// échoue au-delà de [`build::LOADER_MAX_BYTES`].
@@ -744,6 +726,16 @@ fn no_c() -> io::Result<()> {
     Ok(())
 }
 
+/// `dist` : le chargeur à distribuer, `target/dist/galet-<version>/BOOTX64.EFI`.
+///
+/// Compilé ici même, sans fonctionnalité, juste avant la copie : son
+/// artefact est celui du dossier des constructions simples, qu'aucune
+/// variante n'écrit (`build::variant_target_dir`). Refusé s'il nomme un
+/// chemin de cette machine (`build::verify_anonymous`) ou porte la marque
+/// d'une construction de test (`build::verify_not_test_build`). Un arbre
+/// de travail qui diffère de `HEAD` (fichier suivi modifié, ou nouveau
+/// fichier non ignoré) est refusé avant toute construction
+/// (`refuse_dirty_tree`) : même commit, même chargeur.
 fn dist() -> io::Result<()> {
     let root = check::workspace_root();
     refuse_dirty_tree(&root).map_err(|err| io::Error::other(format!("chargeur refusé : {err}")))?;
@@ -1298,8 +1290,6 @@ mod tests {
             false,
             Machine {
                 reboots: false,
-                memory_mib: 512,
-                cpu_flags: &[],
                 machine_flags: &[],
                 display: Display::NoGop,
             },
@@ -1312,7 +1302,7 @@ mod tests {
             "{cmd:?}"
         );
         assert!(cmd.get_args().any(|a| a == "max,la57=off"), "{cmd:?}");
-        assert!(cmd.get_args().any(|a| a == "512M"), "{cmd:?}");
+        assert!(cmd.get_args().any(|a| a == "256M"), "{cmd:?}");
         assert_eq!(
             cmd.get_current_dir(),
             Some(check::workspace_root().as_path())

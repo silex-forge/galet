@@ -130,6 +130,11 @@ pub fn expected(
 
 /// Pixels qui diffèrent, et le premier (x, y).
 pub fn differences(actual: &Image, expected: &Image) -> (usize, Option<(usize, usize)>) {
+    if (actual.width, actual.height) != (expected.width, expected.height) {
+        // Tailles différentes : aucun pixel ne se compare, tous diffèrent.
+        let count = actual.pixels.len().max(expected.pixels.len());
+        return (count, (count > 0).then_some((0, 0)));
+    }
     let mut first = None;
     let mut count = 0;
     for (i, (a, e)) in actual.pixels.iter().zip(&expected.pixels).enumerate() {
@@ -386,6 +391,24 @@ mod tests {
         other.pixels[4] = 9;
         other.pixels[5] = 9;
         assert_eq!(differences(&image, &other), (2, Some((1, 1))));
+    }
+
+    /// Audit 6.2.5 : deux images de tailles différentes diffèrent toutes,
+    /// même si les pixels communs sont égaux (`zip` s'arrêtait au plus court).
+    #[test]
+    fn images_of_different_sizes_differ_everywhere() {
+        let small = Image {
+            width: 2,
+            height: 1,
+            pixels: vec![1, 2],
+        };
+        let large = Image {
+            width: 2,
+            height: 2,
+            pixels: vec![1, 2, 3, 4],
+        };
+        assert_eq!(differences(&small, &large), (4, Some((0, 0))));
+        assert_eq!(differences(&large, &small), (4, Some((0, 0))));
     }
 
     #[test]

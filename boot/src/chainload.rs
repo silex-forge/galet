@@ -8,7 +8,7 @@ use galet_bootmenu::{
     MediaKind, PartitionSearch, expand_file_only, expand_with_first, find_partition,
     in_expansion_order, is_file_only, is_short_form, launch, load_connecting_once, load_from_first,
 };
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol, SearchType};
+use uefi::boot::{self, ScopedProtocol, SearchType};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
@@ -181,19 +181,7 @@ fn load_file_only_once(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handl
 /// Support du volume `handle` : amovible ou fixe selon son périphérique
 /// bloc (`RemovableMedia`), ou sans périphérique bloc.
 fn media_kind(handle: Handle) -> MediaKind {
-    // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes qui
-    // utilisent ce protocole ne sont pas déconnectés ; seul le support est
-    // lu, pendant que le protocole est ouvert.
-    let block_io = unsafe {
-        boot::open_protocol::<BlockIO>(
-            OpenProtocolParams {
-                handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    };
+    let block_io = crate::shared::open::<BlockIO>(handle);
     match block_io {
         Ok(block_io) if block_io.media().is_removable_media() => MediaKind::Removable,
         Ok(_) => MediaKind::Fixed,
@@ -297,21 +285,9 @@ impl AsRef<[u8]> for VolumePath {
 
 /// Chemin matériel du volume `handle` ; `None` s'il n'en a pas.
 fn volume_path(handle: Handle) -> Option<VolumePath> {
-    // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes qui
-    // utilisent ce protocole ne sont pas déconnectés ; il n'est que lu,
-    // pendant que le `VolumePath` existe.
-    unsafe {
-        boot::open_protocol::<DevicePath>(
-            OpenProtocolParams {
-                handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    }
-    .ok()
-    .map(VolumePath)
+    crate::shared::open::<DevicePath>(handle)
+        .ok()
+        .map(VolumePath)
 }
 
 /// Connecte récursivement les pilotes de chaque poignée, comme le

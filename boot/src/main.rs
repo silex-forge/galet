@@ -384,6 +384,63 @@ fn boot(diagnostic: bool, kernel: Option<load::KernelFile>) -> Result<Infallible
     } else {
         PHYS_OFFSET + image_phys
     };
+    leave_and_enter(Ready {
+        diagnostic,
+        framebuffer,
+        screen_window,
+        physical_memory,
+        handoff,
+        final_map,
+        root,
+        entry,
+        rsdp,
+        smbios,
+        tsc_hz,
+        cpuid_tsc_hz,
+        boot_image,
+        boot_image_len,
+    })
+}
+
+/// Tout ce que la seconde moitié du démarrage passe au noyau, décidé et
+/// vérifié pendant que les services de démarrage étaient là (audit 6.3).
+struct Ready {
+    diagnostic: bool,
+    framebuffer: FramebufferInfo,
+    screen_window: Option<galet_gfx::ScreenWindow>,
+    physical_memory: basalte_paging::PhysicalMemory,
+    handoff: memory::HandoffArea,
+    final_map: memory::FinalMap,
+    root: basalte_paging::PhysAddr,
+    entry: u64,
+    rsdp: u64,
+    smbios: Smbios,
+    tsc_hz: u64,
+    cpuid_tsc_hz: u64,
+    boot_image: u64,
+    boot_image_len: u64,
+}
+
+/// Seconde moitié du démarrage : sortie des services de démarrage, carte
+/// finale, `BootInfo` et saut dans le noyau. Plus rien ne peut échouer en
+/// rendant la main au micrologiciel.
+fn leave_and_enter(ready: Ready) -> ! {
+    let Ready {
+        diagnostic,
+        framebuffer,
+        screen_window,
+        physical_memory,
+        handoff,
+        final_map,
+        root,
+        entry,
+        rsdp,
+        smbios,
+        tsc_hz,
+        cpuid_tsc_hz,
+        boot_image,
+        boot_image_len,
+    } = ready;
     // Dernière ligne écrite par la console : elle reste à l'écran après
     // la sortie. Sans bandeau rouge au-dessus d'elle, le saut a eu lieu,
     // et ce qui suit à l'écran est écrit par le noyau.

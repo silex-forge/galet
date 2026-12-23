@@ -551,25 +551,33 @@ pub fn verify_no_c(target: Option<&str>, tree: &str) -> Result<String, String> {
     }
 }
 
-/// `cargo tree` de tout l'espace de travail, dépendances normales, de
-/// construction et de développement, pour `target` (`None` : l'hôte),
-/// verrou figé.
-pub fn dependency_tree(target: Option<&str>) -> io::Result<String> {
-    let mut cmd = root_command("cargo");
-    cmd.args([
+/// Arguments de `cargo tree` pour [`dependency_tree`] : toutes les
+/// variantes (`--all-features`), pour `target` s'il est donné.
+fn tree_args(target: Option<&str>) -> Vec<&str> {
+    let mut args = vec![
         "tree",
         "--locked",
         "--workspace",
+        "--all-features",
         "-e",
         "normal,build,dev",
         "--prefix",
         "none",
         "--format",
         "{p}",
-    ]);
+    ];
     if let Some(target) = target {
-        cmd.args(["--target", target]);
+        args.extend(["--target", target]);
     }
+    args
+}
+
+/// `cargo tree` de tout l'espace de travail, dépendances normales, de
+/// construction et de développement, pour `target` (`None` : l'hôte),
+/// verrou figé.
+pub fn dependency_tree(target: Option<&str>) -> io::Result<String> {
+    let mut cmd = root_command("cargo");
+    cmd.args(tree_args(target));
     let out = cmd.stderr(Stdio::inherit()).output()?;
     if !out.status.success() {
         return Err(io::Error::other(format!(
@@ -1080,6 +1088,19 @@ mod tests {
         );
     }
 
+    /// Audit 6.2.1 : l'arbre lu par `no-c` est celui de toutes les
+    /// variantes (`--all-features`), pas seulement de celle par défaut.
+    #[test]
+    fn the_tree_checked_for_c_holds_every_feature() {
+        let args = tree_args(Some("x86_64-unknown-uefi"));
+        assert!(args.contains(&"--all-features"), "{args:?}");
+        assert!(
+            args.ends_with(&["--target", "x86_64-unknown-uefi"]),
+            "{args:?}"
+        );
+        assert!(!tree_args(None).contains(&"--target"));
+    }
+
     #[test]
     fn the_no_c_lines_name_each_target() {
         assert_eq!(NO_C_TARGETS.len(), NO_C_LINES.len());
@@ -1456,10 +1477,59 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// Clone et compile le noyau de Basalte : lent la première fois.
+    /// ELF de 208 octets : deux segments `PT_LOAD` de 16 octets dans la
+    /// moitié haute, code (R+X, point d'entrée) puis données (R+W). Les
+    /// essais des en-têtes s'en servent au lieu de cloner et compiler le
+    /// noyau de Basalte (audit 6.2.2) ; les scénarios QEMU gardent le vrai.
+    fn synthetic_kernel() -> Vec<u8> {
+        let base = basalte_boot_info::KERNEL_BASE;
+        let mut elf = vec![0u8; 64 + 2 * 56 + 32];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64 bits
+        elf[5] = 1; // petit-boutiste
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[24..32].copy_from_slice(&base.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+        for (i, (flags, offset, vaddr)) in [(5u32, 176u64, base), (6, 192, base + 0x1000)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 64 + i * 56;
+            let header = &mut elf[at..at + 56];
+            header[..4].copy_from_slice(&PT_LOAD.to_le_bytes());
+            header[4..8].copy_from_slice(&flags.to_le_bytes());
+            header[8..16].copy_from_slice(&offset.to_le_bytes());
+            header[16..24].copy_from_slice(&vaddr.to_le_bytes());
+            header[24..32].copy_from_slice(&vaddr.to_le_bytes());
+            header[32..40].copy_from_slice(&16u64.to_le_bytes());
+            header[40..48].copy_from_slice(&16u64.to_le_bytes());
+            header[48..56].copy_from_slice(&0x1000u64.to_le_bytes());
+        }
+        for (i, byte) in elf[176..].iter_mut().enumerate() {
+            *byte = i as u8 + 1;
+        }
+        elf
+    }
+
+    #[test]
+    fn the_synthetic_kernel_is_a_kernel_with_two_segments() {
+        let elf = synthetic_kernel();
+        let parsed = basalte_elf::ElfFile::parse(&elf).unwrap();
+        let segments: Vec<_> = parsed.segments().collect();
+        assert_eq!(segments.len(), 2);
+        assert!(segments[0].flags.execute && !segments[0].flags.write);
+        assert!(segments[1].flags.write && !segments[1].flags.execute);
+    }
+
     #[test]
     fn lower_half_image_moves_only_the_last_load_segment() {
-        let built = basalte_kernel(false).unwrap().kernel;
+        let built = synthetic_kernel();
         let moved = kernel_bytes(KernelImage::LowerHalfSegment, &built).unwrap();
         let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
             .unwrap()
@@ -1474,10 +1544,9 @@ mod tests {
         assert_eq!(others, &before[..before.len() - 1]);
     }
 
-    /// Clone et compile le noyau de Basalte : lent la première fois.
     #[test]
     fn writable_executable_image_adds_execute_to_the_last_load_segment_only() {
-        let built = basalte_kernel(false).unwrap().kernel;
+        let built = synthetic_kernel();
         let patched = kernel_bytes(KernelImage::WritableExecutableSegment, &built).unwrap();
         let before: Vec<_> = basalte_elf::ElfFile::parse(&built)
             .unwrap()

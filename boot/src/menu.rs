@@ -20,9 +20,7 @@ use galet_bootmenu::{
     render_menu,
 };
 use galet_gfx::{DIAGNOSTIC_LABEL, SILEX_LABEL_MAX, TIMEOUT_SECONDS, silex_label};
-use uefi::boot::{
-    self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
-};
+use uefi::boot::{self, EventType, MemoryType, TimerTrigger, Tpl};
 use uefi::proto::console::text::{Color, Key as UefiKey};
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
@@ -353,20 +351,7 @@ fn own_image<'a>(
 /// Copie dans `buf` le nœud « Hard Drive » du chemin du périphérique
 /// `device` ; renvoie sa taille.
 fn copy_partition_node(device: Handle, buf: &mut [u8]) -> Option<usize> {
-    // SAFETY: ouverture non exclusive (`GetProtocol`) : les pilotes du
-    // disque qui utilisent ce protocole ne sont pas déconnectés ; il n'est
-    // que lu, pendant que `path` existe.
-    let path = unsafe {
-        boot::open_protocol::<DevicePath>(
-            OpenProtocolParams {
-                handle: device,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    }
-    .ok()?;
+    let path = crate::shared::open::<DevicePath>(device).ok()?;
     let node = hard_drive_node(path.as_bytes())?;
     buf.get_mut(..node.len())?.copy_from_slice(node);
     Some(node.len())

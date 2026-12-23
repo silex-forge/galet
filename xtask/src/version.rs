@@ -238,9 +238,30 @@ pub fn set_lock_versions(lock: &str, members: &[&str], version: Version) -> Resu
     Ok(out)
 }
 
+/// En-têtes datés du README : `{}` tient la place de la version.
+const README_HEADERS: &[(&str, &str)] =
+    &[("| | Galet ", " | GRUB 2 |"), ("## Limites connues (", ")")];
+/// En-têtes datés du manuel (`docs/manuel.md`).
+const MANUAL_HEADERS: &[(&str, &str)] =
+    &[("# Manuel de Galet (", ")"), ("| | Galet ", " | GRUB 2 |")];
+
+/// `text` dont chaque en-tête de `headers` (avant, après la version) qui
+/// porte la version `old` porte `new` ; le reste ne change pas.
+fn set_headers(text: &str, old: Version, new: Version, headers: &[(&str, &str)]) -> String {
+    headers
+        .iter()
+        .fold(text.to_string(), |text, (before, after)| {
+            text.replace(
+                &format!("{before}{old}{after}"),
+                &format!("{before}{new}{after}"),
+            )
+        })
+}
+
 /// `cargo xtask bump <X.Y.Z>` dans le dépôt `root` : version du
 /// `Cargo.toml` racine, version des paquets de l'espace de travail dans
-/// `Cargo.lock` et ligne d'état du README. Refuse une version qui n'est
+/// `Cargo.lock`, ligne d'état et en-têtes datés du README et du manuel
+/// (`docs/manuel.md`, s'il existe). Refuse une version qui n'est
 /// pas supérieure à l'actuelle. Tout est calculé avant la première écriture :
 /// une erreur ne laisse aucun fichier à moitié changé. Ne touche pas
 /// `CHANGELOG.md`.
@@ -260,8 +281,15 @@ pub fn bump(root: &Path, new: &str) -> Result<Vec<std::path::PathBuf>, String> {
         (cargo_toml, set_workspace_version(&cargo, new)?),
         (cargo_lock, lock),
     ];
+    let old = workspace_version(&cargo)?;
     let readme = root.join("README.md");
-    writes.push((readme.clone(), set_readme_version(&read(&readme)?, new)?));
+    let readme_text = set_readme_version(&read(&readme)?, new)?;
+    writes.push((readme, set_headers(&readme_text, old, new, README_HEADERS)));
+    let manual = root.join("docs/manuel.md");
+    if manual.exists() {
+        let text = read(&manual)?;
+        writes.push((manual, set_headers(&text, old, new, MANUAL_HEADERS)));
+    }
     for (path, content) in &writes {
         fs::write(path, content).map_err(|e| format!("écriture de {} : {e}", path.display()))?;
     }
@@ -443,6 +471,39 @@ mod tests {
                 "name = \"xtask\"\nversion = \"0.0.56\"",
                 "name = \"xtask\"\nversion = \"0.1.0\""
             )
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Audit 6.4 : les en-têtes datés du README (tableau Galet / GRUB,
+    /// « Limites connues ») et du manuel (titre, même tableau) suivent la
+    /// version ; une autre mention de l'ancienne version reste.
+    #[test]
+    fn bump_changes_the_versioned_headers_of_the_readme_and_the_manual() {
+        let root = repository("bump-headers");
+        fs::write(
+            root.join("README.md"),
+            "**État : 0.0.56 — jalon.** x\n| | Galet 0.0.56 | GRUB 2 |\n\
+             ## Limites connues (0.0.56)\ndepuis 0.0.56\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(
+            root.join("docs/manuel.md"),
+            "# Manuel de Galet (0.0.56)\n| | Galet 0.0.56 | GRUB 2 |\ndepuis 0.0.56\n",
+        )
+        .unwrap();
+        let written = bump(&root, "0.1.0").unwrap();
+        assert_eq!(written.len(), 4);
+        let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
+        assert_eq!(
+            read("README.md"),
+            "**État : 0.1.0 — jalon.** x\n| | Galet 0.1.0 | GRUB 2 |\n\
+             ## Limites connues (0.1.0)\ndepuis 0.0.56\n"
+        );
+        assert_eq!(
+            read("docs/manuel.md"),
+            "# Manuel de Galet (0.1.0)\n| | Galet 0.1.0 | GRUB 2 |\ndepuis 0.0.56\n"
         );
         fs::remove_dir_all(root).unwrap();
     }

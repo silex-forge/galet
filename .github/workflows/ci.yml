@@ -1,7 +1,6 @@
 # Intégration continue de Galet : les étapes de `cargo xtask check`
-# réparties entre deux travaux — lints, tests de l'hôte et Miri ; scénarios
-# QEMU seuls sur leur machine, puis le scénario lent et le chargeur de
-# `cargo xtask dist`.
+# réparties entre trois machines — lints, tests de l'hôte et Miri ;
+# scénarios QEMU et chargeur de `cargo xtask dist` ; scénario lent seul.
 #
 # Galet dépend des crates `basalte-*` du dépôt de Basalte (dépendances
 # git épinglées, `Cargo.toml`) et ses scénarios démarrent le noyau de
@@ -50,12 +49,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Sysroot de Miri gardé d'une exécution à l'autre : il ne dépend que
+      # du nightly figé (audit 6.2.3).
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/miri
+          key: ${{ runner.os }}-miri-${{ env.MIRI_TOOLCHAIN }}
+
       - name: Chaîne Rust de rust-toolchain.toml et nightly de Miri
         run: |
           rustup toolchain install
           rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri,rust-src
           cargo "+$MIRI_TOOLCHAIN" miri setup
 
+      # Un verrou changé (chaque version en change un) repart du dernier
+      # cache au lieu de tout recompiler (`restore-keys`).
       - uses: actions/cache@v4
         with:
           path: |
@@ -63,6 +71,7 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-lints-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-lints-
 
       - name: fmt
         run: cargo run --locked --target-dir target -p xtask -- step fmt
@@ -80,15 +89,26 @@ jobs:
         run: cargo run --locked --target-dir target -p xtask -- step miri-heap </dev/null
       - name: clippy-boot
         run: cargo run --locked --target-dir target -p xtask -- step clippy-boot
+      - name: clippy-boot-all
+        run: cargo run --locked --target-dir target -p xtask -- step clippy-boot-all
       - name: clippy-testos
         run: cargo run --locked --target-dir target -p xtask -- step clippy-testos
+      - name: clippy-testos-all
+        run: cargo run --locked --target-dir target -p xtask -- step clippy-testos-all
       - name: size-boot
         run: cargo run --locked --target-dir target -p xtask -- step size-boot
 
+  # Deux machines en parallèle (audit 6.2.3) : la suite et `dist` d'un
+  # côté, le scénario lent (environ 6 minutes, presque toutes à attendre)
+  # de l'autre.
   qemu:
-    name: scénarios QEMU, scénario lent, cargo xtask dist
+    name: scénarios QEMU (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [suite, lent]
     steps:
       - uses: actions/checkout@v4
 
@@ -128,22 +148,29 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-qemu-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-qemu-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-qemu-${{ matrix.part }}-
 
       - name: qemu-test
+        if: matrix.part == 'suite'
         run: cargo run --locked --target-dir target -p xtask -- step qemu-test </dev/null
+      # Sans KVM, qemu-test a déjà lancé ces scénarios émulés : les relancer
+      # ne prouverait rien de plus (audit 6.2.3).
       - name: qemu-test-tcg
+        if: matrix.part == 'suite' && env.GALET_NO_KVM != '1'
         run: cargo run --locked --target-dir target -p xtask -- step qemu-test-tcg </dev/null
 
-      # Le seul scénario lent (environ 6 minutes, presque toutes à attendre),
-      # que `check` ne lance pas.
+      # Le seul scénario lent, que `check` ne lance pas.
       - name: scénario lent watchdog
+        if: matrix.part == 'lent'
         run: cargo xtask test watchdog </dev/null
 
       - name: cargo xtask dist
+        if: matrix.part == 'suite'
         run: cargo xtask dist
 
       - uses: actions/upload-artifact@v4
+        if: matrix.part == 'suite'
         with:
           name: galet-bootx64
           path: target/dist/galet-*/BOOTX64.EFI

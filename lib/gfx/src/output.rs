@@ -141,6 +141,39 @@ pub enum TextReason {
 }
 
 impl TextReason {
+    /// Code d'un octet de la raison, jamais 0 (0 : aucun repli), pour un
+    /// statique atomique du chargeur. Le `match` exhaustif oblige à coder
+    /// toute nouvelle raison.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::NoGop => 1,
+            Self::BitMask => 2,
+            Self::TooSmall => 3,
+            Self::TooLarge => 4,
+            Self::NoArena => 5,
+            Self::NoMemory => 6,
+            Self::Failed => 7,
+            Self::Console => 8,
+        }
+    }
+
+    /// Raison de code `code` ([`Self::code`]) ; `None` : aucune.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            1 => Self::NoGop,
+            2 => Self::BitMask,
+            3 => Self::TooSmall,
+            4 => Self::TooLarge,
+            5 => Self::NoArena,
+            6 => Self::NoMemory,
+            7 => Self::Failed,
+            8 => Self::Console,
+            _ => return None,
+        })
+    }
+
     /// Raison du repli quand `jaspe-boot` refuse de construire le menu :
     /// la mémoire du tampon arrière ([`Self::NoMemory`]), ou tout autre
     /// échec ([`Self::Failed`]). Dans les deux cas le menu texte prend la
@@ -169,18 +202,27 @@ impl TextReason {
     }
 }
 
-/// Vrai si le tampon d'image annoncé contient tout le mode : pas d'au
-/// moins la largeur, et `FrameBufferSize` d'au moins
-/// `(stride × (height − 1) + width) × 4` octets.
+/// Pixels qu'un écran de `width` × `height` au pas `stride` occupe dans
+/// son tampon : `stride × (height − 1) + width` ; `None` si le pas est plus
+/// petit que la largeur ou si le produit déborde. La seule règle de bornes
+/// du tampon d'image, du tampon du menu et des surfaces.
+#[must_use]
+pub fn pixels_needed(stride: usize, width: usize, height: usize) -> Option<usize> {
+    if stride < width {
+        return None;
+    }
+    stride
+        .checked_mul(height.saturating_sub(1))?
+        .checked_add(width)
+}
+
+/// Vrai si le tampon d'image annoncé contient tout le mode : `FrameBufferSize`
+/// d'au moins [`pixels_needed`] × 4 octets.
 #[must_use]
 pub fn framebuffer_fits(mode: &Mode) -> bool {
-    mode.stride >= mode.width
-        && mode
-            .stride
-            .checked_mul(mode.height.saturating_sub(1))
-            .and_then(|n| n.checked_add(mode.width))
-            .and_then(|n| n.checked_mul(4))
-            .is_some_and(|n| n <= mode.framebuffer_bytes)
+    pixels_needed(mode.stride, mode.width, mode.height)
+        .and_then(|n| n.checked_mul(4))
+        .is_some_and(|n| n <= mode.framebuffer_bytes)
 }
 
 /// Sortie du menu pour `mode` (`None` : pas de GOP), ou la raison du menu
@@ -237,6 +279,31 @@ pub fn arena_bytes(mode: &Mode, output: Output) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit 6.3 : une seule règle de bornes pour le tampon d'image, le
+    /// tampon du menu et la surface du bandeau.
+    #[test]
+    fn the_pixels_a_mode_needs_are_counted_once_and_never_overflow() {
+        assert_eq!(pixels_needed(1024, 800, 600), Some(1024 * 599 + 800));
+        assert_eq!(pixels_needed(800, 800, 1), Some(800));
+        assert_eq!(pixels_needed(799, 800, 600), None);
+        assert_eq!(pixels_needed(usize::MAX, 1, 3), None);
+    }
+
+    /// Audit 6.3 : chaque raison du menu texte a son code, jamais 0 (0 :
+    /// aucun repli), relu à l'identique.
+    #[test]
+    fn each_text_reason_has_its_own_nonzero_code() {
+        let mut count = 0;
+        for code in 0..=u8::MAX {
+            if let Some(reason) = TextReason::from_code(code) {
+                assert_ne!(code, 0);
+                assert_eq!(reason.code(), code);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 8);
+    }
 
     const fn mode(width: usize, height: usize, kind: PixelKind) -> Mode {
         Mode {

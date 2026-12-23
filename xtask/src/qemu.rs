@@ -27,10 +27,8 @@ pub fn tcg_forced(no_kvm: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// Mémoire de la machine virtuelle par défaut, en Mio : celle de `run` et
-/// de tous les scénarios sauf `big-memory` (leurs bornes
-/// `memory: <n> MiB usable` en dépendent) ; `QemuCommand::memory_mib` en
-/// choisit une autre.
+/// Mémoire de la machine virtuelle, en Mio : celle de `run` et de tous les
+/// scénarios.
 pub const MEMORY_MIB: u32 = 256;
 
 /// Commande QEMU ; ne lance rien, produit seulement les arguments.
@@ -41,8 +39,6 @@ pub struct QemuCommand {
     esp_dir: String,
     headless: bool,
     kvm: bool,
-    memory_mib: u32,
-    cpu_flags: &'static [&'static str],
     machine_flags: &'static [&'static str],
     monitor: bool,
     vga: bool,
@@ -60,8 +56,6 @@ impl QemuCommand {
             esp_dir: esp_dir.display().to_string(),
             headless: true,
             kvm: false,
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
             machine_flags: &[],
             monitor: false,
             vga: true,
@@ -93,9 +87,6 @@ impl QemuCommand {
         self
     }
 
-    /// Moniteur de QEMU multiplexé sur le port série (`-serial mon:stdio`) :
-    /// `Ctrl-A c` écrit sur l'entrée bascule vers lui et en revient (le
-    /// scénario `nmi-user` y envoie `nmi`).
     /// Mémoire vidéo de la VGA, en Mio (`vgamem_mb`) : OVMF n'offre que
     /// les modes qui y tiennent, la liste des modes du GOP en dépend ;
     /// `None` : celle de QEMU (16 Mio).
@@ -112,14 +103,11 @@ impl QemuCommand {
         self
     }
 
+    /// Moniteur de QEMU multiplexé sur le port série (`-serial mon:stdio`) :
+    /// `Ctrl-A c` écrit sur l'entrée bascule vers lui et en revient (les
+    /// captures d'écran y envoient `screendump`).
     pub fn monitor(mut self, yes: bool) -> Self {
         self.monitor = yes;
-        self
-    }
-
-    /// Mémoire de la machine virtuelle, en Mio.
-    pub fn memory_mib(mut self, mib: u32) -> Self {
-        self.memory_mib = mib;
         self
     }
 
@@ -127,13 +115,6 @@ impl QemuCommand {
     /// `smbios-entry-point-type=64` pour le scénario `smbios-3`.
     pub const fn machine_flags(mut self, flags: &'static [&'static str]) -> Self {
         self.machine_flags = flags;
-        self
-    }
-
-    /// Propriétés ajoutées au modèle de processeur (`-cpu`), après
-    /// `la57=off` : `x2apic=off` pour le scénario `no-x2apic`.
-    pub fn cpu_flags(mut self, flags: &'static [&'static str]) -> Self {
-        self.cpu_flags = flags;
         self
     }
 
@@ -169,12 +150,7 @@ impl QemuCommand {
         }
         let mut args = vec!["-machine".to_string(), machine];
         let model = if self.kvm { "host" } else { "max" };
-        let mut cpu = format!("{model},la57=off");
-        for flag in self.cpu_flags {
-            cpu.push(',');
-            cpu.push_str(flag);
-        }
-        args.extend(["-cpu".to_string(), cpu]);
+        args.extend(["-cpu".to_string(), format!("{model},la57=off")]);
         if self.kvm {
             // Contrôleur d'interruptions partagé avec QEMU : avec celui du
             // noyau seul, KVM ne réveille parfois pas un processeur virtuel
@@ -183,7 +159,7 @@ impl QemuCommand {
         }
         args.extend([
             "-m".to_string(),
-            format!("{}M", self.memory_mib),
+            format!("{MEMORY_MIB}M"),
             "-drive".to_string(),
             format!("if=pflash,format=raw,readonly=on,file={}", self.ovmf_code),
             "-drive".to_string(),
@@ -235,32 +211,24 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_is_256_mib_unless_asked_otherwise() {
+    fn the_memory_is_256_mib() {
         let memory = |c: QemuCommand| {
             let args = c.args();
             let at = args.iter().position(|a| a == "-m").unwrap();
             args[at + 1].clone()
         };
         assert_eq!(memory(cmd()), "256M");
-        assert_eq!(memory(cmd().memory_mib(8192)), "8192M");
     }
 
     #[test]
-    fn cpu_flags_follow_la57_off_with_and_without_kvm() {
+    fn la57_is_off_with_and_without_kvm() {
         let cpu = |c: QemuCommand| {
             let args = c.args();
             let at = args.iter().position(|a| a == "-cpu").unwrap();
             args[at + 1].clone()
         };
         assert_eq!(cpu(cmd()), "max,la57=off");
-        assert_eq!(
-            cpu(cmd().cpu_flags(&["x2apic=off"])),
-            "max,la57=off,x2apic=off"
-        );
-        assert_eq!(
-            cpu(cmd().kvm(true).cpu_flags(&["x2apic=off"])),
-            "host,la57=off,x2apic=off"
-        );
+        assert_eq!(cpu(cmd().kvm(true)), "host,la57=off");
     }
 
     #[test]

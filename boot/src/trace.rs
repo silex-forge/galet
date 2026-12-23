@@ -7,7 +7,7 @@
 
 use core::fmt::{self, Write};
 
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::boot;
 use uefi::proto::console::serial::Serial;
 
 /// Longueur maximale d'une ligne (au-delà, coupée).
@@ -43,19 +43,7 @@ pub fn line(args: fmt::Arguments<'_>) {
     let Ok(handle) = boot::get_handle_for_protocol::<Serial>() else {
         return;
     };
-    // SAFETY: ouverture non exclusive (`GetProtocol`) : le pilote de la
-    // console série reste connecté ; le protocole n'est utilisé que pour
-    // cette écriture.
-    let opened = unsafe {
-        boot::open_protocol::<Serial>(
-            OpenProtocolParams {
-                handle,
-                agent: boot::image_handle(),
-                controller: None,
-            },
-            OpenProtocolAttributes::GetProtocol,
-        )
-    };
+    let opened = crate::shared::open::<Serial>(handle);
     if let Ok(mut serial) = opened
         && let Some(bytes) = line.buf.get(..line.len)
     {

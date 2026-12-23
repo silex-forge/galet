@@ -109,8 +109,6 @@ mod tests {
             alone.contains("> 1. Silex 1.2.3\n  2. Silex - diagnostic\n"),
             "{alone:?}"
         );
-        let mut menu = Menu::new(4, 30);
-        menu.handle(crate::Event::Key(crate::Key::Digit(4)));
         let out = rendered(&Menu::after_launch(4, 3), &["A", "B"]);
         assert!(out.contains("  3. B\n> 4. Silex - diagnostic\n"), "{out:?}");
     }

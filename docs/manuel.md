@@ -1,4 +1,4 @@
-# Manuel de Galet (0.10.0)
+# Manuel de Galet (0.11.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -250,7 +250,9 @@ ce qui s'affiche ensuite vient du noyau.
   supprimer n'est jamais réécrit par-dessus (sa fin survivrait) :
   `dmesg.old` reste celui d'avant, `dmesg.log` aussi (`cannot create the
   file`), et une copie `dmesg.old` dont l'écriture échoue est supprimée.
-- **Taille** : 256 000 octets en 0.4.2 (254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
+- **Taille** : 301 056 octets en 0.11.0 (300 032 en 0.10.0, 296 960 en
+  0.9.0, 294 912 en 0.8.2, 294 400 en 0.8.1, 267 776 en 0.5.0, 256 000 en
+  0.4.2, 254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
   icônes pèsent 4 608 octets) ; plafond de 327 680 octets
   (320 Kio) vérifié par `cargo xtask size`, `check`, la CI et `dist`.
@@ -260,8 +262,11 @@ ce qui s'affiche ensuite vient du noyau.
   (`cargo build --release -p galet --target x86_64-unknown-uefi
   --features theme-light`). Le thème n'est jamais lu au démarrage : un
   réglage en variable NVRAM serait une entrée de plus, à décider.
-- **Écran** : Galet garde le mode choisi par le micrologiciel et le
-  transmet au noyau ; il ne change jamais de mode.
+- **Écran** : depuis 0.5.0, Galet choisit le mode du menu graphique (la
+  résolution native de la dalle selon l'EDID, sinon le plus grand mode
+  offert ; flèches gauche et droite pour un autre) et le transmet au
+  noyau ; le menu texte, la console de secours et le lancement d'un autre
+  système retrouvent le mode du micrologiciel.
 - **Sécurité** : le menu ne lit que ce que lisait le menu texte
   (variables `BootOrder` et `Boot####`, touches). Les libellés sont
   bornés à 64 octets et réduits à l'ASCII imprimable (accents ôtés,
@@ -287,7 +292,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.10.0 | GRUB 2 |
+| | Galet 0.11.0 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -348,7 +353,8 @@ icônes). Sous QEMU (1 280 × 800), l'arène de 5 140 480 octets culmine à
 `cargo xtask check` : formatage, clippy, tests de l'hôte, contrôle
 « aucun C » (`no-c` : ni crate `-sys`, ni `cc`, `cmake`, `bindgen`,
 `pkg-config`, pour l'hôte et la cible UEFI), Miri (`galet-bootmenu`,
-`galet-gfx`, `galet-heap`), clippy UEFI, taille, puis les scénarios
+`galet-gfx`, `galet-heap`), clippy UEFI (la variante de version, puis
+toutes les variantes d'essai ensemble), taille, puis les scénarios
 QEMU. Chaque étape doit produire ses résultats attendus
 (`check::Expect` : ligne `Finished`, un `test result: ok.` par
 exécutable de test, lignes de taille et de `no-c`, autant de scénarios

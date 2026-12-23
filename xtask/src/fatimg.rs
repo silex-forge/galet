@@ -71,7 +71,8 @@ fn copy_dir(from: &Path, to: &fatfs::Dir<'_, File>) -> io::Result<()> {
 /// `image`, `None` s'il n'existe pas ; un fichier de plus de [`READ_MAX`]
 /// octets est une erreur.
 pub fn read(image: &Path, path: &str) -> io::Result<Option<Vec<u8>>> {
-    let disk = OpenOptions::new().read(true).write(true).open(image)?;
+    // En lecture seule : relire une image ne doit pas pouvoir la changer.
+    let disk = OpenOptions::new().read(true).open(image)?;
     let volume = FileSystem::new(disk, FsOptions::new().update_accessed_date(false))?;
     let mut file = match volume.root_dir().open_file(path) {
         Ok(file) => file,
@@ -129,6 +130,20 @@ mod tests {
         fs::write(&image, vec![0u8; 1 << 16]).unwrap();
         assert!(read(&image, "silex/dmesg.log").is_err());
         assert!(read(&dir.join("absent.img"), "a").is_err());
+        // Audit 6.2.5 : une image en lecture seule se relit (elle n'est
+        // ouverte qu'en lecture).
+        let tree = dir.join("tree");
+        fs::create_dir_all(tree.join("silex")).unwrap();
+        fs::write(tree.join("silex/dmesg.log"), "x\n").unwrap();
+        let image = dir.join("ro.img");
+        build(&tree, &image).unwrap();
+        let mut perms = fs::metadata(&image).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&image, perms).unwrap();
+        assert_eq!(
+            read(&image, "silex/dmesg.log").unwrap(),
+            Some(b"x\n".to_vec())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

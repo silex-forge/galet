@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.10.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.11.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -31,8 +31,9 @@ même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
 même palette (schéma Galet, accent bleu-vert), **le logo de Silex** en
 regard de son entrée et une icône d'écran devant chaque autre système —
 mis en page et rastérisés par le même code que les applications. Tout
-cela tient dans un binaire de **267 776 octets** en 0.5.0 (plafond de
-320 Kio vérifié à chaque commit : 59 904 octets de marge). Le menu apparaît en
+cela tient dans un binaire de **301 056 octets** en 0.11.0 (plafond de
+320 Kio vérifié à chaque commit : 26 624 octets de marge ; 267 776 en
+0.5.0). Le menu apparaît en
 **12 à 26 ms** après l'entrée du chargeur sous QEMU avec KVM, scénarios
 graphiques lancés un à un (premier rendu plein écran en 1 280 × 800 :
 6 à 18 ms), puis seul ce qui change est redessiné.
@@ -393,7 +394,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.10.0 | GRUB 2 |
+| | Galet 0.11.0 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -546,14 +547,14 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 
 | Commande | Effet |
 |---|---|
-| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `miri-bootmenu`, `miri-gfx`, `miri-heap` (à côté), `clippy-boot`, `clippy-testos`, `size-boot`, `qemu-test`, `qemu-test-tcg` (les scénarios qui relisent le volume, de nouveau, sans KVM) ; exigée avant chaque commit |
+| `cargo xtask check` | `fmt`, `clippy-host`, `test-host`, `no-c` (aucun code C, toutes variantes comprises), `miri-bootmenu`, `miri-gfx`, `miri-heap` (à côté), `clippy-boot`, `clippy-boot-all` (toutes les variantes d'essai ensemble, celles du banc de Basalte comprises), `clippy-testos`, `clippy-testos-all`, `size-boot`, `qemu-test`, `qemu-test-tcg` (les scénarios qui relisent le volume, de nouveau, sans KVM) ; exigée avant chaque commit |
 | `cargo xtask test [--jobs <n>] [--slow\|--list\|--volume-tcg\|<scénario>…]` | scénarios QEMU ; `--volume-tcg` : ceux qui relisent le volume après l'exécution, QEMU émulé (TCG) même si KVM est offert |
 | `cargo xtask build` / `run` | ESP de démonstration (`menu-default`) dans `target/run/esp`, et sa fenêtre QEMU (menu graphique) |
 | `cargo xtask step <étape>` | une seule étape de `check`, avec ses résultats attendus (ce que lance la CI) |
 | `cargo xtask no-c` | aucune crate de code C dans les dépendances, hôte et cible UEFI |
 | `cargo xtask size` | compile le chargeur de version et affiche sa taille ; échoue au-delà du plafond de **320 Kio** (327 680 octets) |
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
-| `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
+| `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock`, ce README (ligne d'état, tableau Galet / GRUB, « Limites connues ») et le manuel (titre, même tableau) |
 
 `cargo xtask test` lance 59 scénarios QEMU (60 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
@@ -667,6 +668,13 @@ lit Basalte par HTTPS : aucune clé de déploiement ni aucun secret. Jusqu'à
 Depuis 0.1.4, le travail des scénarios n'installe QEMU et OVMF que depuis
 les dépôts d'Ubuntu : les sources apt tierces de l'image hébergée sont
 retirées avant `apt-get update` (l'une d'elles avait répondu 403).
+Depuis 0.11.0, trois machines tournent en même temps : les lints (avec le
+sysroot de Miri gardé en cache, et un cache de compilation repris du
+dernier verrou, `restore-keys`), la suite QEMU suivie de `dist`, et le
+scénario lent seul ; sans KVM, `qemu-test-tcg` n'est pas relancé
+(`qemu-test` a déjà émulé ces scénarios). Les essais des en-têtes ELF de
+`xtask` se servent d'un ELF synthétique de 208 octets au lieu de cloner et
+compiler Basalte.
 
 **Après le menu** (six scénarios) : `error-screen` (en mode graphique,
 l'erreur s'écrit, reste, une touche ramène au menu graphique sans compte
@@ -708,7 +716,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.10.0)
+## Limites connues (0.11.0)
 
 - **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
   essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y

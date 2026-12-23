@@ -14,7 +14,6 @@ use galet_bootmenu::{
 use galet_gfx::{Kept, ScreenNote, Theme, Why};
 
 use crate::build::{KernelImage, Package, Variant};
-use crate::qemu::MEMORY_MIB;
 use crate::runner::{Input, RunEnd, Watch};
 
 /// Code de sortie QEMU après l'écriture de `qemu::EXIT_SUCCESS` sur
@@ -97,12 +96,6 @@ pub struct Scenario {
     pub input: Vec<Input>,
     /// (texte, n) : le scénario échoue si `texte` apparaît plus de `n` fois.
     pub max_count: &'static [(&'static str, usize)],
-    /// Mémoire de la machine virtuelle, en Mio (`-m`) : [`MEMORY_MIB`]
-    /// partout, sauf `big-memory`.
-    pub memory_mib: u32,
-    /// Propriétés ajoutées au modèle de processeur de QEMU (`-cpu`) : vide
-    /// partout, sauf `no-x2apic` (`x2apic=off`).
-    pub cpu_flags: &'static [&'static str],
     /// Propriétés ajoutées à la machine de QEMU (`-machine q35,…`) : vide
     /// partout, sauf les scénarios SMBIOS (`smbios-entry-point-type=32`
     /// ou `=64` : jamais le défaut de QEMU).
@@ -266,6 +259,36 @@ pub fn shot_input(trigger: &'static str, scenario: &str, shot: &str) -> Input {
 /// Bascule vers le moniteur de QEMU, et retour, sur un port série
 /// `mon:stdio` (`Ctrl-A c`).
 pub const MONITOR_TOGGLE: &str = "\x01c";
+
+/// Un scénario sans rien d'autre que le chargeur commun et le noyau
+/// construit : aucune attente, aucune entrée, pas de carte graphique. Les
+/// scénarios ne nomment que ce qui en diffère (audit 6.3).
+impl Default for Scenario {
+    fn default() -> Self {
+        Self {
+            name: "",
+            purpose: "",
+            boot_features: &[],
+            kernel_image: KernelImage::Built,
+            expects: vec![],
+            exit_code: None,
+            forbids: vec![],
+            forbids_before_input: &[],
+            testos: None,
+            input: vec![],
+            max_count: &[],
+            machine_flags: &[],
+            slow: false,
+            serial: false,
+            timeout: None,
+            display: Display::NoGop,
+            shots: vec![],
+            reboots: false,
+            esp_before: &[],
+            esp_after: &[],
+        }
+    }
+}
 
 impl Scenario {
     /// Vrai si une entrée du scénario passe par le moniteur de QEMU
@@ -461,7 +484,6 @@ fn listed_scenarios() -> Vec<Scenario> {
         Scenario {
             name: "corrupt-kernel",
             purpose: "un noyau invalide est refusé, le micrologiciel reprend la main",
-            boot_features: &[],
             kernel_image: KernelImage::Garbage,
             expects: vec![
                 contains("boot: error: bad ELF magic"),
@@ -471,29 +493,14 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
-            exit_code: None,
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
-            testos: None,
             input: vec![Input::on(RETURN_PROMPT, "x")],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "menu-default",
             purpose: "le menu montre un autre système ; le compte à rebours démarre Silex",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 // Silex est nommé par la version de son noyau.
@@ -515,22 +522,10 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
-            forbids: vec![],
             testos: Some(TESTOS),
-            input: vec![],
             max_count: &[(MENU_TITLE, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         testos_started(
             "chainload",
@@ -573,51 +568,24 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
-            exit_code: None,
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
-            testos: None,
             input: vec![Input::on(RETURN_PROMPT, "x")],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "wx-segment",
             purpose: "un segment inscriptible et exécutable est refusé",
-            boot_features: &[],
             kernel_image: KernelImage::WritableExecutableSegment,
             expects: vec![
                 contains(WX_REFUSAL),
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
-            exit_code: None,
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
-            testos: None,
             input: vec![Input::on(RETURN_PROMPT, "x")],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "la57",
@@ -625,29 +593,15 @@ fn listed_scenarios() -> Vec<Scenario> {
             // CR4 lu par le chargeur marqué LA57 : seule l'entrée de la
             // décision change, le refus lui-même est le vrai.
             boot_features: &["selftest-la57"],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains("boot: error: unsupported paging mode"),
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
-            exit_code: None,
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
-            testos: None,
             input: vec![Input::on(RETURN_PROMPT, "x")],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "no-nx",
@@ -655,35 +609,19 @@ fn listed_scenarios() -> Vec<Scenario> {
             // CPUID lu par le chargeur privé du bit NX : seule l'entrée de la
             // décision change, le refus lui-même est le vrai.
             boot_features: &["selftest-no-nx"],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains("boot: error: unsupported CPU: no NX"),
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
-            exit_code: None,
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
-            testos: None,
             input: vec![Input::on(RETURN_PROMPT, "x")],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "chainload-fail",
             purpose: "un lancement manqué est signalé, le menu revient sans compte à rebours",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
@@ -707,23 +645,12 @@ fn listed_scenarios() -> Vec<Scenario> {
             input: pick_testos_then_silex_after(&CANNOT_START_TESTOS),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "returns",
             purpose: "une image qui rend la main ramène au menu, sans erreur",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
@@ -753,17 +680,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             input: pick_testos_then_silex_after(&TESTOS_RETURNED),
             // Un seul compte à rebours : celui du premier affichage.
             max_count: &[(COUNTDOWN, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         reconnect(
             "reconnect",
@@ -783,8 +701,6 @@ fn listed_scenarios() -> Vec<Scenario> {
         Scenario {
             name: "large-bootorder",
             purpose: "un BootOrder de plus de 128 identifiants est lu en entier",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
@@ -798,31 +714,18 @@ fn listed_scenarios() -> Vec<Scenario> {
                 },
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed"],
             testos: Some(Testos {
                 features: &["register-large-bootorder"],
                 on_esp: true,
             }),
             input: pick_testos(),
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "self-entries",
             purpose: "Silex est caché de son menu, le chargeur d'un autre volume proposé",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
@@ -833,7 +736,6 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
             // … celui de sa propre partition, caché.
             forbids: vec![testos::SELF_HERE],
             testos: Some(Testos {
@@ -847,24 +749,12 @@ fn listed_scenarios() -> Vec<Scenario> {
                 // vidage des touches en attente qui précède ce dessin.
                 Input::on(&SELF_ELSEWHERE_SELECTED, "1"),
             ],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "many-entries",
             purpose: "au-delà de huit systèmes, le menu dit combien il en cache ; une entrée trop grande est signalée",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 // Lue avant le menu : signalée sur sa ligne.
                 contains(
@@ -893,25 +783,14 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
             forbids: vec![testos::STARTED, testos::TOO_LARGE_DESCRIPTION],
             testos: Some(Testos {
                 features: &["register-many-entries"],
                 on_esp: true,
             }),
-            input: vec![],
             max_count: &[(MENU_TITLE, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "early-keys",
@@ -920,7 +799,6 @@ fn listed_scenarios() -> Vec<Scenario> {
             // touches envoyées dès son lancement sont arrivées avant. Seul
             // le moment change, le vidage de l'entrée est le vrai.
             boot_features: &["selftest-early-keys"],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
@@ -930,7 +808,6 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
             // `2` frappé avant le menu aurait lancé testos.
             forbids: vec![testos::STARTED],
             testos: Some(TESTOS),
@@ -938,17 +815,8 @@ fn listed_scenarios() -> Vec<Scenario> {
             // Le menu n'est dessiné qu'une fois : aucune touche ne l'a
             // touché (pas de compte à rebours arrêté, pas de sélection).
             max_count: &[(MENU_TITLE, 1)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         Scenario {
             name: "outside-physmap",
@@ -957,30 +825,16 @@ fn listed_scenarios() -> Vec<Scenario> {
             // final : seule l'entrée du contrôle change, le refus et la
             // libération des pages sont les vrais.
             boot_features: &["selftest", "selftest-outside-physmap"],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(OUTSIDE_PHYSMAP_REFUSAL),
                 contains("boot: freed"),
                 contains(RETURN_PROMPT),
                 contains(MENU_TITLE),
             ],
-            exit_code: None,
-            forbids_before_input: &[],
             forbids: vec!["init: all checks passed", "boot: LEAKED", "boot: OVERFREED"],
-            testos: None,
             input: vec![Input::on(RETURN_PROMPT, "x")],
-            max_count: &[],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
-            slow: false,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
-            timeout: None,
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
         menu_text_fallback(),
         gfx_default(),
@@ -1056,34 +910,24 @@ fn listed_scenarios() -> Vec<Scenario> {
         Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
-            boot_features: &[],
-            kernel_image: KernelImage::Built,
             expects: vec![
                 contains(MENU_TITLE),
                 contains(&TESTOS_ENTRY),
                 contains("init: all checks passed"),
             ],
             exit_code: Some(EXIT_SUCCESS),
-            forbids_before_input: &[],
             forbids: vec![testos::STARTED],
             testos: Some(TESTOS),
             input: stop_then_silex_after_watchdog(),
             // Un seul démarrage du firmware ; le menu, et son seul
             // réaffichage complet à l'arrêt du compte à rebours.
             max_count: &[(FIRMWARE_BANNER, 1), (MENU_TITLE, 2)],
-            memory_mib: MEMORY_MIB,
-            cpu_flags: &[],
-            machine_flags: &[],
             slow: true,
-            serial: false,
             display: Display::NoGop,
-            shots: vec![],
             timeout: Some(Duration::from_secs(
                 WATCHDOG_WAIT.as_secs() + FIRMWARE_WATCHDOG.as_secs() / 4,
             )),
-            reboots: false,
-            esp_before: &[],
-            esp_after: &[],
+            ..Scenario::default()
         },
     ]
 }
@@ -1132,10 +976,7 @@ fn gfx_base(
         name,
         purpose,
         boot_features: features,
-        kernel_image: KernelImage::Built,
-        expects: vec![],
         exit_code: Some(EXIT_SUCCESS),
-        forbids_before_input: &[],
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
@@ -1143,19 +984,8 @@ fn gfx_base(
             "gfx: text menu",
         ],
         testos: Some(TESTOS),
-        input: vec![],
-        max_count: &[],
-        memory_mib: MEMORY_MIB,
-        cpu_flags: &[],
-        machine_flags: &[],
-        slow: false,
-        serial: false,
-        timeout: None,
-        reboots: false,
-        esp_before: &[],
-        esp_after: &[],
         display: Display::Vga,
-        shots: vec![],
+        ..Scenario::default()
     }
 }
 
@@ -2608,8 +2438,6 @@ fn testos_started(
     Scenario {
         name,
         purpose,
-        boot_features: &[],
-        kernel_image: KernelImage::Built,
         expects: vec![
             contains(MENU_TITLE),
             contains(&TESTOS_ENTRY),
@@ -2617,25 +2445,14 @@ fn testos_started(
             contains(testos::ON_MBR_PARTITION),
         ],
         exit_code: Some(EXIT_SUCCESS),
-        forbids_before_input: &[],
         forbids: vec!["init: all checks passed", testos::STARTED_MISSING],
         testos: Some(Testos {
             features: testos_features,
             on_esp: true,
         }),
         input: pick_testos(),
-        max_count: &[],
-        memory_mib: MEMORY_MIB,
-        cpu_flags: &[],
-        machine_flags: &[],
-        slow: false,
-        serial: false,
         display: Display::NoGop,
-        shots: vec![],
-        timeout: None,
-        reboots: false,
-        esp_before: &[],
-        esp_after: &[],
+        ..Scenario::default()
     }
 }
 
@@ -2651,8 +2468,6 @@ fn reconnect(
     Scenario {
         name,
         purpose,
-        boot_features: &[],
-        kernel_image: KernelImage::Built,
         expects: vec![
             contains(MENU_TITLE),
             contains(&TESTOS_ENTRY),
@@ -2667,26 +2482,14 @@ fn reconnect(
         ],
         // Le volume de Silex est de nouveau déconnecté : le menu attend,
         // QEMU est arrêté après les attentes.
-        exit_code: None,
-        forbids_before_input: &[],
         forbids: vec![CANNOT_START_TESTOS.as_str(), "testos: error"],
         testos: Some(Testos {
             features: testos_features,
             on_esp: true,
         }),
         input: vec![Input::on(MENU_TITLE, "2"), Input::on(&TESTOS_SELECTED, "2")],
-        max_count: &[],
-        memory_mib: MEMORY_MIB,
-        cpu_flags: &[],
-        machine_flags: &[],
-        slow: false,
-        serial: false,
         display: Display::NoGop,
-        shots: vec![],
-        timeout: None,
-        reboots: false,
-        esp_before: &[],
-        esp_after: &[],
+        ..Scenario::default()
     }
 }
 
@@ -2773,23 +2576,10 @@ mod tests {
         }
     }
 
-    /// Ligne d'OVMF après le retour du chargeur avec `LOAD_ERROR`.
     /// Les deux phrases en clair sous un noyau refusé.
     const ADVICE: &str = "Le fichier du noyau est abime, ou ce n'est pas un noyau de Silex.\n\
                           Que faire : reinstallez Silex, ou demarrez depuis la cle d'installation.\n";
     const FAILED: &str = "Appuyez sur une touche pour revenir au menu.\nSilex boot menu\n";
-
-    #[test]
-    fn every_scenario_but_big_memory_runs_with_the_common_memory() {
-        for s in scenarios() {
-            let expected = if s.name == "big-memory" {
-                8192
-            } else {
-                MEMORY_MIB
-            };
-            assert_eq!(s.memory_mib, expected, "{}", s.name);
-        }
-    }
 
     #[test]
     fn a_forbidden_text_names_the_line_that_carries_it() {
