@@ -1,4 +1,4 @@
-# Manuel de Galet (0.8.2)
+# Manuel de Galet (0.9.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -64,7 +64,11 @@ deux fois (trois à partir de 2 400 lignes). Silex démarre dans ce mode.
 (plusieurs fois dès l'allumage si besoin : les touches frappées avant le
 menu sont jetées, le menu attend trois secondes). Galet remet le mode
 d'écran du micrologiciel et affiche le menu texte ; `1` ou Entrée y
-démarre Silex, dans ce mode. Le choix ne dure que ce démarrage.
+démarre Silex, dans ce mode. Le choix ne dure que ce démarrage. Le mode
+du micrologiciel retenu est celui de l'arrivée de Galet, même si un autre
+système lancé depuis le menu en a posé un autre avant de revenir ; si
+le micrologiciel refuse d'y revenir, le mode de Galet reste et le dit.
+Un menu texte qui suit les flèches ne relance pas le compte à rebours.
 
 **Si l'écran n'est pas à la résolution de la dalle** (image floue,
 grossie) : les flèches **gauche** et **droite** du menu font défiler les
@@ -281,7 +285,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.8.2 | GRUB 2 |
+| | Galet 0.9.0 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -298,7 +302,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 54 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 59 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
@@ -371,7 +375,12 @@ poignées GOP),
 `gfx-default` (plus grand mode de la liste d'OVMF, échelle 2),
 `mode-small-list` (autre liste : VGA à 8 Mio de mémoire vidéo),
 `mode-edid` (`selftest-edid`), `mode-refused`
-(`selftest-setmode-refused`), `mode-refused-once` (premier `SetMode`
+(`selftest-setmode-refused`), `mode-refused-escape` (refus puis Échap :
+la raison du refus reste), `mode-refused-chainload` (refus puis autre
+système : console effacée avant son lancement), `gfx-framebuffer-null`
+(tampon d'image nul : menu par `Blt`), `gfx-step-fallback` (repli après
+une flèche, sans compte à rebours), `gfx-return-mode` (un autre système
+change le mode et revient), `mode-refused-once` (premier `SetMode`
 refusé, mode suivant pris), `mode-tiny-list` (2 Mio de mémoire vidéo :
 rien au-delà de 832 × 624, et la ligne qui le dit), `gfx-escape` (mode sûr), `gfx-keys`
 (mode du micrologiciel remis avant un autre système), `handoff-marks`

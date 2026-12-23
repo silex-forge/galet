@@ -52,8 +52,8 @@ use basalte_arch::qemu;
 use galet_bootmenu::testos::{
     BOOT_ORDER_HOLDS, DESCRIPTION, EXTRA_DESCRIPTION, EXTRA_IDS, FILE_PATH, ON_UNKNOWN_PARTITION,
     PADDING_IDS, REGISTERED, SELF_ELSEWHERE, SELF_HERE, STARTED_DISCONNECTED, STARTED_MISSING,
-    STARTED_NO_OPTIONS, STARTED_OK, STARTED_RETURNING, TOO_LARGE_DATA, TOO_LARGE_DESCRIPTION,
-    TOO_LARGE_ID, other_partition, partition_line,
+    STARTED_MODE_CHANGED, STARTED_NO_OPTIONS, STARTED_OK, STARTED_RETURNING, TOO_LARGE_DATA,
+    TOO_LARGE_DESCRIPTION, TOO_LARGE_ID, other_partition, partition_line,
 };
 use galet_bootmenu::{
     BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
@@ -61,6 +61,7 @@ use galet_bootmenu::{
     read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::proto::console::gop::GraphicsOutput;
 use uefi::proto::console::text::Color;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
@@ -83,6 +84,8 @@ const BOOT_ORDER: &CStr16 = cstr16!("BootOrder");
 const OPTIONS_EXIT: &str = "galet-testos";
 /// Options de chargement qui font rendre la main au lanceur.
 const OPTIONS_RETURN: &str = "galet-testos-return";
+/// Options de chargement qui font changer le mode d'écran puis rendre la main.
+const OPTIONS_RETURN_MODE: &str = "galet-testos-return-mode";
 /// Options de chargement qui font déconnecter son volume puis rendre la main.
 const OPTIONS_DISCONNECT: &str = "galet-testos-disconnect";
 /// Couleur du texte dans laquelle testos laisse la console quand il rend la
@@ -97,6 +100,8 @@ const OPTIONAL_DATA: &str = if cfg!(feature = "register-return") {
     OPTIONS_RETURN
 } else if cfg!(feature = "register-disconnect") {
     OPTIONS_DISCONNECT
+} else if cfg!(feature = "register-return-mode") {
+    OPTIONS_RETURN_MODE
 } else if cfg!(feature = "register-no-options") {
     ""
 } else {
@@ -123,6 +128,21 @@ fn main() -> Status {
                 let _ = out.set_color(RETURN_FOREGROUND, RETURN_BACKGROUND);
             });
             return Status::SUCCESS;
+        }
+        if received_options(OPTIONS_RETURN_MODE) {
+            match change_screen_mode() {
+                Ok(()) => {
+                    println!("{STARTED_MODE_CHANGED}");
+                    return Status::SUCCESS;
+                }
+                Err(err) => {
+                    println!(
+                        "testos: error: cannot change the screen mode ({:?})",
+                        err.status()
+                    );
+                    exit_qemu(qemu::EXIT_FAILURE);
+                }
+            }
         }
         if received_options(OPTIONS_DISCONNECT) {
             match disconnect_own_volume() {
@@ -496,6 +516,27 @@ fn utf16_with_nul_len(text: &str) -> usize {
 /// partition, qui est aussi celle de Silex), comme un micrologiciel en
 /// démarrage « rapide » qui ne l'aurait pas connecté, puis vérifie que ce
 /// volume n'offre plus de système de fichiers (`ABORTED` sinon).
+/// Pose le deuxième mode du premier GOP (un autre que celui d'OVMF au
+/// lancement, le premier de sa liste).
+fn change_screen_mode() -> uefi::Result {
+    let handle = boot::get_handle_for_protocol::<GraphicsOutput>()?;
+    // SAFETY: ouverture non exclusive (`GetProtocol`) : la console du
+    // micrologiciel garde le GOP ; il n'est utilisé que pour `SetMode`,
+    // pendant que le protocole est ouvert.
+    let mut gop = unsafe {
+        boot::open_protocol::<GraphicsOutput>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }?;
+    let mode = gop.modes().nth(1).ok_or(Status::NOT_FOUND)?;
+    gop.set_mode(&mode)
+}
+
 fn disconnect_own_volume() -> uefi::Result {
     let device = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())?
         .device()

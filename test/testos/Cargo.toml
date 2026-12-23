@@ -34,6 +34,11 @@ register-self-entries = []
 # la main ; relancé, il n'est trouvé qu'après la connexion de tous les
 # contrôleurs par le chargeur (scénario `reconnect`).
 register-disconnect = []
+# Inscription avec les données optionnelles `galet-testos-return-mode` :
+# lancé par le menu, testos pose le deuxième mode d'écran du GOP puis rend la
+# main ; le chargeur doit garder le mode d'écran du micrologiciel d'avant le
+# lancement (scénario `gfx-return-mode`).
+register-return-mode = []
 # Inscription suivie de neuf entrées vers le fichier de testos (la
 # première sans description), deux de plus que le menu n'en propose, puis
 # d'une entrée plus grande que ce que le chargeur lit ; scénario

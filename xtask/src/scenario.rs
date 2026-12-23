@@ -1004,11 +1004,16 @@ fn listed_scenarios() -> Vec<Scenario> {
             },
         ),
         gfx_blt(),
+        gfx_framebuffer_null(),
         gfx_keys(),
         gfx_escape(),
+        gfx_return_mode(),
+        gfx_step_fallback(),
         mode_small_list(),
         mode_edid(),
         mode_refused(),
+        mode_refused_escape(),
+        mode_refused_chainload(),
         mode_refused_once(),
         mode_tiny_list(),
         mode_report(),
@@ -1328,6 +1333,174 @@ fn gfx_escape() -> Scenario {
             "gfx-escape",
             "Échap dans le menu graphique rend le menu texte (console de secours), même entrée choisie",
             &["test-build"],
+        )
+    }
+}
+
+/// `SetMode` refusé puis Échap (audit 4.2.1) : rien n'est à remettre, et
+/// la raison du mode reste le refus ; ce n'est pas le mode sûr qui a gardé
+/// l'écran dans le mode du micrologiciel.
+fn mode_refused_escape() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("gfx: screen SetMode refused"),
+            contains(frame(1)),
+            contains("gfx: text menu (console)"),
+            contains(MENU_TITLE),
+            Expect::AllOf(vec![
+                "boot: screen: ".to_string(),
+                ", firmware mode kept (SetMode refused)".to_string(),
+            ]),
+            contains("boot: menu: text (console)"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            "(text menu, safe mode)",
+            testos::STARTED,
+            ", firmware had ",
+        ],
+        input: vec![Input::on(frame(1), "\x1b"), Input::on(MENU_TITLE, "1")],
+        ..gfx_base(
+            "mode-refused-escape",
+            "SetMode refusé puis Échap : la ligne de l'écran garde la raison du refus, pas celle du mode sûr",
+            &["selftest-setmode-refused"],
+        )
+    }
+}
+
+/// `SetMode` refusé, l'autre système lancé du menu graphique (audit
+/// 4.2.6) : aucun mode n'est à remettre, mais la console du micrologiciel
+/// est quand même réinitialisée (écran effacé, curseur rallumé) avant
+/// le lancement, pour que l'autre système ne parte pas sur l'image du menu.
+fn mode_refused_chainload() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("gfx: screen SetMode refused"),
+            contains(frame(1)),
+            contains("gfx: arena freed"),
+            // Écran effacé juste avant la ligne de testos (la couleur était
+            // déjà le gris clair sur noir : OVMF n'écrit rien pour elle).
+            Expect::AllOf(vec![
+                CLEAR_SCREEN.to_string(),
+                testos::STARTED_OK.to_string(),
+            ]),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            "gfx: text menu",
+            "init: all checks passed",
+        ],
+        input: vec![Input::on(frame(1), ARROW_DOWN_THEN_ENTER)],
+        ..gfx_base(
+            "mode-refused-chainload",
+            "SetMode refusé puis l'autre système lancé du menu graphique : la console est réinitialisée avant le lancement",
+            &["selftest-setmode-refused"],
+        )
+    }
+}
+
+/// Repli en texte après un changement de mode par les flèches (audit
+/// 4.2.6, `selftest-step-no-arena`) : une touche a été frappée, le menu
+/// texte vient sans compte à rebours, l'entrée choisie gardée, et la
+/// console est effacée (le menu graphique occupait l'écran).
+fn gfx_step_fallback() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains("gfx: step to "),
+            contains("gfx: text menu (no arena)"),
+            Expect::AllOf(vec![CLEAR_SCREEN.to_string(), MENU_TITLE.to_string()]),
+            contains("boot: menu: text (no arena)"),
+            contains("init: all checks passed"),
+        ],
+        forbids_before_input: &[("init: all checks passed", 1)],
+        forbids: vec![
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            COUNTDOWN,
+            testos::STARTED,
+        ],
+        input: vec![
+            Input::on(frame(1), ARROW_RIGHT),
+            Input::on(MENU_TITLE, "1").after_waiting(PAST_COUNTDOWN),
+        ],
+        ..gfx_base(
+            "gfx-step-fallback",
+            "menu graphique refusé après les flèches : le menu texte vient sans compte à rebours",
+            &["selftest-step-no-arena"],
+        )
+    }
+}
+
+/// Un autre système change le mode d'écran et revient (audit 4.2.1) : le
+/// mode du micrologiciel retenu reste celui d'avant le lancement, et la
+/// ligne de l'écran le dit. Sous OVMF la réinitialisation de la console au
+/// retour remet déjà le mode de la console : ce scénario ne montre pas le
+/// défaut corrigé, il garde le chemin d'un système qui change de mode.
+fn gfx_return_mode() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains(testos::STARTED_MODE_CHANGED),
+            contains(&TESTOS_RETURNED),
+            contains(frame(1)),
+            Expect::AllOf(vec![
+                "boot: screen: 2560x1600 BGR at ".to_string(),
+                ", firmware had 1280x800".to_string(),
+            ]),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            "gfx: text menu",
+        ],
+        testos: Some(Testos {
+            features: &["register-return-mode"],
+            on_esp: true,
+        }),
+        input: vec![
+            Input::on(frame(1), ARROW_DOWN_THEN_ENTER),
+            Input::on(testos::STARTED_MODE_CHANGED, ""),
+            Input::on(frame(1), "\x1b[A\r"),
+        ],
+        ..gfx_base(
+            "gfx-return-mode",
+            "un système qui change le mode d'écran et revient : le mode du micrologiciel retenu reste celui d'avant",
+            &["test-build"],
+        )
+    }
+}
+
+/// `FrameBufferBase` nul (audit 4.2.2, `selftest-framebuffer-null`) : le
+/// menu graphique passe par `Blt` au lieu de tomber en texte ; aucun mode
+/// n'est posé pour le noyau, qui démarre sans écran.
+fn gfx_framebuffer_null() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains("gfx: output Blt"),
+            contains(frame(1)),
+            contains("gfx: arena freed"),
+            contains("no screen for the kernel"),
+            contains("boot: menu: graphical"),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            "gfx: text menu",
+            testos::STARTED,
+        ],
+        ..gfx_base(
+            "gfx-framebuffer-null",
+            "tampon d'image annoncé à l'adresse nulle : menu graphique par Blt, noyau sans écran",
+            &["selftest-framebuffer-null"],
         )
     }
 }
@@ -2868,8 +3041,8 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 23);
-        assert_eq!(count(Package::Testos), 11);
+        assert_eq!(count(Package::Boot), 25);
+        assert_eq!(count(Package::Testos), 12);
     }
 
     #[test]
@@ -2937,11 +3110,16 @@ mod tests {
                 "gfx-default",
                 "gfx-light",
                 "gfx-blt",
+                "gfx-framebuffer-null",
                 "gfx-keys",
                 "gfx-escape",
+                "gfx-return-mode",
+                "gfx-step-fallback",
                 "mode-small-list",
                 "mode-edid",
                 "mode-refused",
+                "mode-refused-escape",
+                "mode-refused-chainload",
                 "mode-refused-once",
                 "mode-tiny-list",
                 "mode-report",
@@ -3373,10 +3551,16 @@ mod tests {
                 "bootimg-over-bootinfo" => &["selftest-bootimg-over-bootinfo"],
                 "bootimg-over-tables" => &["selftest-bootimg-over-tables"],
                 "menu-text-fallback" | "gfx-default" | "gfx-keys" | "gfx-escape" => &["test-build"],
+                "gfx-return-mode" => &["test-build"],
+                "gfx-framebuffer-null" => &["selftest-framebuffer-null"],
+                "gfx-step-fallback" => &["selftest-step-no-arena"],
                 "gfx-chainload-fail" | "mode-small-list" | "mode-tiny-list" => &["test-build"],
                 "mode-refused-once" => &["selftest-setmode-refused-once"],
                 "mode-edid" => &["selftest-edid"],
-                "mode-refused" | "mode-step-refused" => &["selftest-setmode-refused"],
+                "mode-refused"
+                | "mode-step-refused"
+                | "mode-refused-escape"
+                | "mode-refused-chainload" => &["selftest-setmode-refused"],
                 "mode-report" | "mode-step" | "mode-two-cards" => &["test-build"],
                 "diagnostic" | "silex-alone" | "smbios" | "smbios-3" => &["test-build"],
                 "smbios-unreadable" => &["selftest-smbios-unreadable"],

@@ -72,7 +72,10 @@ pub enum LogReport {
 impl LogReport {
     /// Vrai si l'utilisateur doit le lire même sans l'avoir demandé.
     pub const fn is_warning(&self) -> bool {
-        matches!(self, Self::Refused(_) | Self::NotWritten { .. })
+        matches!(
+            self,
+            Self::NoRegion | Self::Refused(_) | Self::NotWritten { .. }
+        )
     }
 }
 
@@ -227,7 +230,8 @@ mod tests {
             "dmesg: no previous kernel log"
         );
         for (report, warning) in [
-            (LogReport::NoRegion, false),
+            // Audit 4.1.7 : la ligne dit « warning », l'avertissement aussi.
+            (LogReport::NoRegion, true),
             (LogReport::Empty, false),
             (written, false),
             (failed, true),

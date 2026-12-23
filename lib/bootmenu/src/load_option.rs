@@ -20,6 +20,9 @@ pub const TYPE_MEDIA: u8 = 0x04;
 pub const SUBTYPE_FILE_PATH: u8 = 0x04;
 const TYPE_END: u8 = 0x7F;
 const SUBTYPE_END: u8 = 0xFF;
+// Le sous-type 0x01 (`END_INSTANCE`) finit une instance d'un chemin à
+// plusieurs instances : `next_node` s'arrête à tout nœud de type 0x7F,
+// seule la première instance compte.
 /// Nœud de fin de chemin complet, sous sa forme canonique (type `0x7F`,
 /// sous-type `0xFF`, longueur 4).
 pub const END_NODE: [u8; 4] = [TYPE_END, SUBTYPE_END, 0x04, 0x00];
@@ -83,7 +86,8 @@ pub(crate) struct Node<'a> {
     pub(crate) rest: &'a [u8],
 }
 
-/// Lit le premier nœud de `list`. `Ok(None)` : liste épuisée ou nœud de fin.
+/// Lit le premier nœud de `list`. `Ok(None)` : liste épuisée ou nœud de fin
+/// (fin du chemin entier, ou de sa première instance).
 pub(crate) fn next_node(list: &[u8]) -> Result<Option<Node<'_>>, LoadOptionError> {
     if list.is_empty() {
         return Ok(None);
@@ -97,7 +101,7 @@ pub(crate) fn next_node(list: &[u8]) -> Result<Option<Node<'_>>, LoadOptionError
     }
     let data = list.get(NODE_HEADER_SIZE..length).ok_or(malformed)?;
     let rest = list.get(length..).ok_or(malformed)?;
-    if kind == TYPE_END && subkind == SUBTYPE_END {
+    if kind == TYPE_END {
         return Ok(None);
     }
     Ok(Some(Node {
@@ -180,7 +184,8 @@ const BACKSLASH: [u8; 2] = [b'\\', 0];
 /// dernière compte. Chaque morceau s'arrête à son premier zéro.
 ///
 /// Ne panique jamais : sur une liste malformée, rend ce qui a été trouvé
-/// avant l'anomalie.
+/// avant l'anomalie. Des nœuds « fichier » vides ne nomment aucun fichier :
+/// [`FilePath::Missing`].
 pub fn file_path_of(device_path: &[u8], out: &mut [u8]) -> FilePath {
     let mut found = FilePath::Missing;
     let mut in_run = false;
@@ -202,7 +207,10 @@ pub fn file_path_of(device_path: &[u8], out: &mut [u8]) -> FilePath {
             found = append_piece(out, written, piece);
         }
     }
-    found
+    match found {
+        FilePath::Joined(0) => FilePath::Missing,
+        found => found,
+    }
 }
 
 /// Ajoute `piece` au chemin `out[..written]`, avec un seul `\` entre les
@@ -237,12 +245,13 @@ fn append_piece(out: &mut [u8], written: usize, piece: &[u8]) -> FilePath {
 }
 
 /// Coupe les données d'un nœud au premier zéro UTF-16 aligné : le
-/// micrologiciel ne lit un chemin que jusque-là.
+/// micrologiciel ne lit un chemin que jusque-là ; sans zéro, à la dernière
+/// unité entière (un octet impair final n'en est pas une).
 fn cut_at_terminator(data: &[u8]) -> &[u8] {
     let end = data
         .chunks_exact(2)
         .position(|unit| unit == [0, 0])
-        .map_or(data.len(), |index| index * 2);
+        .map_or(data.len() & !1, |index| index * 2);
     data.get(..end).unwrap_or(data)
 }
 
@@ -260,12 +269,23 @@ fn unit_of(pair: &[u8]) -> u16 {
     read_u16(pair, 0).unwrap_or(0)
 }
 
-fn utf16_eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len()
-        && a.len().is_multiple_of(2)
-        && a.chunks_exact(2)
-            .zip(b.chunks_exact(2))
-            .all(|(x, y)| fold_ascii(unit_of(x)) == fold_ascii(unit_of(y)))
+/// Unités d'un chemin de fichier (UTF-16LE) telles qu'EDK2 les compare :
+/// sans `\` de tête, un seul `\` là où il y en a plusieurs de suite, casse
+/// ASCII repliée.
+fn path_units(path: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    let separator = u16::from(b'\\');
+    let mut previous = separator;
+    path.chunks_exact(2).map(unit_of).filter_map(move |unit| {
+        let doubled = unit == separator && previous == separator;
+        previous = unit;
+        (!doubled).then_some(fold_ascii(unit))
+    })
+}
+
+/// Vrai si les chemins `a` et `b` (UTF-16LE, longueurs paires) désignent le
+/// même fichier ([`path_units`]).
+fn same_file_path(a: &[u8], b: &[u8]) -> bool {
+    a.len().is_multiple_of(2) && b.len().is_multiple_of(2) && path_units(a).eq(path_units(b))
 }
 
 /// Chemin du chargeur de secours d'un volume (chemin « média amovible »
@@ -300,7 +320,8 @@ pub struct OwnImage<'a> {
 /// pas `own`.
 ///
 /// Une entrée est celle du chargeur si son fichier est celui de `own`
-/// (comparaison insensible à la casse pour l'ASCII seulement) ET si elle
+/// (comparaison insensible à la casse pour l'ASCII seulement, sans `\` de
+/// tête ni `\` doublés, comme EDK2) ET si elle
 /// n'a pas de nœud « Hard Drive » ou que ce nœud désigne la partition de
 /// `own` ([`same_partition`]). Le chargeur de secours `\EFI\BOOT\BOOTX64.EFI`
 /// d'un autre volume (celui d'un autre système) reste ainsi proposé ; si la
@@ -315,7 +336,7 @@ pub fn is_bootable_entry(option: &LoadOption<'_>, own: &OwnImage<'_>) -> bool {
             // Plus long que tout chemin du chargeur : pas le sien.
             FilePath::TooLong => None,
         };
-        let same_file = path.is_some_and(|path| utf16_eq_ignore_ascii_case(path, own.file_path));
+        let same_file = path.is_some_and(|path| same_file_path(path, own.file_path));
         let same_partition = match hard_drive_node(option.device_path) {
             None => true,
             Some(entry) => own
@@ -810,8 +831,8 @@ mod tests {
         odd.push(0x41);
         let mut other = odd.clone();
         *other.last_mut().unwrap() = 0x42;
-        assert!(!utf16_eq_ignore_ascii_case(&odd, &odd));
-        assert!(!utf16_eq_ignore_ascii_case(&odd, &other));
+        assert!(!same_file_path(&odd, &odd));
+        assert!(!same_file_path(&odd, &other));
         // Même sans passer par le nœud : une entrée au chemin impair est proposée.
         let nodes = [Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, odd.clone()), end_node()];
         let bytes = load_option(1, "x", &nodes, &[]);
@@ -827,7 +848,7 @@ mod tests {
         // masquée à tort).
         let own = utf16("\\K", false);
         let kelvin = utf16("\\\u{212A}", false);
-        assert!(!utf16_eq_ignore_ascii_case(&kelvin, &own));
+        assert!(!same_file_path(&kelvin, &own));
     }
 
     fn ascii(desc: &[u8], capacity: usize) -> String {
@@ -873,5 +894,79 @@ mod tests {
     #[test]
     fn description_to_ascii_ignores_an_odd_trailing_byte() {
         assert_eq!(ascii(&[b'a', 0, b'b'], 32), "a");
+    }
+
+    /// Audit 4.1.1 : un nœud « fichier » vide ne désigne aucun fichier ;
+    /// l'entrée n'est pas proposée et le chargeur prend le chemin de
+    /// secours.
+    #[test]
+    fn an_empty_file_node_names_no_file() {
+        let empty = encode_nodes(&[file_node(""), end_node()]);
+        assert_eq!(path_of(&empty), None);
+        let also_empty = encode_nodes(&[Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, Vec::new())]);
+        assert_eq!(path_of(&also_empty), None);
+        assert!(!bootable(&[file_node(""), end_node()], None));
+        assert_eq!(own_path(Some(&empty)), utf16(FALLBACK_LOADER_PATH, false));
+    }
+
+    /// Audit 4.1.2 : `EFI\BOOT\BOOTX64.EFI` et `\\EFI\\BOOT\BOOTX64.EFI`
+    /// sont le même fichier que `\EFI\BOOT\BOOTX64.EFI` (EDK2 ignore le `\`
+    /// de tête et les `\` doublés) : l'entrée de Silex reste cachée.
+    #[test]
+    fn a_missing_or_doubled_separator_is_the_same_file() {
+        for path in [
+            "EFI\\BOOT\\BOOTX64.EFI",
+            "\\\\EFI\\BOOT\\BOOTX64.EFI",
+            "\\EFI\\\\BOOT\\bootx64.efi",
+        ] {
+            assert!(!bootable(&[file_node(path), end_node()], None), "{path}");
+        }
+        assert!(bootable(
+            &[file_node("\\EFI\\BOOTX64.EFI"), end_node()],
+            None
+        ));
+        assert!(bootable(
+            &[file_node("\\EFIBOOT\\BOOTX64.EFI"), end_node()],
+            None
+        ));
+    }
+
+    /// Audit 4.1.3 : dans un chemin complet à partitions imbriquées, la
+    /// partition est la dernière (celle qui porte le système de fichiers),
+    /// comme pour le développement d'un chemin court.
+    #[test]
+    fn the_innermost_partition_is_the_entrys() {
+        let nested = [
+            partition_node(1),
+            partition_node(5),
+            file_node(FALLBACK),
+            end_node(),
+        ];
+        assert!(!bootable(&nested, Some(5)));
+        assert!(bootable(&nested, Some(1)));
+    }
+
+    /// Audit 4.1.4 : `END_INSTANCE` (0x7F/0x01) finit la première instance ;
+    /// la suivante n'est pas lue comme la suite du chemin.
+    #[test]
+    fn the_first_instance_of_a_path_is_the_path() {
+        let path = encode_nodes(&[
+            file_node("\\first.efi"),
+            Node(TYPE_END, 0x01, Vec::new()),
+            file_node("\\second.efi"),
+            end_node(),
+        ]);
+        assert_eq!(path_of(&path), Some(utf16("\\first.efi", false)));
+    }
+
+    /// Audit 4.1.4 : un nœud « fichier » de longueur impaire, sans zéro,
+    /// est lu jusqu'à sa dernière unité entière.
+    #[test]
+    fn an_odd_file_node_is_cut_to_whole_units() {
+        let mut data = utf16(FALLBACK, false);
+        data.push(b'X');
+        let nodes = [Node(TYPE_MEDIA, SUBTYPE_FILE_PATH, data), end_node()];
+        assert_eq!(path_of(&encode_nodes(&nodes)), Some(utf16(FALLBACK, false)));
+        assert!(!bootable(&nodes, None));
     }
 }

@@ -17,7 +17,7 @@ use galet_bootmenu::{
     hard_drive_node, is_bootable_entry, keep_entries, own_file_path, parse_load_option,
     read_growing, redraw, render_countdown, render_menu,
 };
-use galet_gfx::{DIAGNOSTIC_LABEL, SILEX_LABEL_MAX, TIMEOUT_SECONDS, TextReason, silex_label};
+use galet_gfx::{DIAGNOSTIC_LABEL, SILEX_LABEL_MAX, TIMEOUT_SECONDS, silex_label};
 use uefi::boot::{
     self, EventType, MemoryType, OpenProtocolAttributes, OpenProtocolParams, TimerTrigger, Tpl,
 };
@@ -204,11 +204,16 @@ fn show(
             let (default, seconds) = tried.map_or((0, TIMEOUT_SECONDS), |t| (t, 0));
             match gfx::run(labels, default, seconds) {
                 gfx::Outcome::Boot(index) => index,
-                gfx::Outcome::Text(reason, selected) => {
+                gfx::Outcome::Text(fallback) => {
                     graphics = false;
                     TEXT_ONLY.store(true, Ordering::Relaxed);
-                    trace!("text menu ({})", reason.as_str());
-                    menu = text_menu_after(reason, count, selected.or(tried), back.is_some());
+                    trace!("text menu ({})", fallback.reason.as_str());
+                    let fallback = gfx::Fallback {
+                        selected: fallback.selected.or(tried),
+                        stopped: fallback.stopped || back.is_some(),
+                        ..fallback
+                    };
+                    menu = text_menu_after(fallback, count);
                     choose(&mut menu, entries, version)
                 }
             }
@@ -232,8 +237,13 @@ fn show(
             Choice::Other(index) => index,
         };
         // Un autre système reçoit l'écran tel que le micrologiciel l'avait
-        // laissé, et les messages de son lancement passent par sa console.
+        // laissé, et les messages de son lancement passent par sa console :
+        // réinitialisée (le menu graphique est effacé, le curseur rallumé)
+        // même quand aucun mode n'était à remettre.
         gfx::restore_firmware_mode();
+        if graphics {
+            reset_console();
+        }
         // Entrée illisible entre-temps : Silex, démarrage ordinaire.
         let Some((option, label)) = entries.get(other) else {
             return started(false);
@@ -277,32 +287,30 @@ fn show(
     }
 }
 
-/// Menu texte qui prend la suite du menu graphique : console effacée (le
-/// menu graphique occupait l'écran) ; sans compte à rebours si une touche
-/// l'avait arrêté (Échap), après un lancement ou au retour d'une erreur du
-/// chargement (`stopped`), sinon le menu de départ.
-fn text_menu_after(
-    reason: TextReason,
-    count: usize,
-    selected: Option<usize>,
-    stopped: bool,
-) -> Menu {
-    let shown = !matches!(
-        reason,
-        TextReason::NoGop | TextReason::BitMask | TextReason::TooSmall | TextReason::TooLarge
-    );
-    if shown {
-        console::with_out(|out| {
-            let _ = out.reset(false);
-            let _ = out.set_color(Color::LightGray, Color::Black);
-            let _ = out.enable_cursor(true);
-        });
+/// Menu texte qui prend la suite du menu graphique : console effacée si le
+/// menu graphique a occupé l'écran (`drawn`) ; sans compte à rebours si une
+/// touche l'avait arrêté (Échap, flèches), après un lancement ou au retour
+/// d'une erreur du chargement (`stopped`), ou si une autre entrée que Silex
+/// était choisie ; sinon le menu de départ.
+fn text_menu_after(fallback: gfx::Fallback, count: usize) -> Menu {
+    if fallback.drawn {
+        reset_console();
     }
-    match (reason, selected) {
-        (TextReason::Console, Some(index)) => Menu::after_launch(count, index),
-        (_, Some(index)) if index > 0 || stopped => Menu::after_launch(count, index),
+    match fallback.selected {
+        Some(index) if index > 0 || fallback.stopped => Menu::after_launch(count, index),
+        None if fallback.stopped => Menu::after_launch(count, 0),
         _ => Menu::new(count, MENU_TIMEOUT_TICKS),
     }
+}
+
+/// Console du micrologiciel remise à neuf après le menu graphique : écran
+/// effacé, gris clair sur noir, curseur allumé.
+fn reset_console() {
+    console::with_out(|out| {
+        let _ = out.reset(false);
+        let _ = out.set_color(Color::LightGray, Color::Black);
+        let _ = out.enable_cursor(true);
+    });
 }
 
 /// Image du chargeur : chemin de son fichier (copié dans `path_buf`,
@@ -313,7 +321,7 @@ fn own_image<'a>(
     path_buf: &'a mut [u8; FILE_PATH_MAX],
     partition_buf: &'a mut [u8; OWN_PARTITION_MAX],
 ) -> OwnImage<'a> {
-    let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok();
+    let image = crate::shared::open::<LoadedImage>(boot::image_handle()).ok();
     let image_path = image
         .as_ref()
         .and_then(|image| image.file_path())

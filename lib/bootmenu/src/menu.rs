@@ -27,14 +27,14 @@ pub enum Choice {
 /// Nombre d'entrées d'un menu qui propose `others` autres systèmes :
 /// Silex, eux, puis le diagnostic.
 pub const fn entry_count(others: usize) -> usize {
-    others + 2
+    others.saturating_add(2)
 }
 
 /// Ce que désigne l'entrée `index` d'un menu de `others` autres systèmes :
 /// Silex d'abord, les autres systèmes ensuite, le diagnostic en dernier.
 /// Un indice hors du menu désigne Silex, démarrage ordinaire.
 pub const fn choice(index: usize, others: usize) -> Choice {
-    if index == 0 || index > others + 1 {
+    if index == 0 || index > others.saturating_add(1) {
         Choice::Silex
     } else if index <= others {
         Choice::Other(index - 1)
@@ -255,6 +255,20 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit 4.1.8 : aucun nombre d'entrées ne fait déborder le compte.
+    #[test]
+    fn counts_never_overflow() {
+        assert_eq!(entry_count(usize::MAX), usize::MAX);
+        assert_eq!(
+            choice(usize::MAX, usize::MAX),
+            Choice::Other(usize::MAX - 1)
+        );
+        assert_eq!(
+            choice(usize::MAX - 1, usize::MAX - 1),
+            Choice::Other(usize::MAX - 2)
+        );
+    }
 
     #[test]
     fn the_first_entry_is_silex_the_last_its_diagnostic_the_others_between() {

@@ -92,6 +92,14 @@ selftest-dmesg-undeletable = ["test-build", "selftest-dmesg-seed"]
 # (OVMF n'en donne pas) : le mode natif de la dalle est pris même s'il
 # n'est ni celui du micrologiciel ni le plus grand (scénario `mode-edid`).
 selftest-edid = ["test-build"]
+# `FrameBufferBase` nul, comme l'annoncerait un micrologiciel défaillant : le
+# menu graphique passe par `Blt`, le noyau ne reçoit pas d'écran (scénario
+# `gfx-framebuffer-null`).
+selftest-framebuffer-null = ["test-build"]
+# Arène refusée au menu graphique après un changement de mode par les
+# flèches : le menu texte prend la suite sans relancer le compte à rebours
+# (scénario `gfx-step-fallback`).
+selftest-step-no-arena = ["test-build"]
 # `SetMode` donné pour refusé : le mode du micrologiciel est gardé, et dit
 # (scénario `mode-refused`).
 selftest-setmode-refused = ["test-build"]
@@ -109,7 +117,8 @@ selftest-exit-refused = ["test-build"]
 # processeur graphique intégré pose le sien sur du matériel réel et où QEMU
 # n'a rien : le noyau doit projeter l'écran au-dessus de 4 Gio et démarrer
 # (scénario `screen-high` du banc de Basalte). Le chargeur garde le vrai
-# tampon pour ses propres écritures.
+# tampon pour ses propres écritures, et ne peint pas le dernier jalon, que
+# les tables du noyau projetteraient à l'adresse annoncée.
 selftest-high-framebuffer = ["test-build"]
 # Tampon d'image annoncé au noyau placé dans une région `FirmwareReserved`
 # de la carte transmise (le tampon, seize pages avant lui et seize pages

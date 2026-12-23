@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.8.2 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.9.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -388,7 +388,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.8.2 | GRUB 2 |
+| | Galet 0.9.0 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -405,7 +405,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 54 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 59 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
@@ -550,11 +550,11 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 54 scénarios QEMU (55 scénarios en tout, dont
+`cargo xtask test` lance 59 scénarios QEMU (60 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-34 variantes compilées du chargeur et de testos.
+37 variantes compilées du chargeur et de testos.
 
-**Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
+**Menu graphique** (neuf scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
 prise) est comparée au pixel près au même menu rendu sur l'hôte par
 `galet-gfx` à la taille de l'écran capturé — `gfx-default` (menu neuf,
@@ -566,9 +566,15 @@ première ligne —, Entrée lance testos, après le retour au mode du
 micrologiciel), `gfx-escape` (Échap rend le menu texte, même entrée
 choisie, dans le mode du micrologiciel remis : le mode sûr),
 `menu-text-fallback` (sans carte graphique : le menu texte, Silex
-démarré).
+démarré), `gfx-framebuffer-null` (`selftest-framebuffer-null` : tampon
+d'image annoncé à l'adresse nulle, le menu graphique passe par `Blt` au
+lieu du menu texte, le noyau démarre sans écran), `gfx-step-fallback`
+(`selftest-step-no-arena` : arène refusée après une flèche, le menu
+texte vient sans compte à rebours, console effacée), `gfx-return-mode`
+(testos `register-return-mode` pose un autre mode puis revient : le mode
+du micrologiciel retenu reste celui d'avant le lancement).
 
-**Mode d'écran** (neuf scénarios, et ceux du menu graphique) : sous
+**Mode d'écran** (onze scénarios, et ceux du menu graphique) : sous
 QEMU, OVMF offre une liste de modes qui dépend de la mémoire vidéo de la
 carte et ne donne pas d'EDID. `gfx-default` exige le plus grand mode de la liste
 (`boot: screen: 2560x1600 … largest mode offered (no EDID), firmware had
@@ -580,6 +586,11 @@ en lui) exige le mode natif de la dalle, ni celui d'OVMF ni le plus
 grand ; `mode-refused` (`selftest-setmode-refused`) exige le mode du
 micrologiciel gardé, menu graphique compris, la raison dite et le code
 UEFI du refus sur la ligne `boot: mode`, après quatre modes essayés ;
+`mode-refused-escape` (même refus, puis Échap : la ligne de l'écran
+garde la raison du refus, pas « text menu, safe mode ») ;
+`mode-refused-chainload` (même refus, puis l'autre système lancé du
+menu graphique : la console est effacée avant son lancement, même sans
+mode à remettre) ;
 `mode-refused-once` (`selftest-setmode-refused-once` : le premier
 `SetMode` seul est refusé) exige que le meilleur des modes restants soit
 pris (2 560 × 1 440) et que la ligne `boot: mode` dise les deux
@@ -692,7 +703,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.8.2)
+## Limites connues (0.9.0)
 
 - **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
   essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y
@@ -705,6 +716,14 @@ suite et Silex démarre.
   refusée par le volume) ne s'y voient pas : OVMF couvre l'écran par un
   MTRR, démarre avec `CR4.PGE` nul (`cr4 0x668`) et supprime toujours ;
   seule la fenêtre non cachable est relue sous QEMU, dans les tables.
+  Celles de la 0.9.0 (tampon d'image nul ou mal aligné pris pour
+  `PixelBltOnly`, EDID cherché sur toutes les poignées, sortie retenue
+  retrouvée par sa poignée, seconde carte déjà au bon mode tenue par
+  Galet, `rdmsr` gardés par `CPUID`, protocole `LoadedImage` ouvert sans
+  exclusivité) sont, hormis le tampon nul simulé par
+  `selftest-framebuffer-null`, hors de portée de QEMU : OVMF n'a qu'un
+  EDID absent, des poignées stables, des tampons alignés et un processeur
+  qui déclare APIC, PAT et MTRR.
 - **Le gel de la 0.4.2 ne s'est plus produit, sa cause n'est pas
   isolée.** Sur ce portable, la 0.4.2 s'arrêtait au pavé jaune : le
   micrologiciel ne revenait pas de `GetMemoryMap` ou

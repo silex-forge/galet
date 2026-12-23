@@ -37,13 +37,15 @@ impl KernelFile {
 
     /// Plage physique des pages du fichier, en lecture seule : l'image de
     /// démarrage n'a qu'un alias non inscriptible dans la projection
-    /// physique (le texte d'`init` est projeté depuis ses pages).
-    pub fn read_only_range(&self) -> KernelRange {
-        KernelRange {
+    /// physique (le texte d'`init` est projeté depuis ses pages). `None`
+    /// pour un fichier vide : aucune page, et `start` n'est alors qu'un
+    /// pointeur factice, pas une adresse physique.
+    pub fn read_only_range(&self) -> Option<KernelRange> {
+        (self.pages != 0).then(|| KernelRange {
             start: PhysAddr::new(self.start.as_ptr() as u64),
             len: (self.pages * PAGE_SIZE as usize) as u64,
             writable: false,
-        }
+        })
     }
 
     /// Garde les pages pour le noyau (elles restent `LOADER_DATA`, donc

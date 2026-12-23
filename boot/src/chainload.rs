@@ -164,6 +164,9 @@ fn load_file_only_once(file_only: &[u8], out: &mut [u8]) -> (usize, Option<Handl
     });
     let volumes = in_expansion_order(by_media).filter_map(volume_path);
     load_from_first(volumes, |volume| {
+        // Rien d'un volume essayé avant ne reste dans `out` : le chemin
+        // essayé (`tried_path`) est celui du dernier volume, ou aucun.
+        out.fill(0);
         let path = expand_file_only(volume.as_ref(), file_only, out)
             .ok()
             .and_then(|len| out.get(..len))
@@ -326,7 +329,10 @@ fn connect_all_controllers() {
 /// Donne `data` comme options de chargement à l'image `image` (non démarrée).
 fn set_load_options(image: Handle, data: &[u8]) -> uefi::Result {
     let size = u32::try_from(data.len()).map_err(|_| uefi::Error::from(Status::BAD_BUFFER_SIZE))?;
-    let mut loaded = boot::open_protocol_exclusive::<LoadedImage>(image)?;
+    // Sans exclusivité, comme partout dans Galet : une ouverture exclusive
+    // serait refusée (`EFI_ACCESS_DENIED`) si un pilote tenait déjà le
+    // protocole de l'image.
+    let mut loaded = crate::shared::open::<LoadedImage>(image)?;
     // SAFETY: `data` emprunte le tampon de l'entrée, que l'appelant de
     // `start` garde vivant et inchangé jusqu'au retour de `start_image` ;
     // l'image ne lit ses options que pendant qu'elle s'exécute.

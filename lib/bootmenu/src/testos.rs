@@ -81,6 +81,11 @@ pub const STARTED: &str = "testos: started";
 pub const STARTED_OK: &str = "testos: started (options ok)";
 /// Démarré avec les options `galet-testos-return` : il rend la main.
 pub const STARTED_RETURNING: &str = "testos: started (options ok), returning";
+/// Démarré avec les options `galet-testos-return-mode` : il pose un autre
+/// mode d'écran que celui où il a été lancé (le deuxième du GOP), puis rend
+/// la main, comme un système qui change de mode et revient.
+pub const STARTED_MODE_CHANGED: &str =
+    "testos: started (options ok), screen mode changed, returning";
 /// Démarré avec les options `galet-testos-disconnect` : les pilotes de son
 /// volume sont déconnectés (plus de système de fichiers), il rend la main.
 pub const STARTED_DISCONNECTED: &str =
@@ -124,6 +129,7 @@ mod tests {
             STARTED_OK,
             STARTED_RETURNING,
             STARTED_DISCONNECTED,
+            STARTED_MODE_CHANGED,
             STARTED_MISSING,
             STARTED_NO_OPTIONS,
         ] {
@@ -131,6 +137,7 @@ mod tests {
         }
         assert!(STARTED_RETURNING.starts_with(STARTED_OK));
         assert!(STARTED_DISCONNECTED.starts_with(STARTED_OK));
+        assert!(STARTED_MODE_CHANGED.starts_with(STARTED_OK));
     }
 
     #[test]

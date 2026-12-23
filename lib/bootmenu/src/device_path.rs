@@ -98,10 +98,13 @@ fn hard_drive_nodes(device_path: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> 
     })
 }
 
-/// Premier nœud « Hard Drive » de `device_path` (octets bruts, en-tête
-/// compris), s'il existe.
+/// Dernier nœud « Hard Drive » de `device_path` (octets bruts, en-tête
+/// compris), s'il existe : la partition qui porte le système de fichiers,
+/// la plus intérieure d'un chemin à partitions imbriquées (celle que
+/// [`expand_short_form`] garde aussi). Dans un chemin court, c'est son
+/// premier nœud.
 pub fn hard_drive_node(device_path: &[u8]) -> Option<&[u8]> {
-    hard_drive_nodes(device_path).next().map(|(_, node)| node)
+    hard_drive_nodes(device_path).last().map(|(_, node)| node)
 }
 
 /// Taille d'un nœud « Hard Drive » (en-tête compris).
@@ -159,10 +162,10 @@ pub fn same_partition(a: &[u8], b: &[u8]) -> bool {
 /// nœuds « Hard Drive » de `candidate` sont comparés, ceux d'une partition
 /// imbriquée compris, comme le fait EDK2 (`BmMatchPartitionDevicePathNode`).
 pub fn matches_partition(short_form: &[u8], candidate: &[u8]) -> bool {
-    is_short_form(short_form)
-        && hard_drive_node(short_form).is_some_and(|wanted| {
-            hard_drive_nodes(candidate).any(|(_, found)| same_partition(wanted, found))
-        })
+    first_node(short_form).is_some_and(|(kind, subkind, wanted, _)| {
+        is_hard_drive(kind, subkind)
+            && hard_drive_nodes(candidate).any(|(_, found)| same_partition(wanted, found))
+    })
 }
 
 /// Développe le chemin court `short_form` dans `out` avec le premier

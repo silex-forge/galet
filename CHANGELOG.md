@@ -6,6 +6,34 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.9.0 — 2026-12-23 · « Conformité : le lot 2 de l'audit »
+
+Deuxième des quatre lots de l'audit de la 0.8.1 : entrées `Boot####`, chemins UEFI, carte mémoire, GOP, EDID, console et chaînage. Chaque constat relu dans le code ; chaque correction de `lib/*` a son essai rouge d'abord (hôte et Miri), chaque correction de `boot/` son scénario quand QEMU peut la montrer.
+
+- **Entrées `Boot####`** (`galet-bootmenu`) :
+  - un nœud « fichier » vide ne fait plus une entrée démarrable (`FilePath::Missing` au lieu de `Joined(0)`) ;
+  - le masquage de Silex compare les chemins comme EDK2 : `\` initial facultatif, `\\` doublés fondus, casse ASCII ignorée (`EFI\BOOT\BOOTX64.EFI` est le même fichier que `\EFI\BOOT\BOOTX64.EFI`) ;
+  - la partition d'une entrée est la plus intérieure (dernier nœud « Hard Drive »), pour le masquage comme pour le développement de la forme courte ;
+  - un chemin à plusieurs instances s'arrête à la fin de la première (`END_INSTANCE`, `0x7F/0x01`), un nœud « fichier » de longueur impaire est coupé à l'unité UTF-16 entière ;
+  - les compteurs du menu (`entry_count`, `choice`) saturent au lieu de déborder.
+- **Carte mémoire** : une région gardée de zéro page ne découpe plus un descripteur, aucune tranche de zéro page n'est émise, une région hors de la grille des pages couvre ses pages entières ; le recouvrement de deux régions est documenté (la première l'emporte). `LogReport::NoRegion` est un avertissement, comme son libellé (`is_warning`, qui ne sert qu'aux essais).
+- **EDID** : un descripteur détaillé entrelacé n'est plus pris pour la dalle (en 1080i, la hauteur codée est 540 : 1 920 × 1 080 aurait été refusé comme plus grand que la dalle) ; la taille native est cherchée dans les EDID de toutes les poignées, plus seulement de la première.
+- **Mode d'écran** :
+  - le mode du micrologiciel est retenu une fois, à l'arrivée de Galet : un autre système qui en pose un autre et revient ne le remplace plus (scénario **`gfx-return-mode`**, testos `register-return-mode` ; OVMF remet déjà le mode de sa console au retour, le scénario ne montre donc pas le défaut, il garde le chemin) ;
+  - le mode sûr ne dit plus « text menu, safe mode » quand Galet n'avait posé aucun mode : la raison d'avant reste (scénario **`mode-refused-escape`**, rouge avant : `firmware mode kept (text menu, safe mode)` après un `SetMode` refusé) ; un retour au mode du micrologiciel refusé laisse le mode de Galet tenu, et dit ;
+  - un tampon d'image nul ou mal aligné fait du mode un mode `PixelBltOnly` : menu par `Blt` au lieu du menu texte, aucun écran pour le noyau (scénario **`gfx-framebuffer-null`**, fonctionnalité `selftest-framebuffer-null`, rouge avant : menu texte) ;
+  - une autre poignée que la première déjà au bon mode est tenue par Galet comme un mode qu'il aurait posé (lignes du chargeur sur le même écran que le menu) ; la sortie retenue est retrouvée par sa poignée, plus par son rang, dans le rapport (`using none of them` si elle a disparu).
+- **Chaînage et menu texte** :
+  - la console est réinitialisée avant le lancement d'un autre système depuis le menu graphique, même sans mode à remettre (scénario **`mode-refused-chainload`**, rouge avant : testos démarrait sur l'image du menu) ;
+  - un repli en texte après une flèche ne relance plus le compte à rebours, et garde l'entrée choisie ; la console n'est effacée que si le menu graphique a été affiché (scénario **`gfx-step-fallback`**, fonctionnalité `selftest-step-no-arena`, rouge avant : `Booting 1 in 3 s`) ;
+  - le chemin essayé d'une entrée réduite au fichier est celui du dernier volume essayé, plus un reste d'un volume précédent ;
+  - `LoadedImage` (de Galet et de l'image lancée) est ouvert sans exclusivité (`boot/src/shared.rs`), comme partout ailleurs : une ouverture exclusive peut être refusée.
+- **Bords** : l'image de démarrage vide ne donne plus de plage factice à l'adresse 1 (`read_only_range` rend `Option`) ; `boot: cpu:` ne lit `IA32_APIC_BASE`, `IA32_PAT` et `IA32_MTRR_DEF_TYPE` que si `CPUID.01h:EDX` les déclare (0 sinon) ; la ligne `boot: gop #N: sizes:` tient dans une ligne de la console de Galet (768 octets, vérifié à la compilation) ; les derniers mots dans le mode de Galet partent sur le port série du micrologiciel, comme ses autres lignes ; avec `selftest-high-framebuffer`, le dernier jalon n'est plus peint à l'adresse annoncée, où il n'y a pas de tampon.
+- **Écarté, avec raison** : `kernel_version` exigeant un séparateur avant `silex ` — dans le vrai `kernel.elf`, la bannière suit d'autres données de `.rodata` sans séparateur (`t\x01\x00\x00\t\x00\x00\x00`), la correction perdrait la version, et deux versions différentes donnent déjà `None` ; le bit « preferred timing » de l'EDID (octet 24) — obligatoire en 1.3, et le premier descripteur reste le mode préféré en 1.4.
+- **Taille de `BOOTX64.EFI`** : 294 912 octets avant, 296 960 après (plafond 327 680, marge 30 720).
+- 60 scénarios, 59 lancés par `cargo xtask test`, 37 variantes compilées.
+- **Non prouvé** : rien n'a tourné sur matériel réel. QEMU n'offre ni EDID (hors `selftest-edid`) ni EDID entrelacé, ni poignée GOP qui change après `connect_all_controllers`, ni seconde carte déjà au bon mode, ni processeur sans APIC, PAT ou MTRR (et sous QEMU `rdmsr` n'y lèverait pas de faute), ni pilote qui tienne `LoadedImage` en exclusivité ; ces corrections ne sont prouvées que par lecture et par les scénarios qui passent toujours.
+
 ## 0.8.2 — 2026-12-23 · « Sûreté et matériel réel : le lot 1 de l'audit »
 
 Premier des quatre lots de l'audit de la 0.8.1 (16 décembre), chaque constat relu dans le code avant d'être corrigé.

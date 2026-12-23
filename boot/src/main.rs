@@ -17,6 +17,7 @@ mod heap;
 mod load;
 mod memory;
 mod menu;
+mod shared;
 mod trace;
 
 use core::convert::Infallible;
@@ -316,8 +317,11 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     for range in guard.kernel_ranges() {
         aliases.push(*range)?;
     }
-    if let Some(file) = &boot_image {
-        aliases.push(file.read_only_range())?;
+    if let Some(range) = boot_image
+        .as_ref()
+        .and_then(load::KernelFile::read_only_range)
+    {
+        aliases.push(range)?;
     }
     memory::map_physical_memory(&mut mapper, &physical_memory, aliases.as_slice())?;
     // Le tampon d'image dans les tables du noyau : il y écrit dès son
@@ -469,8 +473,12 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
     }
     let info_virt = handoff.write_boot_info(info);
     console::mark(MARK_CONTRACT_WRITTEN);
+    // Avec `selftest-high-framebuffer`, la fenêtre des tables du noyau
+    // projette l'adresse annoncée, où il n'y a pas de tampon : le dernier
+    // jalon n'est pas peint.
     let last_mark = screen_window
         .as_ref()
+        .filter(|_| !cfg!(feature = "selftest-high-framebuffer"))
         .and_then(|window| console::mark_through(window, MARK_KERNEL_TABLES));
     // SAFETY: `root` projette les segments du noyau (dont `entry`), sa pile
     // et la mémoire vive à `PHYS_OFFSET`, dont le `BootInfo` et les régions

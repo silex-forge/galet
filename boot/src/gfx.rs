@@ -37,7 +37,7 @@ use uefi::proto::console::gop::{
     self, BltOp, BltPixel, BltRegion, EdidActive, EdidDiscovered, GraphicsOutput,
 };
 use uefi::proto::device_path::DevicePath;
-use uefi::{Handle, Status};
+use uefi::{Handle, Identify, Status};
 use uefi_raw::protocol::console::{GraphicsOutputModeInformation, GraphicsPixelFormat};
 
 /// Thème choisi à la construction.
@@ -52,8 +52,33 @@ const THEME: Theme = if cfg!(feature = "theme-light") {
 pub enum Outcome {
     /// Démarrer l'entrée de ce rang (0 = Silex).
     Boot(usize),
-    /// Menu texte, pour cette raison, avec l'entrée choisie s'il y en a une.
-    Text(TextReason, Option<usize>),
+    /// Menu texte, pour cette raison.
+    Text(Fallback),
+}
+
+/// Repli du menu graphique vers le menu texte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fallback {
+    pub reason: TextReason,
+    /// L'entrée choisie, s'il y en a une.
+    pub selected: Option<usize>,
+    /// Plus de compte à rebours : une touche l'a arrêté (flèches comprises),
+    /// ou le menu n'en avait pas.
+    pub stopped: bool,
+    /// Le menu graphique a été affiché : l'écran est à effacer.
+    pub drawn: bool,
+}
+
+impl Fallback {
+    /// Repli avant tout affichage, sans touche frappée.
+    const fn early(reason: TextReason) -> Self {
+        Self {
+            reason,
+            selected: None,
+            stopped: false,
+            drawn: false,
+        }
+    }
 }
 
 /// Arène de la fonctionnalité `selftest-gfx-no-memory` : assez pour les
@@ -71,7 +96,7 @@ pub fn run(labels: &[&str], default: usize, seconds: u32) -> Outcome {
     let outcome = menu(labels, default, seconds);
     // Le menu texte s'écrit par la console du micrologiciel, dans son mode ;
     // la raison du repli est retenue pour les lignes `boot: menu`.
-    if let Outcome::Text(reason, _) = outcome {
+    if let Outcome::Text(Fallback { reason, .. }) = outcome {
         let code = TEXTS.iter().position(|text| *text == reason);
         MENU_TEXT.store(
             code.and_then(|code| u8::try_from(code + 1).ok())
@@ -100,15 +125,28 @@ enum End {
 fn menu(labels: &[&str], default: usize, seconds: u32) -> Outcome {
     choose_head();
     let Some(mut gop) = open_gop() else {
-        return Outcome::Text(TextReason::NoGop, None);
+        return Outcome::Text(Fallback::early(TextReason::NoGop));
     };
     choose_mode(&mut gop);
     let (mut default, mut seconds) = (default, seconds);
+    let mut stepped = false;
     loop {
         match menu_in_mode(&mut gop, labels, default, seconds) {
+            // Repli après un changement de mode : le menu a été affiché
+            // dans le mode d'avant, une touche a été frappée, et l'entrée
+            // choisie reste.
+            End::Done(Outcome::Text(fallback)) if stepped => {
+                return Outcome::Text(Fallback {
+                    selected: fallback.selected.or(Some(default)),
+                    stopped: true,
+                    drawn: true,
+                    ..fallback
+                });
+            }
             End::Done(outcome) => return outcome,
             End::Step { forward, selected } => {
                 step(&mut gop, forward);
+                stepped = true;
                 // Une touche a été frappée : plus de compte à rebours.
                 default = selected.unwrap_or(default);
                 seconds = 0;
@@ -120,7 +158,7 @@ fn menu(labels: &[&str], default: usize, seconds: u32) -> Outcome {
 /// Le menu graphique dans le mode courant du GOP, de la prise de l'arène à
 /// son rendu.
 fn menu_in_mode(gop: &mut GraphicsOutput, labels: &[&str], default: usize, seconds: u32) -> End {
-    let text = |reason| End::Done(Outcome::Text(reason, None));
+    let text = |reason| End::Done(Outcome::Text(Fallback::early(reason)));
     let (mode, _) = mode_of(gop);
     trace!(
         "mode {}x{} stride {} {:?} framebuffer {} bytes",
@@ -139,7 +177,10 @@ fn menu_in_mode(gop: &mut GraphicsOutput, labels: &[&str], default: usize, secon
     } else {
         bytes
     };
-    if !heap::install(bytes) {
+    // Banc de test : l'arène refusée après un changement de mode.
+    let refused =
+        cfg!(feature = "selftest-step-no-arena") && STEP_STATE.load(Ordering::Relaxed) == STEP_SET;
+    if refused || !heap::install(bytes) {
         return text(TextReason::NoArena);
     }
     trace!("output {output:?} arena {bytes} bytes theme {THEME:?}");
@@ -208,8 +249,6 @@ fn heads() -> Heads {
 
 /// Poignée GOP retenue ([`choose_head`]) ; nulle : pas encore choisie.
 static HEAD: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-/// Son rang parmi les poignées GOP.
-static HEAD_INDEX: AtomicUsize = AtomicUsize::new(0);
 
 /// La poignée GOP retenue ; avant le choix, la première du micrologiciel.
 fn head() -> Option<Handle> {
@@ -338,13 +377,17 @@ fn panel_of(handle: Handle) -> Panel {
         };
     }
     // La console virtuelle du micrologiciel n'a pas d'EDID : celui du
-    // premier écran qui en porte un.
+    // premier écran qui en porte un lisible, parmi toutes les poignées qui
+    // offrent le protocole (la première peut être une sortie éteinte).
     let elsewhere = || {
-        let active = boot::get_handle_for_protocol::<EdidActive>().ok();
-        let discovered = boot::get_handle_for_protocol::<EdidDiscovered>().ok();
-        active
-            .and_then(|h| edid_native(open::<EdidActive>(h)?.edid()?))
-            .or_else(|| discovered.and_then(|h| edid_native(open::<EdidDiscovered>(h)?.edid()?)))
+        first_native(&EdidActive::GUID, |h| {
+            edid_native(open::<EdidActive>(h)?.edid()?)
+        })
+        .or_else(|| {
+            first_native(&EdidDiscovered::GUID, |h| {
+                edid_native(open::<EdidDiscovered>(h)?.edid()?)
+            })
+        })
     };
     let native = own.or_else(elsewhere);
     Panel {
@@ -353,6 +396,22 @@ fn panel_of(handle: Handle) -> Panel {
         native,
         borrowed: own.is_none() && native.is_some(),
     }
+}
+
+/// Longueur de la liste des tailles de `boot: gop #N: sizes:` ; la ligne
+/// entière tient dans une ligne de la console de Galet, sans coupure.
+const SIZES_BYTES: usize = 640;
+// 32 octets pour le préfixe « boot: gop #N: sizes: ».
+const _: () = assert!(SIZES_BYTES + 32 <= console::LINE_BYTES);
+
+/// Taille native du premier EDID lisible (`native`) des poignées qui
+/// offrent le protocole `guid`.
+fn first_native(
+    guid: &uefi::Guid,
+    native: impl Fn(Handle) -> Option<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(guid)).ok()?;
+    handles.iter().find_map(|&handle| native(handle))
 }
 
 /// Ce qu'une poignée GOP offre.
@@ -401,7 +460,6 @@ fn choose_head() {
     let index = picked.unwrap_or(0);
     if let Some(Some(handle)) = heads.handles.get(index) {
         HEAD.store(handle.as_ptr(), Ordering::Relaxed);
-        HEAD_INDEX.store(index, Ordering::Relaxed);
     }
     trace!("gop handle {index} of {}", heads.total);
 }
@@ -447,9 +505,23 @@ fn describe(info: &gop::ModeInfo) -> (usize, usize, usize, PixelKind) {
     )
 }
 
+/// Tampon d'image du mode courant : `FrameBufferBase` et
+/// `FrameBufferSize`. Avec `selftest-framebuffer-null`, une adresse nulle,
+/// comme l'annoncerait un micrologiciel défaillant.
+fn framebuffer(gop: &mut GraphicsOutput) -> (*mut u8, usize) {
+    let mut framebuffer = gop.frame_buffer();
+    let base = if cfg!(feature = "selftest-framebuffer-null") {
+        ptr::null_mut()
+    } else {
+        framebuffer.as_mut_ptr()
+    };
+    (base, framebuffer.size())
+}
+
 /// Mode courant du GOP et adresse de son tampon d'image (0 : aucun). Le
 /// tampon d'un mode `PixelBltOnly` n'est jamais demandé : `frame_buffer`
-/// de la crate `uefi` paniquerait.
+/// de la crate `uefi` paniquerait. Un tampon nul ou non aligné sur 4 octets
+/// fait du mode un mode `PixelBltOnly`.
 fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
     let (width, height, stride, kind) = describe(&gop.current_mode_info());
     let kind = if cfg!(feature = "selftest-gfx-blt") {
@@ -457,11 +529,18 @@ fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
     } else {
         kind
     };
-    let (framebuffer_bytes, addr) = if kind == PixelKind::BltOnly {
-        (0, 0)
+    let (base, bytes) = if kind == PixelKind::BltOnly {
+        (ptr::null_mut(), 0)
     } else {
-        let mut framebuffer = gop.frame_buffer();
-        (framebuffer.size(), framebuffer.as_mut_ptr() as u64)
+        framebuffer(gop)
+    };
+    // Un tampon d'image nul ou mal aligné n'est jamais écrit : le mode est
+    // pris pour `PixelBltOnly` (menu par `Blt`, aucun écran pour le noyau,
+    // et `apply` passe au mode suivant), comme partout ailleurs.
+    let (kind, framebuffer_bytes, addr) = if base.is_null() || base.align_offset(4) != 0 {
+        (PixelKind::BltOnly, 0, 0)
+    } else {
+        (kind, bytes, base as u64)
     };
     let mode = Mode {
         width,
@@ -627,8 +706,14 @@ fn choose_mode(gop: &mut GraphicsOutput) {
     }
     let current = describe(&gop.current_mode_info());
     let (width, height, _, kind) = current;
-    FIRMWARE_WIDTH.store(width, Ordering::Relaxed);
-    FIRMWARE_HEIGHT.store(height, Ordering::Relaxed);
+    // Le mode du micrologiciel est celui de la première fois : un système
+    // lancé puis revenu a pu en poser un autre, que le mode sûr ne doit pas
+    // prendre pour celui du micrologiciel.
+    let known = FIRMWARE_KNOWN.load(Ordering::Relaxed);
+    if !known {
+        FIRMWARE_WIDTH.store(width, Ordering::Relaxed);
+        FIRMWARE_HEIGHT.store(height, Ordering::Relaxed);
+    }
     // Sans le rang du mode du micrologiciel, pas de retour possible : rien
     // n'est changé. Reconnu à sa taille, son pas et son format (le reste
     // de sa description peut différer d'une lecture à l'autre).
@@ -636,7 +721,7 @@ fn choose_mode(gop: &mut GraphicsOutput) {
         .modes()
         .take(MAX_MODES)
         .position(|mode| describe(mode.info()) == current);
-    if let Some(rank) = firmware {
+    if let Some(rank) = firmware.filter(|_| !known) {
         FIRMWARE_RANK.store(rank, Ordering::Relaxed);
         FIRMWARE_KNOWN.store(true, Ordering::Relaxed);
     }
@@ -721,6 +806,14 @@ fn apply(gop: &mut GraphicsOutput, rank: usize, why: Why) -> Result<(), Kept> {
     let wanted = describe(asked.info());
     if wanted == before {
         note_ask(wanted.0, wanted.1, ALREADY_SET);
+        // Sur une autre poignée que la première du micrologiciel, rien ne
+        // dit que sa console écrit sur cet écran : Galet le tient lui-même,
+        // comme un mode qu'il aurait posé (lignes du chargeur dans le
+        // tampon d'image, mode remis au besoin), plutôt que d'écrire ses
+        // lignes sur un écran et le menu sur un autre.
+        if head() != boot::get_handle_for_protocol::<GraphicsOutput>().ok() {
+            OWN_MODE.store(true, Ordering::Relaxed);
+        }
         set_why(why);
         return Ok(());
     }
@@ -830,19 +923,32 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
     if heads.total == 0 {
         return;
     }
-    let using = HEAD_INDEX.load(Ordering::Relaxed);
+    // La poignée retenue est retrouvée dans la liste lue ici, par sa
+    // valeur et non par son rang au choix : `connect_all_controllers` a pu
+    // en ajouter depuis.
+    let current = head();
+    let using = heads
+        .handles
+        .iter()
+        .position(|handle| handle.is_some() && *handle == current);
     // Le plus grand mode offert, tous formats confondus, par les poignées
     // lues ici.
     let mut largest: (usize, usize) = (0, 0);
-    emit(format_args!(
-        "boot: gop: {} handles, using #{using}",
-        heads.total
-    ));
+    match using {
+        Some(using) => emit(format_args!(
+            "boot: gop: {} handles, using #{using}",
+            heads.total
+        )),
+        None => emit(format_args!(
+            "boot: gop: {} handles, using none of them",
+            heads.total
+        )),
+    }
     for (index, handle) in heads.handles.iter().enumerate() {
         let Some(handle) = handle else {
             continue;
         };
-        if !full && index != using {
+        if !full && Some(index) != using {
             continue;
         }
         let Some(info) = inspect(*handle) else {
@@ -882,7 +988,7 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
         }
         emit(format_args!("boot: gop #{index}: {}", edid.as_str()));
         if full {
-            let sizes = Text::<640>::of(format_args!("{}", Sizes(info.modes.iter())));
+            let sizes = Text::<SIZES_BYTES>::of(format_args!("{}", Sizes(info.modes.iter())));
             emit(format_args!(
                 "boot: gop #{index}: sizes: {}",
                 sizes.as_str()
@@ -968,16 +1074,23 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
 /// Remet le mode d'écran du micrologiciel, si Galet en avait posé un
 /// autre : le menu texte, la console de secours et un autre système
 /// passent par la console du micrologiciel, qui ne connaît que celui-là.
-/// C'est aussi le mode sûr : Échap dans le menu y ramène.
+/// C'est aussi le mode sûr : Échap dans le menu y ramène. La raison du mode
+/// ne devient « menu texte, mode sûr » que si un mode a été remis ; sans
+/// mode de Galet, l'écran est resté dans celui du micrologiciel pour la
+/// raison déjà retenue (refus de `SetMode`, mode plus grand…). Si `SetMode`
+/// refuse le retour, le mode de Galet reste en place, et dit.
 pub fn restore_firmware_mode() {
     console::release_screen();
-    if OWN_MODE.swap(false, Ordering::Relaxed)
-        && let Some(mut gop) = open_gop()
-    {
-        let restored = set_rank(&mut gop, FIRMWARE_RANK.load(Ordering::Relaxed));
-        trace!("screen firmware mode set again: {restored}");
+    if !OWN_MODE.load(Ordering::Relaxed) {
+        return;
     }
-    set_why(Why::Firmware(Kept::Text));
+    let restored =
+        open_gop().is_some_and(|mut gop| set_rank(&mut gop, FIRMWARE_RANK.load(Ordering::Relaxed)));
+    trace!("screen firmware mode set again: {restored}");
+    if restored {
+        OWN_MODE.store(false, Ordering::Relaxed);
+        set_why(Why::Firmware(Kept::Text));
+    }
 }
 
 /// Silex va démarrer dans le mode posé par Galet : les lignes du chargeur
@@ -1029,18 +1142,30 @@ fn session(
     default: usize,
     seconds: u32,
 ) -> End {
-    let text = |reason, selected| End::Done(Outcome::Text(reason, selected));
+    // `drawn` : une image du menu est (peut-être en partie) à l'écran.
+    let text = |reason, menu: &GfxMenu, drawn| {
+        End::Done(Outcome::Text(Fallback {
+            reason,
+            selected: menu.selected(),
+            stopped: menu.countdown().is_none(),
+            drawn,
+        }))
+    };
     // Mémoire refusée au tampon arrière (`BootError::Memory` de
     // `jaspe-boot`) ou autre refus : le menu texte prend la suite.
     let mut menu = match GfxMenu::new(labels, default, seconds, mode.width, mode.height, THEME) {
         Ok(menu) => menu,
-        Err(error) => return text(TextReason::of_boot_error(&error), None),
+        Err(error) => {
+            return End::Done(Outcome::Text(Fallback::early(TextReason::of_boot_error(
+                &error,
+            ))));
+        }
     };
     let mut blt = Vec::new();
     if output == Output::Blt {
         let pixels = mode.width.saturating_mul(mode.height);
         if blt.try_reserve_exact(pixels).is_err() {
-            return text(TextReason::NoArena, menu.selected());
+            return text(TextReason::NoArena, &menu, false);
         }
         blt.resize(pixels, 0);
     }
@@ -1063,7 +1188,7 @@ fn session(
     crate::menu::discard_pending_keys();
     let start = crate::handoff::read_tsc();
     if screen.draw(&mut menu).is_err() {
-        return text(TextReason::Failed, menu.selected());
+        return text(TextReason::Failed, &menu, true);
     }
     if cfg!(feature = "test-build") {
         report_first_frame(start);
@@ -1091,13 +1216,13 @@ fn session(
         match action {
             Ok(Some(Action::Boot(index))) => return End::Done(Outcome::Boot(index)),
             Ok(Some(Action::Console)) => {
-                return text(TextReason::Console, menu.selected());
+                return text(TextReason::Console, &menu, true);
             }
             Ok(None) => {}
-            Err(_) => return text(TextReason::Failed, menu.selected()),
+            Err(_) => return text(TextReason::Failed, &menu, true),
         }
         if screen.draw(&mut menu).is_err() {
-            return text(TextReason::Failed, menu.selected());
+            return text(TextReason::Failed, &menu, true);
         }
     }
 }
@@ -1156,12 +1281,11 @@ impl Screen<'_, '_> {
 
     /// Recopie directe dans le tampon d'image, au format du mode.
     fn draw_framebuffer(&mut self, menu: &mut GfxMenu, format: GopFormat) -> Result<Rect, ()> {
-        let mut fb = self.gop.frame_buffer();
-        let base = fb.as_mut_ptr();
+        let (base, bytes) = framebuffer(self.gop);
         if base.is_null() || base.align_offset(4) != 0 {
             return Err(());
         }
-        let pixels = fb.size() / 4;
+        let pixels = bytes / 4;
         // SAFETY: le micrologiciel garantit `FrameBufferSize` octets
         // accessibles à `FrameBufferBase` tant que le mode ne change pas
         // (posé avant le menu, rien ne le change pendant) ; adresse non nulle, alignée

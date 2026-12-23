@@ -99,7 +99,11 @@ pub fn physical_address_bits() -> u32 {
 
 /// État du processeur laissé par le micrologiciel, pour la ligne
 /// `boot: cpu:` d'un démarrage de diagnostic : `CR0`, `CR4`, `EFER`,
-/// `IA32_APIC_BASE`, `IA32_PAT` et `IA32_MTRR_DEF_TYPE`.
+/// `IA32_APIC_BASE`, `IA32_PAT` et `IA32_MTRR_DEF_TYPE`. Un registre que
+/// `CPUID.01h:EDX` ne déclare pas (APIC bit 9, MTRR bit 12, PAT bit 16)
+/// n'est pas lu, et vaut 0 : `rdmsr` y lèverait `#GP(0)`. Tout processeur
+/// x86_64 réel les porte ; seule une machine virtuelle dépouillée peut ne
+/// pas les déclarer.
 pub fn cpu_state() -> [u64; 6] {
     let (cr0, cr4): (u64, u64);
     // SAFETY: lecture de `CR0` et `CR4`, sans effet de bord, au niveau 0.
@@ -107,24 +111,28 @@ pub fn cpu_state() -> [u64; 6] {
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
     }
-    let msr = |index: u32| {
+    let features = __cpuid(1).edx;
+    let msr = |index: u32, present: bool| {
+        if !present {
+            return 0;
+        }
         let (low, high): (u32, u32);
-        // SAFETY: lecture d'un registre que tout processeur x86_64 porte
-        // (`EFER`, `IA32_APIC_BASE`, `IA32_PAT`, `IA32_MTRR_DEF_TYPE` :
-        // mode long, APIC, PAT et MTRR sont exigés par UEFI sur x86_64),
-        // au niveau 0, sans effet de bord.
+        // SAFETY: lecture d'un registre présent, au niveau 0, sans effet de
+        // bord : `EFER` existe en mode long (où tourne le chargeur), les
+        // trois autres sont déclarés par `CPUID.01h:EDX` (`present`).
         unsafe {
             asm!("rdmsr", in("ecx") index, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
         }
         u64::from(high) << 32 | u64::from(low)
     };
+    let has = |bit: u32| features & (1 << bit) != 0;
     [
         cr0,
         cr4,
-        msr(0xC000_0080),
-        msr(0x1B),
-        msr(0x277),
-        msr(0x2FF),
+        msr(0xC000_0080, true),
+        msr(0x1B, has(9)),
+        msr(0x277, has(16)),
+        msr(0x2FF, has(12)),
     ]
 }
 

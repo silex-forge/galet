@@ -159,12 +159,16 @@ fn serial_write(bytes: &[u8]) {
     }
 }
 
+/// Plus longue ligne écrite par [`line`] dans le mode d'écran de Galet ; au
+/// delà, elle est coupée.
+pub const LINE_BYTES: usize = 768;
+
 /// Écrit `args` et une fin de ligne : sur la console du micrologiciel, ou,
 /// dans le mode d'écran de Galet, dans le tampon d'image et sur le port
 /// série ; un échec est ignoré.
 pub fn line(args: fmt::Arguments<'_>) {
     if owns_screen() {
-        let text = Text::<512>::of(args);
+        let text = Text::<LINE_BYTES>::of(args);
         with_screen(|surface, format| {
             let row = OWN_ROW.load(Ordering::Relaxed);
             let next = console_line(surface, format, row, text.as_str());
@@ -396,16 +400,23 @@ pub fn mark_through(window: &ScreenWindow, step: usize) -> Option<KernelMark> {
 
 /// Derniers mots d'un chargeur qui s'arrête : `band` en bandeau rouge dans
 /// le tampon d'image, d'abord et sans le micrologiciel ; puis `console`
-/// sur la console du micrologiciel, seulement si aucune sortie des
-/// services de démarrage n'a été tentée (après une tentative, même
-/// refusée, elle n'est plus appelée : voir [`with_out`]). Dans les
-/// constructions de test, `console` part aussi sur COM1, par ses ports.
+/// comme une [`line`] : dans le mode d'écran de Galet, sur le port série
+/// du micrologiciel (le bandeau tient lieu d'écran), sinon sur la console
+/// du micrologiciel ; dans les deux cas seulement si aucune sortie des
+/// services de démarrage n'a été tentée (voir [`with_out`] et
+/// `firmware_alive`). Dans les constructions de test, `console` part aussi
+/// sur COM1, par ses ports, et pas une seconde fois par le port série du
+/// micrologiciel.
 pub fn last_words(band_lines: &[&str], console: fmt::Arguments<'_>) {
     band(band_lines);
+    let text = Text::<256>::of(format_args!("{console}\r\n"));
     #[cfg(feature = "test-build")]
-    {
-        let text = Text::<256>::of(format_args!("{console}\r\n"));
-        crate::handoff::com1_write(text.as_bytes());
+    crate::handoff::com1_write(text.as_bytes());
+    if owns_screen() {
+        if !cfg!(feature = "test-build") {
+            serial_write(text.as_bytes());
+        }
+        return;
     }
     with_out(|out| {
         let _ = out.write_fmt(console);

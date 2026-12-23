@@ -503,7 +503,11 @@ impl Why {
 /// 128 octets au moins) : celle de son premier descripteur de synchronisation
 /// détaillé, le mode préféré. `None` si le bloc est trop court, n'a pas
 /// l'en-tête ou la somme de contrôle d'un EDID, ou ne commence pas par un
-/// tel descripteur. Octets du micrologiciel, lus sans confiance.
+/// tel descripteur, ou si ce descripteur est entrelacé (bit 7 de son octet
+/// 17 : sa hauteur est celle d'une trame, la moitié de l'image). Octets du
+/// micrologiciel, lus sans confiance. Le bit « mode préféré natif » de
+/// l'octet 24 n'est pas exigé : obligatoire en EDID 1.3, et en EDID 1.4 le
+/// premier descripteur reste le mode préféré quand il est nul.
 #[must_use]
 pub fn edid_native(edid: &[u8]) -> Option<(usize, usize)> {
     const HEADER: [u8; 8] = [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0];
@@ -513,7 +517,7 @@ pub fn edid_native(edid: &[u8]) -> Option<(usize, usize)> {
     }
     let timing = base.get(54..72)?;
     // Horloge de pixels nulle : un descripteur d'un autre genre.
-    if (*timing.first()? | *timing.get(1)?) == 0 {
+    if (*timing.first()? | *timing.get(1)?) == 0 || *timing.get(17)? & 0x80 != 0 {
         return None;
     }
     let side = |low: usize, high: usize| {
@@ -603,6 +607,16 @@ mod tests {
         let mut long = edid(1920, 1200);
         long.extend([0xAB; 128]);
         assert_eq!(edid_native(&long), Some((1920, 1200)));
+    }
+
+    /// Audit 4.2.3 : un descripteur entrelacé (1080i : 540 lignes par
+    /// trame) ne donne pas la taille de la dalle ; il n'en borne aucune.
+    #[test]
+    fn an_interlaced_timing_is_not_the_panel() {
+        let mut interlaced = edid(1920, 540);
+        interlaced[54 + 17] |= 0x80;
+        interlaced[127] = interlaced[127].wrapping_sub(0x80);
+        assert_eq!(edid_native(&interlaced), None);
     }
 
     #[test]

@@ -19,8 +19,20 @@ pub struct Owned<K> {
 }
 
 impl<K> Owned<K> {
+    /// Début, ramené au début de sa page.
+    const fn first(&self) -> u64 {
+        self.start & !(PAGE - 1)
+    }
+
+    /// Fin, portée à la fin de sa page (saturée).
     fn end(&self) -> u64 {
-        self.start.saturating_add(self.pages.saturating_mul(PAGE))
+        let end = self.start.saturating_add(self.pages.saturating_mul(PAGE));
+        end.checked_next_multiple_of(PAGE).unwrap_or(end)
+    }
+
+    /// Vrai si la région a au moins une page.
+    const fn is_empty(&self) -> bool {
+        self.pages == 0
     }
 }
 
@@ -38,7 +50,11 @@ pub struct Pieces<'a, K> {
 /// descripteur). Les morceaux se suivent sans trou ni chevauchement et
 /// couvrent tout le descripteur ; un descripteur qui ne touche aucune
 /// région du chargeur est rendu entier. Sans allocation ; arithmétique
-/// saturée, la carte étant lue sans confiance.
+/// saturée, la carte étant lue sans confiance : une région sans page ne
+/// compte pas, une région hors de la grille des pages couvre ses pages
+/// entières, et deux régions qui se chevauchent (le chargeur n'en pose
+/// pas) sont lues dans l'ordre de `owned`, la première qui couvre une
+/// adresse l'emportant. Aucun morceau n'est sans page.
 #[must_use]
 pub fn split_owned<K: Copy>(start: u64, pages: u64, owned: &[Owned<K>]) -> Pieces<'_, K> {
     Pieces {
@@ -52,30 +68,36 @@ impl<K: Copy> Iterator for Pieces<'_, K> {
     type Item = (u64, u64, Option<K>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor >= self.end {
-            return None;
+        while self.cursor < self.end {
+            let at = self.cursor;
+            let regions = self.owned.iter().filter(|region| !region.is_empty());
+            let inside = regions
+                .clone()
+                .find(|region| region.first() <= at && at < region.end());
+            let (piece_end, kind) = match inside {
+                Some(region) => (region.end().min(self.end), Some(region.kind)),
+                // Jusqu'à la prochaine région du chargeur, ou la fin.
+                None => (
+                    regions
+                        .map(Owned::first)
+                        .filter(|&start| start > at && start < self.end)
+                        .min()
+                        .unwrap_or(self.end),
+                    None,
+                ),
+            };
+            // `piece_end > at` dans les deux cas : le parcours avance toujours.
+            self.cursor = piece_end;
+            // Sur la grille des pages (descripteurs et régions alignés),
+            // chaque morceau a au moins une page ; hors d'elle (descripteur
+            // hostile, fin saturée à `u64::MAX`), un reste de moins d'une
+            // page n'est pas rendu.
+            let pages = (piece_end - at) / PAGE;
+            if pages > 0 {
+                return Some((at, pages, kind));
+            }
         }
-        let at = self.cursor;
-        let inside = self
-            .owned
-            .iter()
-            .find(|region| region.start <= at && at < region.end());
-        let (piece_end, kind) = match inside {
-            Some(region) => (region.end().min(self.end), Some(region.kind)),
-            // Jusqu'à la prochaine région du chargeur, ou la fin.
-            None => (
-                self.owned
-                    .iter()
-                    .map(|region| region.start)
-                    .filter(|&start| start > at && start < self.end)
-                    .min()
-                    .unwrap_or(self.end),
-                None,
-            ),
-        };
-        // `piece_end > at` dans les deux cas : le parcours avance toujours.
-        self.cursor = piece_end;
-        Some((at, (piece_end - at) / PAGE, kind))
+        None
     }
 }
 
@@ -192,5 +214,33 @@ mod tests {
         // Descripteur vide ou qui déborde : jamais de boucle sans fin.
         assert_eq!(pieces(0x10_0000, 0, &owned), []);
         assert!(split_owned(u64::MAX - 0xFFF, u64::MAX, &owned).count() <= 2);
+    }
+
+    /// Audit 4.1.6 : une région sans page ne coupe pas le descripteur.
+    #[test]
+    fn a_region_without_pages_splits_nothing() {
+        let empty = Owned {
+            start: 0x30_2000,
+            pages: 0,
+            kind: 'Z',
+        };
+        assert_eq!(pieces(0x30_0000, 8, &[empty]), [(0x30_0000, 8, None)]);
+    }
+
+    /// Audit 4.1.6 : une région au début hors page (impossible pour une
+    /// allocation du chargeur, mais la table est lue sans confiance) est
+    /// étendue à ses pages entières : jamais de morceau sans page, et le
+    /// descripteur reste couvert en entier.
+    #[test]
+    fn a_region_off_the_page_grid_covers_its_whole_pages() {
+        let off = Owned {
+            start: 0x30_0800,
+            pages: 1,
+            kind: 'O',
+        };
+        assert_eq!(
+            pieces(0x30_0000, 8, &[off]),
+            [(0x30_0000, 2, Some('O')), (0x30_2000, 6, None)]
+        );
     }
 }
