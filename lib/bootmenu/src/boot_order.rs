@@ -1,32 +1,72 @@
 //! Lecture de la variable `BootOrder` : identifiants `Boot####` de 16 bits.
 
+/// Octets de la table des identifiants déjà rendus : un bit pour chacun
+/// des 65 536 identifiants possibles.
+pub const SEEN_BYTES: usize = 65_536 / 8;
+
 /// Identifiants de `BootOrder`, dans l'ordre, chacun une seule fois.
-pub struct BootOrderIds<'a> {
-    pairs: core::slice::ChunksExact<'a, u8>,
-    /// Un bit par identifiant possible (65 536 bits) : déjà rendu ?
-    seen: [u64; 1024],
+pub struct BootOrderIds<'a, 's> {
+    bytes: &'a [u8],
+    /// Rang de la prochaine paire à lire.
+    next: usize,
+    /// Table des identifiants déjà rendus, à l'appelant ; sans elle, une
+    /// paire est comparée à celles qui la précèdent.
+    seen: Option<&'s mut [u8; SEEN_BYTES]>,
 }
 
 /// Identifiants (petit-boutistes) de la variable `BootOrder` brute ; un octet
 /// final isolé est ignoré, un identifiant répété n'est rendu qu'à sa
-/// première place.
-pub fn boot_order_ids(bytes: &[u8]) -> BootOrderIds<'_> {
+/// première place. Chaque paire est comparée à celles qui la précèdent :
+/// pour une petite variable (le tampon sur la pile du chargeur), sans
+/// table ; une grande passe par [`boot_order_ids_marking`].
+#[must_use]
+pub fn boot_order_ids(bytes: &[u8]) -> BootOrderIds<'_, 'static> {
     BootOrderIds {
-        pairs: bytes.chunks_exact(2),
-        seen: [0; 1024],
+        bytes,
+        next: 0,
+        seen: None,
     }
 }
 
-impl Iterator for BootOrderIds<'_> {
+/// Comme [`boot_order_ids`], les identifiants déjà rendus notés dans
+/// `seen` (remise à zéro ici) : un parcours linéaire, quelle que soit la
+/// taille de la variable.
+pub fn boot_order_ids_marking<'a, 's>(
+    bytes: &'a [u8],
+    seen: &'s mut [u8; SEEN_BYTES],
+) -> BootOrderIds<'a, 's> {
+    seen.fill(0);
+    BootOrderIds {
+        bytes,
+        next: 0,
+        seen: Some(seen),
+    }
+}
+
+/// Identifiant de la paire de rang `index` de `bytes`.
+fn id_at(bytes: &[u8], index: usize) -> Option<u16> {
+    let pair = bytes.get(2 * index..2 * index + 2)?;
+    Some(u16::from_le_bytes([*pair.first()?, *pair.get(1)?]))
+}
+
+impl Iterator for BootOrderIds<'_, '_> {
     type Item = u16;
 
     fn next(&mut self) -> Option<u16> {
-        for pair in self.pairs.by_ref() {
-            let id = u16::from_le_bytes([*pair.first()?, *pair.get(1)?]);
-            let word = self.seen.get_mut(usize::from(id / 64))?;
-            let bit = 1u64 << (id % 64);
-            if *word & bit == 0 {
-                *word |= bit;
+        while let Some(id) = id_at(self.bytes, self.next) {
+            let index = self.next;
+            self.next += 1;
+            let first = match self.seen.as_deref_mut() {
+                Some(seen) => {
+                    let byte = seen.get_mut(usize::from(id / 8))?;
+                    let bit = 1u8 << (id % 8);
+                    let first = *byte & bit == 0;
+                    *byte |= bit;
+                    first
+                }
+                None => !(0..index).any(|earlier| id_at(self.bytes, earlier) == Some(id)),
+            };
+            if first {
                 return Some(id);
             }
         }
@@ -166,5 +206,30 @@ mod tests {
     fn duplicated_ids_are_kept_once_at_their_first_place() {
         let bytes = [0x03, 0, 0x01, 0, 0x03, 0, 0x00, 0, 0x01, 0, 0x00, 0];
         assert_eq!(ids(&bytes), [3, 1, 0]);
+        let mut seen = [0xFF; SEEN_BYTES];
+        let marked: Vec<u16> = boot_order_ids_marking(&bytes, &mut seen).collect();
+        assert_eq!(marked, [3, 1, 0]);
+    }
+
+    /// L'itérateur ne porte plus de table de 8 Kio : il tient sur la pile
+    /// en quelques mots, la table (pour une grande variable) est à
+    /// l'appelant.
+    #[test]
+    fn the_iterator_is_small_and_both_ways_agree() {
+        assert!(core::mem::size_of::<BootOrderIds<'_, '_>>() <= 64);
+        let mut bytes = Vec::new();
+        let mut seed = 0x9E37_79B9u32;
+        for _ in 0..if cfg!(miri) { 200 } else { 3000 } {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // Peu d'identifiants distincts : beaucoup de doublons.
+            bytes.extend_from_slice(&u16::try_from(seed >> 24 & 0x1FF).unwrap().to_le_bytes());
+        }
+        let mut seen = [0; SEEN_BYTES];
+        let marked: Vec<u16> = boot_order_ids_marking(&bytes, &mut seen).collect();
+        assert_eq!(ids(&bytes), marked);
+        let mut sorted = marked.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), marked.len());
     }
 }

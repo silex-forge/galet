@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.9.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.10.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -194,7 +194,10 @@ chargeur va démarrer (`\silex\kernel.elf`), dans la bannière du noyau
 cinq chiffres, rien d'autre (`galet_bootmenu::kernel_version`, fichier lu
 comme des octets hostiles, 16 Mio parcourus au plus). Noyau absent,
 illisible, sans bannière ou à deux bannières différentes : `Silex` seul.
-Jusqu'à 0.3.1 le menu affichait la version de Galet.
+Jusqu'à 0.3.1 le menu affichait la version de Galet. Depuis 0.10.0, le
+fichier n'est lu qu'une fois : gardé du menu au démarrage de Silex, il
+est rendu avant le lancement d'un autre système (et relu si Silex est
+choisi au retour).
 
 **Journal du noyau retrouvé (`\silex\dmesg.log`).** Contrat de démarrage
 11 de Basalte : avant toute autre allocation, Galet réserve 16 pages
@@ -372,7 +375,9 @@ au coin bas droit) est la même dans `basalte-boot-info`.
 
 **Sécurité.** Le menu graphique ne lit rien de plus que le menu texte :
 les libellés viennent des variables `Boot####`, déjà bornés (64 octets)
-et réduits à l'ASCII imprimable (tout autre caractère devient `?`), tous
+et réduits à l'ASCII imprimable (une lettre accentuée perd son accent,
+`œ` donne `oe`, tout autre caractère devient `?` ; une description
+faite d'espaces ne nomme rien, le nom de la variable la remplace), tous
 présents dans l'atlas ; police, glyphes et palette sont compilés dans le
 binaire, aucune police n'est analysée. La mémoire de l'interface vient
 d'une **arène prise d'avance** (tampon arrière + 1 Mio, `AllocatePages`)
@@ -388,7 +393,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.9.0 | GRUB 2 |
+| | Galet 0.10.0 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -703,7 +708,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.9.0)
+## Limites connues (0.10.0)
 
 - **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
   essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y
@@ -781,7 +786,11 @@ suite et Silex démarre.
   sont en français (sans accents si la console du micrologiciel ne les a
   pas). **Le menu texte et toutes les lignes `boot:` sont en anglais**,
   y compris le rapport de l'écran et son invite en diagnostic : ce sont
-  celles que le banc et les rapports lisent.
+  celles que le banc et les rapports lisent. **Tranché en 0.10.0, gardé
+  ainsi** : ce qui s'adresse à la personne devant l'écran est en
+  français, ce qui sert au diagnostic (lignes `boot:`, menu texte de
+  secours, qui doit s'écrire sur n'importe quelle console, même sans
+  accents ni police) reste en anglais ASCII.
 - Lancer un autre système depuis le menu a échoué sur ce portable avant
   la 0.4.3, qui en a retiré la cause la plus probable ; rien ici
   n'établit que l'essai ait été refait depuis.

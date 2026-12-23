@@ -143,11 +143,20 @@ fn main() -> Status {
     // Nom de l'entrée de Silex : la version du noyau que le chargeur va
     // démarrer, lue dans sa bannière ; inconnue, « Silex » seul. Jamais la
     // version du chargeur.
+    // Le noyau est lu une fois, pour sa version et pour le démarrage : il
+    // est gardé jusque-là (rendu avant le lancement d'un autre système,
+    // relu alors au besoin).
+    let mut kernel = load::read_kernel_file().ok();
     let mut version = [0; KERNEL_VERSION_MAX];
-    let version = kernel_version_into(&mut version);
+    let version = kernel_version_into(kernel.as_ref(), &mut version);
     loop {
-        let started = menu::run(version, back);
-        let held_before = cfg!(feature = "selftest").then(memory::held_pages);
+        let started = menu::run(version, back, &mut kernel);
+        // `boot` prend le noyau lu d'avance et le rend en tout cas : ses
+        // pages ne comptent pas dans le bilan de l'échec.
+        let file = kernel.take();
+        let file_pages = file.as_ref().map_or(0, load::KernelFile::pages);
+        let held_before = cfg!(feature = "selftest")
+            .then(|| memory::held_pages().map(|held| held.saturating_sub(file_pages)));
         // Le menu graphique occupait l'écran : la suite s'écrit en texte,
         // sur la console du micrologiciel, en mode graphique comme en texte.
         console::clear();
@@ -161,7 +170,7 @@ fn main() -> Status {
                 "boot: diagnostic boot: the kernel reboots the machine 10 s after rest, at once after a panic"
             );
         }
-        let err = match boot(started.diagnostic) {
+        let err = match boot(started.diagnostic, file) {
             Ok(never) => match never {},
             Err(err) => err,
         };
@@ -198,9 +207,12 @@ fn main() -> Status {
 /// Version du noyau (`\\silex\\kernel.elf`) copiée dans `buf` ; vide si le
 /// fichier manque, est illisible ou ne porte pas de bannière bien formée
 /// (`galet_bootmenu::kernel_version` : octets du disque lus comme
-/// hostiles, version bornée). Les pages du fichier sont rendues aussitôt.
-fn kernel_version_into(buf: &mut [u8; KERNEL_VERSION_MAX]) -> &str {
-    let Ok(file) = load::read_kernel_file() else {
+/// hostiles, version bornée).
+fn kernel_version_into<'b>(
+    file: Option<&load::KernelFile>,
+    buf: &'b mut [u8; KERNEL_VERSION_MAX],
+) -> &'b str {
+    let Some(file) = file else {
         return "";
     };
     let version = kernel_version(file.bytes()).unwrap_or_default();
@@ -236,8 +248,10 @@ fn report_freed(before: Option<u64>, after: Option<u64>) {
 }
 
 /// Séquence complète ; ne revient qu'en cas d'échec. `diagnostic` : le
-/// noyau reçoit le drapeau `BOOT_INFO_DIAGNOSTIC`.
-fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
+/// noyau reçoit le drapeau `BOOT_INFO_DIAGNOSTIC`. `kernel` : le noyau lu
+/// d'avance, lu ici sinon ; ses pages sont rendues avant la projection
+/// physique, ou à l'échec.
+fn boot(diagnostic: bool, kernel: Option<load::KernelFile>) -> Result<Infallible, BootError> {
     // Avant toute allocation : rien à rendre si le processeur est refusé.
     if !handoff::cpu_supports_no_execute() {
         return Err(BootError::NoExecuteUnsupported);
@@ -274,7 +288,10 @@ fn boot(diagnostic: bool) -> Result<Infallible, BootError> {
         panic!("selftest: deliberate panic");
     }
     say!("boot: reading {}", basalte_boot_info::KERNEL_PATH);
-    let file = load::read_kernel_file()?;
+    let file = match kernel {
+        Some(file) => file,
+        None => load::read_kernel_file()?,
+    };
     // Noyau compilé avec une fonctionnalité de test (autotests, appels de
     // développement) : annoncé, jamais celui d'une archive de `dist`.
     if basalte_boot_info::is_test_build(file.bytes()) {

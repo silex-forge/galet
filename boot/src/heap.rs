@@ -73,7 +73,9 @@ impl Heap {
 // taille et de l'alignement demandés (unités de 64 octets, données sur une
 // page, alignement au plus d'une page sinon refus), disjoint de tout autre
 // bloc pris (table de bits) ; `dealloc` ne libère que les unités d'un bloc
-// pris, refuse tout autre pointeur.
+// pris, refuse tout autre pointeur ; `realloc` sur place ne prend que des
+// unités libres qui suivent le bloc, ou rend ses dernières, et garde son
+// début (le contenu reste en place).
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.with(|arena| {
@@ -92,6 +94,38 @@ unsafe impl GlobalAlloc for Heap {
                 arena.units.free(offset, layout.size());
             }
         });
+    }
+
+    /// Sur place si les unités qui suivent le bloc le permettent
+    /// (`Units::resize`) : l'arène ne tient jamais l'ancien et le nouveau
+    /// bloc à la fois. Sinon, nouveau bloc, copie, ancien rendu.
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let in_place = self
+            .with(|arena| {
+                arena.as_mut().is_some_and(|arena| {
+                    let offset = (ptr as usize).wrapping_sub(arena.data.as_ptr() as usize);
+                    arena.units.resize(offset, layout.size(), new_size)
+                })
+            })
+            .unwrap_or(false);
+        if in_place {
+            return ptr;
+        }
+        // SAFETY: contrat de `GlobalAlloc::realloc` : `layout.align()` est
+        // une puissance de deux et `new_size`, arrondi à cet alignement, ne
+        // dépasse pas `isize::MAX` ; `ptr` est un bloc pris de `layout`,
+        // lisible sur `layout.size()` octets, et le nouveau bloc, disjoint,
+        // l'est sur `new_size` : la copie tient dans les deux. L'ancien
+        // n'est rendu qu'après la copie, et seulement si elle a eu lieu.
+        unsafe {
+            let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+            let new = self.alloc(new_layout);
+            if !new.is_null() {
+                ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                self.dealloc(ptr, layout);
+            }
+            new
+        }
     }
 }
 

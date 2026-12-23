@@ -1193,8 +1193,9 @@ fn session(
     if cfg!(feature = "test-build") {
         report_first_frame(start);
     }
+    let mut ticker = crate::menu::Ticker::new();
     loop {
-        let event = crate::menu::next_event();
+        let event = ticker.next_event();
         let action = match event {
             Event::Key(RawKey { scan_code, unicode }) => {
                 // Flèche gauche ou droite : un autre mode d'écran.

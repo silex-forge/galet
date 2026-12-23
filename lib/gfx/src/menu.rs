@@ -5,7 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::dress::{Bands, ScreenNote, dress, screen_line};
+use crate::dress::{Bands, ScreenNote, dress, dress_keys, screen_line};
 use crate::modes::scale_for;
 use crate::plain::Surface;
 use galet_bootmenu::{MAX_ENTRIES, MENU_TIMEOUT_TICKS, TICK_MS};
@@ -162,6 +162,15 @@ pub struct GfxMenu {
     screen_line: String,
     /// Bandes de l'habillage, retenues au premier rendu.
     bands: Option<Bands>,
+    /// L'aide des touches de l'habillage, mise en lignes une fois pour la
+    /// largeur où le menu est dessiné (`dress_keys`).
+    keys: Vec<String>,
+}
+
+/// Lignes de pixels que couvre `rect`.
+fn rows_of(rect: Rect) -> core::ops::Range<usize> {
+    let row = |y: i32| usize::try_from(y).unwrap_or(0);
+    row(rect.y0())..row(rect.y1())
 }
 
 impl core::fmt::Debug for GfxMenu {
@@ -226,6 +235,7 @@ impl GfxMenu {
             palette: theme.palette(),
             screen_line: String::new(),
             bands: None,
+            keys: dress_keys(small_width),
         })
     }
 
@@ -274,8 +284,9 @@ impl GfxMenu {
                     &mut surface,
                     format,
                     &self.palette,
-                    &self.screen_line,
+                    (&self.screen_line, &self.keys),
                     self.bands,
+                    rows_of(rect),
                 ));
             }
             return Ok(rect);
@@ -297,8 +308,9 @@ impl GfxMenu {
                 &mut surface,
                 format,
                 &self.palette,
-                &self.screen_line,
+                (&self.screen_line, &self.keys),
                 self.bands,
+                rows_of(rect),
             ));
         }
         Ok(enlarge(

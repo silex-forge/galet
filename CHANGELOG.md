@@ -6,6 +6,24 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.10.0 — 2026-12-23 · « Performance et confort : le lot 3 de l'audit »
+
+Troisième des quatre lots de l'audit de la 0.8.1 : lectures, allocations, minuterie, port série, libellés.
+
+- **`kernel.elf` lu une fois** : la lecture du début (version du noyau) est gardée jusqu'au démarrage de Silex, au lieu d'être rendue puis refaite après le menu ; elle est rendue avant le lancement d'un autre système (relue si Silex est choisi au retour). Le bilan des pages d'un échec (`selftest`) ne la compte pas. Trace `gfx: read \silex\kernel.elf`, exigée une seule fois par `gfx-default` (rouge avant : deux lectures).
+- **Habillage du menu sans allocation** : l'aide des touches est mise en lignes une fois, à la construction du menu, et une bande n'est réécrite que si le menu a redessiné ses lignes. Une seconde du compte à rebours prend 50 blocs au lieu de 59 (essai `memoire.rs`, rouge avant) : les 50 qui restent sont ceux de la mise en page de `jaspe-boot`, que Galet ne touche pas — l'audit, qui promettait une boucle « 100 % sans allocation », les comptait à tort pour l'habillage.
+- **Arène** (`galet-heap`) : `Units::resize` agrandit ou réduit un bloc sur place quand les unités qui suivent le permettent, et `GlobalAlloc::realloc` du chargeur s'en sert avant de déplacer ; la table de bits est lue par mots de 64 unités (recherche, pose, libération, première unité libre), essai de 20 000 opérations contre un parcours unité par unité (400 sous Miri). Sous QEMU le pic de l'arène ne bouge pas (8 205 056 → 8 205 376 octets en 2 560 × 1 600 : le tampon arrière domine, les clés gardées ajoutent quelques centaines d'octets).
+- **`BootOrder`** : l'itérateur ne porte plus de table de 8 Kio sur la pile (64 octets au plus, essai) ; une petite variable (tampon sur la pile du chargeur, 128 identifiants) compare chaque identifiant à ceux qui le précèdent, une grande a sa table dans le même tampon du micrologiciel (`boot_order_ids_marking`).
+- **Minuterie du menu créée une fois par attente** (`menu::Ticker` : menu texte, menu graphique, pauses) au lieu de dix fois par seconde ; une échéance restée signalée est effacée avant d'armer le tick suivant.
+- **Port série** : une ligne et sa fin de ligne en une seule ouverture du protocole, écriture reprise après une échéance (`write_exact`).
+- **Libellés** : une lettre accentuée perd son accent au lieu de devenir `?` (`Système` → `Systeme`, `Œuvre` → `OEuvre`), capitales et ligatures comprises, la même table servant aux phrases d'erreur sans accents (`É`, `Ï`, `Œ`… n'y restaient pas) ; une description faite d'espaces est remplacée par le nom de la variable. Trois essais rouges d'abord.
+- **Bandeau d'erreur** : il suit l'échelle des lignes du chargeur (`scale_for`) au lieu d'un seuil à lui (en 3 840 × 2 400 il restait à l'échelle 2 sous des lignes à l'échelle 3 ; un écran haut et étroit le doublait) ; additions saturantes dans la mise en lignes.
+- **Langue** : tranchée, gardée — le français pour ce qui s'adresse à la personne devant l'écran, l'anglais ASCII pour le diagnostic et le menu texte de secours (README, « Limites connues »).
+- **Écarté, avec raison** : ne pas refaire l'arène après une flèche refusée — la ligne de l'écran change (refus, aucun autre mode), il faut redessiner tout le menu ; garder l'arène demanderait un second chemin de dessin pour ce cas rare, pour quelques millisecondes.
+- **Taille de `BOOTX64.EFI`** : 296 960 octets avant, 300 032 après (plafond 327 680, marge 27 648).
+- 60 scénarios, 59 lancés par `cargo xtask test`, 37 variantes compilées.
+- **Non prouvé** : rien n'a tourné sur matériel réel ; le gain de temps de la lecture unique (clé USB lente) et de la minuterie gardée n'est pas mesuré, QEMU lit le volume depuis le cache de l'hôte ; l'écriture série reprise après échéance n'arrive pas sous QEMU.
+
 ## 0.9.0 — 2026-12-23 · « Conformité : le lot 2 de l'audit »
 
 Deuxième des quatre lots de l'audit de la 0.8.1 : entrées `Boot####`, chemins UEFI, carte mémoire, GOP, EDID, console et chaînage. Chaque constat relu dans le code ; chaque correction de `lib/*` a son essai rouge d'abord (hôte et Miri), chaque correction de `boot/` son scénario quand QEMU peut la montrer.

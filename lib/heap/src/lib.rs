@@ -129,20 +129,63 @@ impl<'b> Units<'b> {
         self.units * UNIT
     }
 
-    fn taken(&self, unit: usize) -> bool {
-        self.bits
-            .get(unit / WORD_BITS)
-            .is_none_or(|w| w & (1 << (unit % WORD_BITS)) != 0)
+    /// Mots de la table qui couvrent les unités `start..end` (non vide,
+    /// dans l'arène), chacun avec le masque des bits de l'intervalle.
+    fn words(start: usize, end: usize) -> impl DoubleEndedIterator<Item = (usize, u64)> {
+        (start / WORD_BITS..end.div_ceil(WORD_BITS)).map(move |word| {
+            let first = word * WORD_BITS;
+            let lo = start.saturating_sub(first);
+            let hi = (end - first).min(WORD_BITS);
+            let mask = if hi - lo == WORD_BITS {
+                u64::MAX
+            } else {
+                ((1u64 << (hi - lo)) - 1) << lo
+            };
+            (word, mask)
+        })
+    }
+
+    /// Mot `word` de la table ; hors de la table, tout pris.
+    fn word(&self, word: usize) -> u64 {
+        self.bits.get(word).copied().unwrap_or(u64::MAX)
+    }
+
+    /// Dernière unité prise de `start..end`, mot par mot.
+    fn last_taken(&self, start: usize, end: usize) -> Option<usize> {
+        Self::words(start, end).rev().find_map(|(word, mask)| {
+            let hit = self.word(word) & mask;
+            (hit != 0).then(|| word * WORD_BITS + (WORD_BITS - 1 - hit.leading_zeros() as usize))
+        })
+    }
+
+    /// Vrai si toutes les unités de `start..end` sont prises.
+    fn all_taken(&self, start: usize, end: usize) -> bool {
+        Self::words(start, end).all(|(word, mask)| self.word(word) & mask == mask)
+    }
+
+    /// Première unité libre à partir de `from` (`units` s'il n'y en a pas).
+    fn next_free(&self, from: usize) -> usize {
+        if from >= self.units {
+            return self.units;
+        }
+        Self::words(from, self.units)
+            .find_map(|(word, mask)| {
+                let free = !self.word(word) & mask;
+                (free != 0).then(|| word * WORD_BITS + free.trailing_zeros() as usize)
+            })
+            .unwrap_or(self.units)
     }
 
     fn set(&mut self, start: usize, count: usize, taken: bool) {
-        for unit in start..start + count {
-            if let Some(w) = self.bits.get_mut(unit / WORD_BITS) {
-                let bit = 1 << (unit % WORD_BITS);
+        if count == 0 {
+            return;
+        }
+        for (word, mask) in Self::words(start, start + count) {
+            if let Some(w) = self.bits.get_mut(word) {
                 if taken {
-                    *w |= bit;
+                    *w |= mask;
                 } else {
-                    *w &= !bit;
+                    *w &= !mask;
                 }
             }
         }
@@ -153,10 +196,24 @@ impl<'b> Units<'b> {
         size.div_ceil(UNIT).max(1)
     }
 
+    /// Unités `start..end` du bloc pris de `size` octets au décalage
+    /// `offset` ; `None` si ce n'en est pas un.
+    fn block(&self, offset: usize, size: usize) -> Option<(usize, usize)> {
+        if !offset.is_multiple_of(UNIT) {
+            return None;
+        }
+        let start = offset / UNIT;
+        let end = start
+            .checked_add(Self::count(size))
+            .filter(|&e| e <= self.units)?;
+        self.all_taken(start, end).then_some((start, end))
+    }
+
     /// Prend un bloc de `size` octets aligné sur `align` (puissance de
     /// deux, au plus [`MAX_ALIGN`]) ; rend son décalage en octets depuis le
     /// début des données, `None` si l'arène n'a pas de place ou si
-    /// l'alignement est refusé. Premier emplacement libre qui convient.
+    /// l'alignement est refusé. Premier emplacement libre qui convient ; la
+    /// table est lue par mots de 64 unités.
     pub fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
         if !align.is_power_of_two() || align > MAX_ALIGN {
             return None;
@@ -169,7 +226,7 @@ impl<'b> Units<'b> {
             if end > self.units {
                 return None;
             }
-            match (start..end).rev().find(|&u| self.taken(u)) {
+            match self.last_taken(start, end) {
                 // Le bloc ne peut commencer qu'après l'unité prise.
                 Some(blocked) => start = (blocked + 1).next_multiple_of(step),
                 None => break,
@@ -179,11 +236,7 @@ impl<'b> Units<'b> {
         self.used += count;
         self.peak = self.peak.max(self.used);
         if start == self.first_free {
-            let mut next = start + count;
-            while next < self.units && self.taken(next) {
-                next += 1;
-            }
-            self.first_free = next;
+            self.first_free = self.next_free(start + count);
         }
         start.checked_mul(UNIT)
     }
@@ -192,20 +245,45 @@ impl<'b> Units<'b> {
     /// n'est changé) si ce n'est pas un bloc pris : décalage hors de
     /// l'arène, non aligné sur une unité, ou unités déjà libres.
     pub fn free(&mut self, offset: usize, size: usize) -> bool {
-        let count = Self::count(size);
-        if !offset.is_multiple_of(UNIT) {
-            return false;
-        }
-        let start = offset / UNIT;
-        let Some(end) = start.checked_add(count).filter(|&e| e <= self.units) else {
+        let Some((start, end)) = self.block(offset, size) else {
             return false;
         };
-        if !(start..end).all(|u| self.taken(u)) {
+        self.set(start, end - start, false);
+        self.used -= end - start;
+        self.first_free = self.first_free.min(start);
+        true
+    }
+
+    /// Porte sur place le bloc de `size` octets au décalage `offset` à
+    /// `new_size` octets : réduit, il rend ses dernières unités ; agrandi,
+    /// il prend les unités libres qui le suivent. Faux (et rien n'est
+    /// changé) si ce n'est pas un bloc pris, ou si les unités qui suivent
+    /// sont prises ou hors de l'arène : l'appelant déplace alors le bloc.
+    pub fn resize(&mut self, offset: usize, size: usize, new_size: usize) -> bool {
+        let Some((start, end)) = self.block(offset, size) else {
+            return false;
+        };
+        let Some(new_end) = start
+            .checked_add(Self::count(new_size))
+            .filter(|&e| e <= self.units)
+        else {
+            return false;
+        };
+        if new_end <= end {
+            self.set(new_end, end - new_end, false);
+            self.used -= end - new_end;
+            self.first_free = self.first_free.min(new_end);
+            return true;
+        }
+        if self.last_taken(end, new_end).is_some() {
             return false;
         }
-        self.set(start, count, false);
-        self.used -= count;
-        self.first_free = self.first_free.min(start);
+        self.set(end, new_end - end, true);
+        self.used += new_end - end;
+        self.peak = self.peak.max(self.used);
+        if self.first_free >= end && self.first_free < new_end {
+            self.first_free = self.next_free(new_end);
+        }
         true
     }
 }
@@ -339,6 +417,97 @@ mod tests {
             assert!(less < n, "{n} : une page de trop");
         }
         assert_eq!(arena_bytes_for(usize::MAX), None);
+    }
+
+    #[test]
+    fn a_block_grows_and_shrinks_in_place_when_it_can() {
+        let mut bits = table(8);
+        let mut t = Units::new(&mut bits, 8).unwrap();
+        let a = t.alloc(2 * UNIT, 1).unwrap();
+        let b = t.alloc(UNIT, 1).unwrap();
+        assert_eq!((a, b), (0, 2 * UNIT));
+        // Réduit : l'unité rendue est libre aussitôt.
+        assert!(t.resize(a, 2 * UNIT, 10));
+        assert_eq!(t.used_bytes(), 2 * UNIT);
+        assert_eq!(t.alloc(1, 1), Some(UNIT));
+        assert!(t.free(UNIT, 1));
+        // Agrandi sur l'unité libre qui suit, pas au-delà de `b`.
+        assert!(t.resize(a, 10, 2 * UNIT));
+        assert!(!t.resize(a, 2 * UNIT, 3 * UNIT));
+        assert_eq!(t.used_bytes(), 3 * UNIT);
+        // `b` va jusqu'au bout de l'arène, pas plus loin.
+        assert!(t.resize(b, UNIT, 6 * UNIT));
+        assert!(!t.resize(b, 6 * UNIT, 7 * UNIT));
+        assert_eq!(t.peak_bytes(), 8 * UNIT);
+        // Ce qui n'est pas un bloc pris est refusé, et rien ne change.
+        assert!(!t.resize(a + 1, 2 * UNIT, UNIT));
+        assert!(!t.resize(8 * UNIT, UNIT, UNIT));
+        assert!(!t.resize(usize::MAX - 63, UNIT, UNIT));
+        assert!(t.free(b, 6 * UNIT));
+        assert!(!t.resize(b, UNIT, UNIT));
+        assert!(t.free(a, 2 * UNIT));
+        assert_eq!(t.used_bytes(), 0);
+    }
+
+    /// Premier emplacement libre, unité par unité : la référence que le
+    /// parcours par mots doit rendre à l'identique.
+    struct Model {
+        taken: Vec<bool>,
+    }
+
+    impl Model {
+        fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
+            let count = size.div_ceil(UNIT).max(1);
+            let step = (align / UNIT).max(1);
+            (0..self.taken.len())
+                .step_by(step)
+                .find(|&s| {
+                    s + count <= self.taken.len() && !self.taken[s..s + count].contains(&true)
+                })
+                .map(|s| {
+                    self.taken[s..s + count].fill(true);
+                    s * UNIT
+                })
+        }
+    }
+
+    #[test]
+    fn the_word_scan_finds_the_same_blocks_as_a_unit_scan() {
+        let units = 1000;
+        let mut bits = table(units);
+        let mut t = Units::new(&mut bits, units).unwrap();
+        let mut model = Model {
+            taken: vec![false; units],
+        };
+        let mut live: Vec<(usize, usize)> = Vec::new();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        // Sous Miri, chaque accès est interprété : peu de tours, l'occupation
+        // vérifiée tous les dix.
+        let (rounds, every) = if cfg!(miri) { (150, 10) } else { (20_000, 1) };
+        for round in 0..rounds {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let pick = usize::try_from(seed % 1000).unwrap();
+            if pick < 450 && !live.is_empty() {
+                let (offset, size) = live.swap_remove(pick % live.len());
+                assert!(t.free(offset, size));
+                let start = offset / UNIT;
+                model.taken[start..start + size.div_ceil(UNIT).max(1)].fill(false);
+            } else {
+                let size = [1, 64, 65, 500, 4096, 4097, 9000][pick % 7];
+                let align = [1, 64, 256, 4096][pick / 7 % 4];
+                let got = t.alloc(size, align);
+                assert_eq!(got, model.alloc(size, align), "{size} aligné sur {align}");
+                if let Some(offset) = got {
+                    live.push((offset, size));
+                }
+            }
+            if round % every == 0 {
+                let used = model.taken.iter().filter(|&&b| b).count();
+                assert_eq!(t.used_bytes(), used * UNIT);
+            }
+        }
     }
 
     #[test]

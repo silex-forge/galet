@@ -122,6 +122,12 @@ pub fn key_rows(max_width: usize) -> Vec<String> {
     rows
 }
 
+/// L'aide des touches mise en lignes pour une surface de `width` pixels de
+/// large, marges ôtées : ce que [`dress`] attend.
+pub(crate) fn dress_keys(width: usize) -> Vec<String> {
+    key_rows(width.saturating_sub(2 * MARGIN))
+}
+
 /// Les bandes où l'habillage s'écrit : celles que le menu laisse vides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bands {
@@ -133,16 +139,21 @@ pub struct Bands {
 
 /// Écrit l'habillage dans `surface`, où le menu vient d'être dessiné :
 /// nom et version en haut, `screen` (la ligne de l'écran, peut-être vide)
-/// et les touches en bas, dans la couleur du texte discret de `palette`.
-/// `bands` : les bandes retenues au premier dessin (`None` : à décider —
-/// une bande que le menu occupe déjà, où tout n'est pas du fond, n'est pas
-/// écrite). Rend les bandes écrites.
+/// et les touches `keys` ([`key_rows`] de la largeur de `surface` moins
+/// les marges, mises en lignes une fois par l'appelant) en bas, dans la
+/// couleur du texte discret de `palette`. `bands` : les bandes retenues au
+/// premier dessin (`None` : à décider — une bande que le menu occupe déjà,
+/// où tout n'est pas du fond, n'est pas écrite). Seule une bande qui
+/// recoupe les lignes `redrawn` (celles que le menu vient de redessiner)
+/// est réécrite : les autres ont gardé leur habillage. Rend les bandes
+/// retenues. Rien n'est alloué.
 pub fn dress(
     surface: &mut Surface<'_>,
     format: GopFormat,
     palette: &AppPalette,
-    screen: &str,
+    (screen, keys): (&str, &[String]),
     bands: Option<Bands>,
+    redrawn: core::ops::Range<usize>,
 ) -> Bands {
     let nothing = Bands {
         top: false,
@@ -158,7 +169,6 @@ pub fn dress(
     };
     let line = normal.line_height();
     let inner = width.saturating_sub(2 * MARGIN);
-    let keys = key_rows(inner);
     let rows = keys.len() + usize::from(!screen.is_empty());
     let top_band = MARGIN + line + GAP;
     let block = rows * line;
@@ -175,14 +185,16 @@ pub fn dress(
     let soft = palette.texte_doux;
     let soft = u32::from(soft.r()) << 16 | u32::from(soft.g()) << 8 | u32::from(soft.b());
     let colours = (format.convert(soft), background);
-    if bands.top {
+    let touched =
+        |rows: core::ops::Range<usize>| rows.start < redrawn.end && redrawn.start < rows.end;
+    if bands.top && touched(0..top_band) {
         strong.row(surface, (MARGIN, MARGIN), BRAND, colours);
         let at = (width - MARGIN).saturating_sub(normal.width(VERSION));
         if at >= MARGIN + strong.width(BRAND) + GAP {
             normal.row(surface, (at, MARGIN), VERSION, colours);
         }
     }
-    if bands.bottom {
+    if bands.bottom && touched(bottom_top..height) {
         let mut top = bottom_top + GAP;
         let texts = (!screen.is_empty())
             .then_some(screen)
@@ -228,8 +240,22 @@ mod tests {
         }
         let mut surface = Surface::new(&mut pixels, width, width, height).unwrap();
         let palette = Theme::Dark.palette();
-        let bands = dress(&mut surface, GopFormat::Bgrx, &palette, screen, None);
+        let bands = dress_all(&mut surface, GopFormat::Bgrx, &palette, screen, None);
         (pixels, bands)
+    }
+
+    /// `dress` comme au premier rendu : touches mises en lignes pour la
+    /// surface, toutes ses lignes redessinées.
+    fn dress_all(
+        surface: &mut Surface<'_>,
+        format: GopFormat,
+        palette: &AppPalette,
+        screen: &str,
+        bands: Option<Bands>,
+    ) -> Bands {
+        let (width, height) = surface.size();
+        let keys = key_rows(width.saturating_sub(2 * MARGIN));
+        dress(surface, format, palette, (screen, &keys), bands, 0..height)
     }
 
     /// Lignes de l'image où un pixel au moins n'est pas du fond.
@@ -440,13 +466,13 @@ mod tests {
         let palette = Theme::Dark.palette();
         let first = {
             let mut surface = Surface::new(&mut pixels, width, width, height).unwrap();
-            dress(&mut surface, GopFormat::Bgrx, &palette, "\u{c9}cran", None)
+            dress_all(&mut surface, GopFormat::Bgrx, &palette, "\u{c9}cran", None)
         };
         let once = pixels.clone();
         // Redessiné par-dessus lui-même : mêmes pixels (les bandes ne sont
         // plus vides, mais elles sont déjà retenues).
         let mut surface = Surface::new(&mut pixels, width, width, height).unwrap();
-        let again = dress(
+        let again = dress_all(
             &mut surface,
             GopFormat::Bgrx,
             &palette,
@@ -455,6 +481,53 @@ mod tests {
         );
         assert_eq!(first, again);
         assert!(pixels == once);
+    }
+
+    /// Audit 5.2 : une bande que le menu n'a pas redessinée n'est pas
+    /// réécrite (elle a gardé son habillage).
+    #[test]
+    #[cfg_attr(miri, ignore = "dessin trop long sous Miri")]
+    fn only_the_bands_the_menu_redrew_are_written_again() {
+        let (width, height) = (800, 600);
+        let palette = Theme::Dark.palette();
+        let keys = key_rows(width - 2 * MARGIN);
+        let mut pixels = vec![BACKGROUND; width * height];
+        let bands = {
+            let mut surface = Surface::new(&mut pixels, width, width, height).unwrap();
+            dress(
+                &mut surface,
+                GopFormat::Bgrx,
+                &palette,
+                ("", &keys),
+                None,
+                0..height,
+            )
+        };
+        assert!(bands.top && bands.bottom);
+        // Le menu a redessiné le milieu seulement : rien n'est écrit.
+        let mut blank = vec![BACKGROUND; width * height];
+        let mut surface = Surface::new(&mut blank, width, width, height).unwrap();
+        dress(
+            &mut surface,
+            GopFormat::Bgrx,
+            &palette,
+            ("", &keys),
+            Some(bands),
+            height / 2..height / 2 + 1,
+        );
+        assert!(blank.iter().all(|&p| p == BACKGROUND));
+        // Le haut redessiné : le haut seul est réécrit.
+        let mut surface = Surface::new(&mut blank, width, width, height).unwrap();
+        dress(
+            &mut surface,
+            GopFormat::Bgrx,
+            &palette,
+            ("", &keys),
+            Some(bands),
+            0..1,
+        );
+        assert!(!inked(&blank, width).is_empty());
+        assert!(inked(&blank, width).iter().all(|&y| y < height / 2));
     }
 
     #[test]
@@ -481,7 +554,7 @@ mod tests {
             let palette = theme.palette();
             let mut pixels = vec![BACKGROUND; 640 * 400];
             let mut surface = Surface::new(&mut pixels, 640, 640, 400).unwrap();
-            dress(&mut surface, format, &palette, "", None);
+            dress_all(&mut surface, format, &palette, "", None);
             let soft = palette.texte_doux;
             let rgb = u32::from(soft.r()) << 16 | u32::from(soft.g()) << 8 | u32::from(soft.b());
             assert!(pixels.contains(&format.convert(rgb)), "{theme:?}");

@@ -18,9 +18,6 @@ pub const BAND_TEXT: u32 = 0x00FF_FFFF;
 const FACE: (u16, u16) = (16, 600);
 /// Marge autour du texte, en pixels de la face (avant agrandissement).
 const MARGIN: usize = 8;
-/// Hauteur d'écran à partir de laquelle le texte est doublé (écrans à
-/// haute densité).
-const DOUBLE_FROM_HEIGHT: usize = 1200;
 
 /// Un tampon d'image : `width` × `height` pixels de 32 bits, `stride`
 /// pixels par ligne.
@@ -279,7 +276,7 @@ impl<'a> Typeset<'a> {
                     continue;
                 };
                 let step = advance(self.atlas, self.face, g) * scale;
-                if x + step > right && x > margin {
+                if x.saturating_add(step) > right && x > margin {
                     rows += 1;
                     x = margin;
                 }
@@ -291,9 +288,9 @@ impl<'a> Typeset<'a> {
                         draw_glyph(surface, self.face, g, (x, baseline), scale, colours);
                     }
                 }
-                x += step;
+                x = x.saturating_add(step);
             }
-            rows += 1;
+            rows = rows.saturating_add(1);
         }
         rows
     }
@@ -304,12 +301,9 @@ impl<'a> Typeset<'a> {
 /// la ligne suivante ; ce qui dépasse le bas de l'écran n'est pas écrit.
 /// Rend la hauteur du bandeau en pixels (0 : rien n'a pu être dessiné).
 pub fn error_band(surface: &mut Surface<'_>, format: GopFormat, lines: &[&str]) -> usize {
-    let scale = if surface.height >= DOUBLE_FROM_HEIGHT {
-        2
-    } else {
-        1
-    };
-    let Some(typeset) = Typeset::new(scale) else {
+    // L'échelle des lignes du chargeur : bandeau et lignes ont la même
+    // taille de texte.
+    let Some(typeset) = Typeset::new(scale_for(surface.width, surface.height)) else {
         return 0;
     };
     let margin = typeset.margin();
@@ -391,6 +385,24 @@ mod tests {
         error_band(&mut surface, GopFormat::Bgrx, lines)
     }
 
+    /// Audit 5.5 : le bandeau d'erreur suit l'échelle des lignes du
+    /// chargeur (`scale_for`), et non un seuil à lui : en 3 840 × 2 400, ou
+    /// sur un écran haut et étroit, les deux avaient des tailles différentes.
+    #[test]
+    #[cfg_attr(miri, ignore = "écrans trop grands sous Miri")]
+    fn the_band_uses_the_scale_of_the_loader_lines() {
+        for (width, height) in [(1920, 1200), (960, 2400), (3840, 2400)] {
+            let mut pixels = screen(width, width, height);
+            let rows = band(&mut pixels, width, width, height, &["x"]);
+            let typeset = Typeset::new(scale_for(width, height)).unwrap();
+            assert_eq!(
+                rows,
+                typeset.line_height() + 2 * typeset.margin(),
+                "{width}x{height}"
+            );
+        }
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "rendu trop long sous Miri")]
     fn the_band_covers_the_top_rows_and_leaves_the_rest_and_the_padding_alone() {
@@ -446,12 +458,15 @@ mod tests {
         assert!(wrapped > short, "{wrapped} > {short}");
     }
 
+    /// La hauteur seule ne double plus le texte : un écran étroit garde
+    /// l'échelle 1, comme ses lignes (`scale_for`) ; écrans étroits, pour
+    /// Miri. Le doublement est éprouvé par
+    /// `the_band_uses_the_scale_of_the_loader_lines`.
     #[test]
-    fn a_high_screen_doubles_the_text() {
-        // Seule la hauteur décide ; écrans étroits, pour Miri.
+    fn a_high_narrow_screen_keeps_the_text_at_scale_one() {
         let low = band(&mut screen(48, 48, 1080), 48, 48, 1080, &["x"]);
         let high = band(&mut screen(48, 48, 1600), 48, 48, 1600, &["x"]);
-        assert_eq!(high, 2 * low);
+        assert_eq!(high, low);
     }
 
     fn line(pixels: &mut [u32], side: (usize, usize, usize), y: usize, text: &str) -> usize {

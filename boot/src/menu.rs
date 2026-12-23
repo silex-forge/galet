@@ -9,13 +9,15 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
+use crate::load::KernelFile;
 use galet_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, Choice, EntryCheck, EntryStore, Event, FILE_PATH_MAX, KeptEntries,
-    LaunchOutcome, LoadOption, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES, MENU_TIMEOUT_TICKS,
-    Menu, Outcome, OwnImage, PathText, RawKey, Redraw, TICK_MS, TickSource, VariableRead, Wake,
-    boot_order_ids, boot_variable_name, discards_pending_keys, entry_count, entry_label,
-    hard_drive_node, is_bootable_entry, keep_entries, own_file_path, parse_load_option,
-    read_growing, redraw, render_countdown, render_menu,
+    BOOT_ORDER_MAX_BYTES, BootOrderIds, Choice, EntryCheck, EntryStore, Event, FILE_PATH_MAX,
+    KeptEntries, LaunchOutcome, LoadOption, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_OTHER_ENTRIES,
+    MENU_TIMEOUT_TICKS, Menu, Outcome, OwnImage, PathText, RawKey, Redraw, SEEN_BYTES, TICK_MS,
+    TickSource, VariableRead, Wake, boot_order_ids, boot_order_ids_marking, boot_variable_name,
+    discards_pending_keys, entry_count, entry_label, hard_drive_node, is_bootable_entry,
+    keep_entries, own_file_path, parse_load_option, read_growing, redraw, render_countdown,
+    render_menu,
 };
 use galet_gfx::{DIAGNOSTIC_LABEL, SILEX_LABEL_MAX, TIMEOUT_SECONDS, silex_label};
 use uefi::boot::{
@@ -132,14 +134,23 @@ pub struct Started {
 /// Affiche le menu (Silex, les autres systèmes, Silex en diagnostic) et
 /// lance les autres systèmes choisis ; revient quand Silex est choisi, en
 /// disant comment (aussitôt, sans menu et sans diagnostic, si la mémoire
-/// des entrées ne peut être allouée).
-pub fn run(version: &str, back: Option<usize>) -> Started {
+/// des entrées ne peut être allouée). Le noyau lu d'avance (`kernel`) est
+/// rendu avant le lancement d'un autre système : celui-ci ne reçoit pas
+/// des pages que le chargeur tiendrait pour rien.
+pub fn run(version: &str, back: Option<usize>, kernel: &mut Option<KernelFile>) -> Started {
     let mut own_path = [0; FILE_PATH_MAX];
     let mut own_partition = [0; OWN_PARTITION_MAX];
     let own = own_image(&mut own_path, &mut own_partition);
     with_pool_buffer(STORAGE_BYTES, |storage| {
         let (data, expanded) = storage.split_at_mut(SLOTS * MAX_ENTRY_BYTES);
-        show(&mut Entries::new(data), expanded, &own, version, back)
+        show(
+            &mut Entries::new(data),
+            expanded,
+            &own,
+            version,
+            back,
+            kernel,
+        )
     })
     .unwrap_or(Started {
         index: 0,
@@ -156,6 +167,7 @@ fn show(
     own: &OwnImage<'_>,
     version: &str,
     back: Option<usize>,
+    kernel: &mut Option<KernelFile>,
 ) -> Started {
     // Même seul, Silex a deux entrées (ordinaire, diagnostic) : le menu
     // est toujours montré, avec son compte à rebours.
@@ -248,6 +260,7 @@ fn show(
         let Some((option, label)) = entries.get(other) else {
             return started(false);
         };
+        *kernel = None;
         let launched = chainload::start(&option, expanded);
         let launch = launched.launch;
         // Un lancement manqué, ou un système revenu avec une erreur : le
@@ -364,17 +377,25 @@ fn copy_partition_node(device: Handle, buf: &mut [u8]) -> Option<usize> {
 fn read_entries(own: &OwnImage<'_>, entries: &mut Entries<'_>) {
     let mut inline = [0; BOOT_ORDER_INLINE];
     match read_boot_order(&mut inline) {
-        Ok(order) => keep(order, own, entries),
+        Ok(order) => keep(boot_order_ids(order), own, entries),
         Err(Some(size)) => {
-            // Relue à sa nouvelle taille si elle a grandi entre-temps.
+            // Relue à sa nouvelle taille si elle a grandi entre-temps ; la
+            // table des identifiants déjà vus suit la variable dans le même
+            // tampon du micrologiciel, pas sur la pile.
             read_growing(size, BOOT_ORDER_MAX_BYTES, |size| {
-                with_pool_buffer(size, |buf| match read_boot_order(buf) {
-                    Ok(order) => {
-                        keep(order, own, entries);
-                        VariableRead::Done
+                with_pool_buffer(size + SEEN_BYTES, |buf| {
+                    let (buf, seen) = buf.split_at_mut(size);
+                    let Ok(seen) = <&mut [u8; SEEN_BYTES]>::try_from(seen) else {
+                        return VariableRead::Failed;
+                    };
+                    match read_boot_order(buf) {
+                        Ok(order) => {
+                            keep(boot_order_ids_marking(order, seen), own, entries);
+                            VariableRead::Done
+                        }
+                        Err(Some(needed)) => VariableRead::TooSmall(needed),
+                        Err(None) => VariableRead::Failed,
                     }
-                    Err(Some(needed)) => VariableRead::TooSmall(needed),
-                    Err(None) => VariableRead::Failed,
                 })
                 .unwrap_or(VariableRead::Failed)
             });
@@ -383,10 +404,10 @@ fn read_entries(own: &OwnImage<'_>, entries: &mut Entries<'_>) {
     }
 }
 
-/// Garde dans `entries` les autres systèmes désignés par `order`, selon
-/// `keep_entries`.
-fn keep(order: &[u8], own: &OwnImage<'_>, entries: &mut Entries<'_>) {
-    entries.kept = keep_entries(boot_order_ids(order), &mut Reader { own, entries });
+/// Garde dans `entries` les autres systèmes désignés par `ids` (ceux de
+/// `BootOrder`), selon `keep_entries`.
+fn keep(ids: BootOrderIds<'_, '_>, own: &OwnImage<'_>, entries: &mut Entries<'_>) {
+    entries.kept = keep_entries(ids, &mut Reader { own, entries });
 }
 
 /// Lit `BootOrder` dans `buf` ; en cas de tampon trop petit, l'erreur porte
@@ -462,6 +483,7 @@ fn choose(menu: &mut Menu, entries: &Entries<'_>, version: &str) -> usize {
     let labels: [&str; MAX_OTHER_ENTRIES] = core::array::from_fn(|i| entries.label(i));
     let labels = labels.get(..entries.kept.shown).unwrap_or_default();
     let mut shown = None;
+    let mut ticker = Ticker::new();
     loop {
         let view = menu.view();
         if discards_pending_keys(shown) {
@@ -475,49 +497,83 @@ fn choose(menu: &mut Menu, entries: &Entries<'_>, version: &str) -> usize {
             };
         });
         shown = Some(view);
-        if let Outcome::Boot(index) = menu.handle(next_event().text()) {
+        if let Outcome::Boot(index) = menu.handle(ticker.next_event().text()) {
             return index;
         }
     }
 }
 
-/// Attend une touche ou la fin d'un tick de [`TICK_MS`] millisecondes ;
-/// attente active d'un tick si la minuterie UEFI est indisponible. La
-/// touche est rendue brute (menu graphique) ; `Event::text` la traduit
-/// pour le menu texte.
-pub fn next_event() -> Event<RawKey> {
-    if let Some(key) = read_key() {
-        return Event::Key(key);
-    }
-    let tick = Duration::from_millis(TICK_MS);
-    wait_key_or_tick(tick).unwrap_or_else(|_| {
-        boot::stall(tick);
-        read_key().map_or(Event::Tick, Event::Key)
-    })
+/// Les ticks d'une attente : l'événement clavier et une minuterie, créée
+/// une fois pour toute l'attente (un menu, une pause) au lieu d'une fois
+/// par tick, et fermée à la fin. Sans minuterie, attente active.
+pub struct Ticker {
+    source: Option<UefiTick>,
 }
 
-/// Attend une touche lisible ou l'échéance d'une minuterie de durée `tick`,
-/// selon la boucle de `galet_bootmenu::wait_key_or_tick` (un événement
-/// clavier parasite ne compte pas pour un tick).
-fn wait_key_or_tick(tick: Duration) -> uefi::Result<Event<RawKey>> {
-    let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event())?;
-    // SAFETY: événement minuterie sans fonction de notification : aucun
-    // rappel ne s'exécute, ni avant ni après la sortie des services.
-    let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::CALLBACK, None, None) }?;
-    let mut source = UefiTick {
-        events: [key_event, timer],
-    };
-    let [_, timer] = &source.events;
-    let waited = boot::set_timer(timer, TimerTrigger::Relative(tick))
-        .and_then(|()| galet_bootmenu::wait_key_or_tick(&mut source));
-    let [_, timer] = source.events;
-    let _ = boot::close_event(timer);
-    waited
+impl Ticker {
+    pub fn new() -> Self {
+        let key_event = system::with_stdin(|stdin| stdin.wait_for_key_event());
+        // SAFETY: événement minuterie sans fonction de notification : aucun
+        // rappel ne s'exécute, ni avant ni après la sortie des services.
+        let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::CALLBACK, None, None) };
+        let source = match (key_event, timer) {
+            (Ok(key_event), Ok(timer)) => Some(UefiTick {
+                events: [key_event, timer],
+            }),
+            (Err(_), Ok(timer)) => {
+                let _ = boot::close_event(timer);
+                None
+            }
+            (_, Err(_)) => None,
+        };
+        Self { source }
+    }
+
+    /// Attend une touche ou la fin d'un tick de [`TICK_MS`] millisecondes ;
+    /// attente active d'un tick si la minuterie UEFI est indisponible. La
+    /// touche est rendue brute (menu graphique) ; `Event::text` la traduit
+    /// pour le menu texte.
+    pub fn next_event(&mut self) -> Event<RawKey> {
+        if let Some(key) = read_key() {
+            return Event::Key(key);
+        }
+        let tick = Duration::from_millis(TICK_MS);
+        self.source
+            .as_mut()
+            .ok_or_else(|| uefi::Error::from(Status::NOT_READY))
+            .and_then(|source| source.wait_tick(tick))
+            .unwrap_or_else(|_| {
+                boot::stall(tick);
+                read_key().map_or(Event::Tick, Event::Key)
+            })
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        if let Some(UefiTick { events: [_, timer] }) = self.source.take() {
+            let _ = boot::close_event(timer);
+        }
+    }
 }
 
 /// Événement clavier et minuterie d'un tick (dans cet ordre).
 struct UefiTick {
     events: [uefi::Event; 2],
+}
+
+impl UefiTick {
+    /// Attend une touche lisible ou l'échéance de la minuterie, armée pour
+    /// `tick`, selon la boucle de `galet_bootmenu::wait_key_or_tick` (un
+    /// événement clavier parasite ne compte pas pour un tick). Une échéance
+    /// restée signalée d'une attente précédente (finie par une touche) est
+    /// effacée avant : elle ne raccourcit pas ce tick.
+    fn wait_tick(&mut self, tick: Duration) -> uefi::Result<Event<RawKey>> {
+        let [_, timer] = &self.events;
+        let _ = boot::check_event(timer);
+        boot::set_timer(timer, TimerTrigger::Relative(tick))?;
+        galet_bootmenu::wait_key_or_tick(self)
+    }
 }
 
 impl TickSource for UefiTick {

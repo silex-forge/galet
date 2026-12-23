@@ -56,9 +56,9 @@ use galet_bootmenu::testos::{
     TOO_LARGE_DESCRIPTION, TOO_LARGE_ID, other_partition, partition_line,
 };
 use galet_bootmenu::{
-    BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SUBTYPE_FILE_PATH, TYPE_MEDIA,
-    VariableRead, ascii_to_utf16le, boot_order_ids, boot_variable_name, hard_drive_node,
-    read_growing,
+    BOOT_ORDER_MAX_BYTES, END_NODE, FALLBACK_LOADER_PATH, SEEN_BYTES, SUBTYPE_FILE_PATH,
+    TYPE_MEDIA, VariableRead, ascii_to_utf16le, boot_order_ids_marking, boot_variable_name,
+    hard_drive_node, read_growing,
 };
 use uefi::boot::{self, MemoryType, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::console::gop::GraphicsOutput;
@@ -437,9 +437,10 @@ fn append_to_boot_order(ids: Range<u16>) -> uefi::Result {
 /// n'y sont pas encore (la place suit) et écrit le résultat s'il a changé.
 fn write_with_ids(buf: &mut [u8], used: usize, ids: Range<u16>) -> uefi::Result {
     let mut end = used;
+    let mut seen = [0; SEEN_BYTES];
     for id in ids {
         let current = buf.get(..end).ok_or(Status::BUFFER_TOO_SMALL)?;
-        if boot_order_ids(current).any(|known| known == id) {
+        if boot_order_ids_marking(current, &mut seen).any(|known| known == id) {
             continue;
         }
         let next = end + 2;

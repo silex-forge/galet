@@ -86,21 +86,35 @@ pub const fn advice(trouble: Trouble) -> (&'static str, &'static str) {
     }
 }
 
-/// La lettre sans accent de `c`, pour un écran qui n'a pas les accents ;
-/// `c` lui-même sinon.
-const fn plain(c: char) -> char {
-    match c {
-        '\u{e0}' | '\u{e2}' | '\u{e4}' => 'a',
-        '\u{e7}' => 'c',
-        '\u{e8}' | '\u{e9}' | '\u{ea}' | '\u{eb}' => 'e',
-        '\u{ee}' | '\u{ef}' => 'i',
-        '\u{f4}' | '\u{f6}' => 'o',
-        '\u{f9}' | '\u{fb}' | '\u{fc}' => 'u',
-        '\u{c0}' | '\u{c2}' => 'A',
-        '\u{c7}' => 'C',
-        '\u{c8}' | '\u{c9}' | '\u{ca}' => 'E',
-        other => other,
-    }
+/// Les lettres sans accent de `c` (une ligature en donne deux), pour un
+/// écran ou un libellé qui n'a que l'ASCII ; `None` pour tout autre
+/// caractère, qui reste lui-même. Lettres du français, et quelques
+/// voisines d'Europe de l'Ouest.
+pub(crate) const fn plain(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{e0}' | '\u{e1}' | '\u{e2}' | '\u{e4}' => "a",
+        '\u{e7}' => "c",
+        '\u{e8}' | '\u{e9}' | '\u{ea}' | '\u{eb}' => "e",
+        '\u{ed}' | '\u{ee}' | '\u{ef}' => "i",
+        '\u{f1}' => "n",
+        '\u{f3}' | '\u{f4}' | '\u{f6}' => "o",
+        '\u{f9}' | '\u{fa}' | '\u{fb}' | '\u{fc}' => "u",
+        '\u{ff}' => "y",
+        '\u{e6}' => "ae",
+        '\u{153}' => "oe",
+        '\u{df}' => "ss",
+        '\u{c0}' | '\u{c1}' | '\u{c2}' | '\u{c4}' => "A",
+        '\u{c7}' => "C",
+        '\u{c8}' | '\u{c9}' | '\u{ca}' | '\u{cb}' => "E",
+        '\u{cd}' | '\u{ce}' | '\u{cf}' => "I",
+        '\u{d1}' => "N",
+        '\u{d3}' | '\u{d4}' | '\u{d6}' => "O",
+        '\u{d9}' | '\u{da}' | '\u{db}' | '\u{dc}' => "U",
+        '\u{178}' => "Y",
+        '\u{c6}' => "AE",
+        '\u{152}' => "OE",
+        _ => return None,
+    })
 }
 
 /// `text` tel que l'écran sait l'écrire : avec ses accents, ou sans si la
@@ -118,9 +132,10 @@ impl fmt::Display for Spoken<'_> {
         if self.accents {
             return f.write_str(self.text);
         }
-        self.text
-            .chars()
-            .try_for_each(|c| fmt::Write::write_char(f, plain(c)))
+        self.text.chars().try_for_each(|c| match plain(c) {
+            Some(letters) => f.write_str(letters),
+            None => fmt::Write::write_char(f, c),
+        })
     }
 }
 
@@ -193,5 +208,31 @@ mod tests {
         }
         assert!(spoken(&all, false).is_ascii(), "{}", spoken(&all, false));
         assert_eq!(spoken(&all, true), all);
+    }
+
+    /// Audit 5.5 : les capitales accentuées et les ligatures du français
+    /// (et quelques lettres voisines) ont leur forme sans accent.
+    #[test]
+    fn capitals_and_ligatures_get_plain_letters_too() {
+        let spoken = |text| {
+            format!(
+                "{}",
+                Spoken {
+                    text,
+                    accents: false
+                }
+            )
+        };
+        assert_eq!(
+            spoken(
+                "\u{c0}\u{c2}\u{c4}\u{c7}\u{c8}\u{c9}\u{ca}\u{cb}\u{ce}\u{cf}\u{d4}\u{d6}\u{d9}\u{db}\u{dc}\u{178}"
+            ),
+            "AAACEEEEIIOOUUUY"
+        );
+        assert_eq!(
+            spoken("\u{152}uvre, c\u{153}ur, \u{e6}, \u{c6}, \u{ff}"),
+            "OEuvre, coeur, ae, AE, y"
+        );
+        assert_eq!(spoken("\u{f1}\u{e1}\u{ed}\u{f3}\u{fa}\u{df}"), "naiouss");
     }
 }

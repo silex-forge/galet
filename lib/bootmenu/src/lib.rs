@@ -30,8 +30,8 @@ mod wait;
 
 pub use advice::{RETURN_PROMPT, Spoken, Trouble, advice};
 pub use boot_order::{
-    BOOT_ORDER_MAX_BYTES, BootOrderIds, VARIABLE_READ_ATTEMPTS, VariableRead, boot_order_ids,
-    read_growing,
+    BOOT_ORDER_MAX_BYTES, BootOrderIds, SEEN_BYTES, VARIABLE_READ_ATTEMPTS, VariableRead,
+    boot_order_ids, boot_order_ids_marking, read_growing,
 };
 pub use device_path::{
     MediaKind, PartitionSearch, PathText, expand_file_only, expand_short_form, expand_with_first,

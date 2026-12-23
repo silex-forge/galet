@@ -132,9 +132,12 @@ pub fn owns_screen() -> bool {
     OWN.load(Ordering::Relaxed)
 }
 
-/// Écrit `bytes` sur le port série du micrologiciel, s'il en a un et que
-/// les services de démarrage sont là ; un échec est ignoré.
-fn serial_write(bytes: &[u8]) {
+/// Écrit `parts`, l'un après l'autre, sur le port série du micrologiciel,
+/// s'il en a un et que les services de démarrage sont là, en une seule
+/// ouverture du protocole ; une écriture coupée par l'échéance du port est
+/// reprise là où elle s'est arrêtée (`write_exact`, nombre d'essais borné).
+/// Un échec est ignoré.
+fn serial_write(parts: &[&[u8]]) {
     if !firmware_alive() {
         return;
     }
@@ -155,7 +158,11 @@ fn serial_write(bytes: &[u8]) {
         )
     };
     if let Ok(mut serial) = serial {
-        let _ = serial.write(bytes);
+        for part in parts {
+            if serial.write_exact(part).is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -174,8 +181,7 @@ pub fn line(args: fmt::Arguments<'_>) {
             let next = console_line(surface, format, row, text.as_str());
             OWN_ROW.store(next, Ordering::Relaxed);
         });
-        serial_write(text.as_bytes());
-        serial_write(b"\r\n");
+        serial_write(&[text.as_bytes(), b"\r\n"]);
         return;
     }
     with_out(|out| {
@@ -211,13 +217,15 @@ pub fn clear() {
 
 /// Attend une touche.
 pub fn wait_key() {
-    while !matches!(crate::menu::next_event(), Event::Key(_)) {}
+    let mut ticker = crate::menu::Ticker::new();
+    while !matches!(ticker.next_event(), Event::Key(_)) {}
 }
 
 /// Attend une touche, `seconds` secondes au plus.
 pub fn wait_key_for(seconds: u64) {
     let mut ticks = seconds * 1000 / galet_bootmenu::TICK_MS;
-    while ticks > 0 && !matches!(crate::menu::next_event(), Event::Key(_)) {
+    let mut ticker = crate::menu::Ticker::new();
+    while ticks > 0 && !matches!(ticker.next_event(), Event::Key(_)) {
         ticks -= 1;
     }
 }
@@ -414,7 +422,7 @@ pub fn last_words(band_lines: &[&str], console: fmt::Arguments<'_>) {
     crate::handoff::com1_write(text.as_bytes());
     if owns_screen() {
         if !cfg!(feature = "test-build") {
-            serial_write(text.as_bytes());
+            serial_write(&[text.as_bytes()]);
         }
         return;
     }

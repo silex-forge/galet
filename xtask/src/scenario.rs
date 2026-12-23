@@ -1191,10 +1191,15 @@ fn gfx_scenario(
 /// Menu graphique par défaut : capturé neuf puis une seconde plus tard,
 /// chaque seconde du compte à rebours redessinée, puis le vrai noyau de
 /// Basalte démarré après le menu.
+/// Trace de la lecture du noyau sur le volume.
+const KERNEL_READ: &str = "gfx: read \\silex\\kernel.elf";
+
 fn gfx_default() -> Scenario {
     let name = "gfx-default";
     Scenario {
         expects: vec![
+            // Le noyau lu une fois, avant le menu (audit 5.1).
+            contains(KERNEL_READ),
             contains("gfx: screen "),
             contains("gfx: mode 2560x1600 "),
             contains("gfx: output Framebuffer(Bgrx)"),
@@ -1224,6 +1229,7 @@ fn gfx_default() -> Scenario {
             shot_input(frame(1), name, "attente"),
             shot_input(frame(2), name, "attente-1s"),
         ],
+        max_count: &[(KERNEL_READ, 1)],
         shots: vec![
             Shot {
                 name: "attente",

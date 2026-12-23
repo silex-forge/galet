@@ -206,3 +206,45 @@ fn changing_the_choice_does_not_grow_the_memory() {
         marks[0]
     );
 }
+
+/// Nombre de blocs pris par `events`.
+fn allocations(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Alloc(..)))
+        .count()
+}
+
+/// Blocs que le cœur de `jaspe-boot` (révision de `jaspe.rev`) prend pour
+/// redessiner une seconde du compte à rebours (mise en page du texte) :
+/// Galet n'y peut rien, et l'audit 5.2 le comptait à tort pour
+/// l'habillage. Celui-ci en prenait neuf de plus (59 en tout, 0.9.0).
+const JASPE_BLOCKS_PER_SECOND: usize = 50;
+
+/// Audit 5.2 : une fois le menu affiché, l'habillage ne prend plus aucun
+/// bloc (l'aide des touches est mise en lignes une fois, à la
+/// construction) : une seconde du compte à rebours ne prend que les blocs
+/// de Jaspe, chaque seconde les mêmes, et une touche ne fait rien grandir.
+#[test]
+fn the_dressing_takes_no_block_once_the_menu_is_shown() {
+    let (w, h) = (1280, 800);
+    let mut out = vec![0u32; w * h];
+    let mut menu = GfxMenu::new(&LABELS, 0, 3, w, h, Theme::Dark).unwrap();
+    menu.render(&mut out, w, GopFormat::Bgrx).unwrap();
+    let mut second = || {
+        record(|| {
+            for _ in 0..galet_gfx::TICKS_PER_SECOND {
+                menu.tick().unwrap();
+            }
+            assert!(
+                !menu
+                    .render(&mut out, w, GopFormat::Bgrx)
+                    .unwrap()
+                    .is_empty()
+            );
+        })
+    };
+    let (first, next) = (second(), second());
+    assert_eq!(allocations(&first), JASPE_BLOCKS_PER_SECOND);
+    assert_eq!(allocations(&next), JASPE_BLOCKS_PER_SECOND);
+}

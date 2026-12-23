@@ -1,4 +1,4 @@
-# Manuel de Galet (0.9.0)
+# Manuel de Galet (0.10.0)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -264,7 +264,9 @@ ce qui s'affiche ensuite vient du noyau.
   transmet au noyau ; il ne change jamais de mode.
 - **Sécurité** : le menu ne lit que ce que lisait le menu texte
   (variables `BootOrder` et `Boot####`, touches). Les libellés sont
-  bornés à 64 octets et réduits à l'ASCII imprimable (`?` sinon), tous
+  bornés à 64 octets et réduits à l'ASCII imprimable (accents ôtés,
+  `œ` en `oe`, `?` pour le reste ; une description faite d'espaces est
+  remplacée par le nom de la variable), tous
   présents dans l'atlas de glyphes. Aucune police n'est lue ni analysée :
   les glyphes sont pré-rendus à la compilation et vérifiés par le
   compilateur. La mémoire du menu (tampon arrière de la taille de
@@ -285,7 +287,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.9.0 | GRUB 2 |
+| | Galet 0.10.0 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |

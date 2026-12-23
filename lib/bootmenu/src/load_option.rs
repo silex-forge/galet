@@ -347,28 +347,46 @@ pub fn is_bootable_entry(option: &LoadOption<'_>, own: &OwnImage<'_>) -> bool {
     }
 }
 
-/// Copie la description en ASCII (tout autre caractère devient `?`) dans
-/// `out` et renvoie le nombre d'octets écrits. Un octet final isolé est
-/// ignoré ; la sortie est tronquée à `out.len()`.
+/// Copie la description en ASCII dans `out` et renvoie le nombre d'octets
+/// écrits : une lettre accentuée perd son accent (`advice::plain`, une
+/// ligature donne ses deux lettres), tout autre caractère devient `?`. Un
+/// octet final isolé est ignoré ; la sortie est tronquée à `out.len()`.
 pub fn description_to_ascii(description: &[u8], out: &mut [u8]) -> usize {
     let mut written = 0;
-    for (pair, slot) in description.chunks_exact(2).zip(out.iter_mut()) {
-        *slot = u8::try_from(unit_of(pair))
+    for pair in description.chunks_exact(2) {
+        let unit = unit_of(pair);
+        let ascii = u8::try_from(unit)
             .ok()
-            .filter(|byte| (0x20..=0x7E).contains(byte))
-            .unwrap_or(b'?');
-        written += 1;
+            .filter(|byte| (0x20..=0x7E).contains(byte));
+        let one = [ascii.unwrap_or(b'?')];
+        let letters = match ascii {
+            Some(_) => &one[..],
+            None => char::from_u32(u32::from(unit))
+                .and_then(crate::advice::plain)
+                .map_or(&one[..], str::as_bytes),
+        };
+        for &byte in letters {
+            let Some(slot) = out.get_mut(written) else {
+                return written;
+            };
+            *slot = byte;
+            written += 1;
+        }
     }
     written
 }
 
 /// Libellé de l'entrée `Boot<id>` dans le menu, écrit dans `out` (taille
 /// renvoyée) : sa description en ASCII ([`description_to_ascii`]), ou, si
-/// elle est vide, le nom de sa variable (`Boot0100`), pour ne jamais
+/// elle est vide ou faite d'espaces, le nom de sa variable (`Boot0100`), pour ne jamais
 /// montrer une ligne sans nom.
 pub fn entry_label(description: &[u8], id: u16, out: &mut [u8]) -> usize {
     let written = description_to_ascii(description, out);
-    if written > 0 {
+    // Une description faite d'espaces ne nomme rien non plus.
+    if out
+        .get(..written)
+        .is_some_and(|label| label.iter().any(|&b| b != b' '))
+    {
         return written;
     }
     let name = crate::render::boot_variable_name(id);
@@ -859,9 +877,21 @@ mod tests {
 
     #[test]
     fn description_to_ascii_replaces_non_ascii() {
-        assert_eq!(ascii(&utf16("Ubuntu é", false), 32), "Ubuntu ?");
         assert_eq!(ascii(&utf16("a\u{1F600}b", false), 32), "a??b");
         assert_eq!(ascii(&[b'a', 0, 0x07, 0], 32), "a?");
+        assert_eq!(ascii(&utf16("\u{3c0}", false), 32), "?");
+    }
+
+    /// Audit 5.5 : une lettre accentuée perd son accent au lieu de devenir
+    /// `?` ; une ligature donne ses deux lettres, coupées à la place.
+    #[test]
+    fn description_to_ascii_drops_accents() {
+        assert_eq!(ascii(&utf16("Ubuntu \u{e9}", false), 32), "Ubuntu e");
+        assert_eq!(
+            ascii(&utf16("Syst\u{e8}me \u{152}uvre", false), 32),
+            "Systeme OEuvre"
+        );
+        assert_eq!(ascii(&utf16("c\u{153}ur", false), 2), "co");
     }
 
     #[test]
@@ -888,7 +918,14 @@ mod tests {
     fn an_entry_with_a_description_keeps_it_as_label() {
         assert_eq!(label(&utf16("Windows", false), 0x0001), "Windows");
         // Un caractère non ASCII reste un caractère, montré `?`.
-        assert_eq!(label(&utf16("é", false), 0x0001), "?");
+        assert_eq!(label(&utf16("\u{3c0}", false), 0x0001), "?");
+    }
+
+    /// Audit 5.5 : une description faite d'espaces ne nomme rien.
+    #[test]
+    fn a_blank_description_is_no_description() {
+        assert_eq!(label(&utf16("   ", false), 0x0001), "Boot0001");
+        assert_eq!(label(&utf16(" a ", false), 0x0001), " a ");
     }
 
     #[test]
