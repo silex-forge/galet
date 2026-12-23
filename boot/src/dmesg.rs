@@ -34,8 +34,13 @@ pub fn reserve_and_recover() -> LogReport {
         return LogReport::NoRegion;
     };
     // SAFETY: `PAGES` pages que `reserve` vient d'allouer, à ce chargeur
-    // seul, projetées à l'identique par le micrologiciel ; n'importe quels
-    // octets sont des `u8` valides ; aucune autre référence n'existe.
+    // seul, projetées à l'identique par le micrologiciel ; aucune autre
+    // référence n'existe. Elles sont lues pour ce que le démarrage précédent
+    // y a laissé (c'est leur raison d'être : les mettre à zéro, comme les
+    // tampons de `with_pages` et de l'arène, effacerait le journal cherché) ;
+    // leurs octets ont été écrits hors de ce programme, par le noyau
+    // précédent ou la mémoire elle-même, comme ceux d'un périphérique, et
+    // `parse` les traite en octets hostiles.
     let bytes = unsafe { core::slice::from_raw_parts_mut(region.as_ptr(), PRESERVED_LOG_BYTES) };
     let report = match dmesg::parse(bytes) {
         Err(LogError::NoMagic) => LogReport::Empty,
@@ -122,7 +127,9 @@ fn write_log(log: &Log<'_>) -> Result<(), &'static str> {
         .map_err(|_| "cannot open the boot volume")?;
     rotate(&mut volume);
     let stored = store(&mut volume, log);
-    if stored.is_err()
+    // Rien d'écrit si le fichier n'a pas pu être créé : celui qui reste est
+    // le journal d'avant, intact.
+    if stored.is_err_and(|step| step != CANNOT_CREATE)
         && let Some(wrong) = open(&mut volume, DMESG_PATH, FileMode::ReadWrite)
     {
         let _ = wrong.delete();
@@ -130,10 +137,13 @@ fn write_log(log: &Log<'_>) -> Result<(), &'static str> {
     stored
 }
 
+/// Étape d'un fichier qui n'a pas pu être créé (rien n'y a été écrit).
+const CANNOT_CREATE: &str = "cannot create the file";
+
 /// Crée `DMESG_PATH`, y écrit le texte de `log`, puis relit le fichier
 /// fermé et le compare octet pour octet au texte ; l'étape en échec sinon.
 fn store(volume: &mut Directory, log: &Log<'_>) -> Result<(), &'static str> {
-    let mut file = create(volume, DMESG_PATH).ok_or("cannot create the file")?;
+    let mut file = create(volume, DMESG_PATH).ok_or(CANNOT_CREATE)?;
     file.write(log.first).map_err(|_| "write failed")?;
     file.write(log.second).map_err(|_| "write failed")?;
     file.flush().map_err(|_| "flush failed")?;
@@ -174,8 +184,13 @@ fn with_pages<R>(f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
     let pages =
         boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, PAGES).ok()?;
     // SAFETY: `PAGES` pages allouées à l'instant, à cette fonction seule
-    // jusqu'à `free_pages` ; tout octet est un `u8` valide.
-    let buf = unsafe { core::slice::from_raw_parts_mut(pages.as_ptr(), PRESERVED_LOG_BYTES) };
+    // jusqu'à `free_pages`. Leur contenu n'est pas défini : elles sont mises
+    // à zéro avant d'être vues comme des `u8` (un octet non initialisé n'en
+    // est pas un).
+    let buf = unsafe {
+        pages.as_ptr().write_bytes(0, PRESERVED_LOG_BYTES);
+        core::slice::from_raw_parts_mut(pages.as_ptr(), PRESERVED_LOG_BYTES)
+    };
     let result = f(buf);
     // SAFETY: pages allouées plus haut ; la tranche `buf`, prêtée à `f`
     // seule, n'est plus utilisée.
@@ -209,10 +224,23 @@ fn open(volume: &mut Directory, path: &str, mode: FileMode) -> Option<RegularFil
 }
 
 /// Crée `path` vide : un fichier du même nom est d'abord supprimé (sa fin
-/// ne doit pas survivre à un contenu plus court).
+/// ne doit pas survivre à un contenu plus court) ; `None` si la
+/// suppression échoue (`Delete` rend alors `EFI_WARN_DELETE_FAILURE`), le
+/// fichier restant tel quel.
 fn create(volume: &mut Directory, path: &str) -> Option<RegularFile> {
     if let Some(old) = open(volume, path, FileMode::ReadWrite) {
-        let _ = old.delete();
+        // Construction de test : la suppression refusée, le fichier reste.
+        let deleted = if cfg!(feature = "selftest-dmesg-undeletable") {
+            drop(old);
+            false
+        } else {
+            old.delete().is_ok()
+        };
+        // Pas vidé : écrire par-dessus laisserait sa fin derrière un
+        // contenu plus court.
+        if !deleted {
+            return None;
+        }
     }
     let mut file = open(volume, path, FileMode::CreateReadWrite)?;
     // Constructions de test : la taille du fichier créé, lue à sa fin.
@@ -227,15 +255,18 @@ fn create(volume: &mut Directory, path: &str) -> Option<RegularFile> {
 
 /// Copie `DMESG_PATH`, s'il existe, dans `DMESG_OLD_PATH` : au plus
 /// `PRESERVED_LOG_BYTES` octets, par un tampon de pages rendu aussitôt.
-/// Tout échec laisse simplement l'ancien journal sans copie.
+/// Tout échec laisse simplement l'ancien journal sans copie : une copie
+/// dont l'écriture échoue (volume plein…) est supprimée, jamais gardée
+/// tronquée.
 fn rotate(volume: &mut Directory) {
     with_pages(|buf| {
         let Some(len) = read(volume, DMESG_PATH, buf) else {
             return;
         };
-        if let (Some(old), Some(mut copy)) = (buf.get(..len), create(volume, DMESG_OLD_PATH)) {
-            let _ = copy.write(old);
-            let _ = copy.flush();
+        if let (Some(old), Some(mut copy)) = (buf.get(..len), create(volume, DMESG_OLD_PATH))
+            && (copy.write(old).is_err() || copy.flush().is_err())
+        {
+            let _ = copy.delete();
         }
     });
 }

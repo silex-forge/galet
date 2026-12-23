@@ -45,6 +45,33 @@ static OWN: AtomicBool = AtomicBool::new(false);
 /// Ordonnée, en pixels, de la prochaine ligne écrite par le chargeur.
 static OWN_ROW: AtomicUsize = AtomicUsize::new(0);
 
+/// Vrai pendant qu'une référence `&mut` à la console texte du micrologiciel
+/// est prêtée ([`with_out`]), et pendant qu'une tranche du tampon d'image
+/// est prêtée ([`with_screen`]). Une panique dans le code qui l'a reçue
+/// rappelle la console (`last_words`) sans revenir : sans ces drapeaux,
+/// elle créerait une seconde référence `&mut` sur la même mémoire, encore
+/// vivante dans le cadre interrompu. Le chargeur ne se déroule pas
+/// (`panic = "abort"`) : un drapeau pris par un cadre interrompu le reste,
+/// et la panique se passe de cette sortie-là.
+static IN_OUT: AtomicBool = AtomicBool::new(false);
+static IN_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Prêt exclusif d'une sortie, rendu à la fin du prêt.
+struct Lent(&'static AtomicBool);
+
+impl Lent {
+    /// Prend `flag` ; `None` s'il l'est déjà (sortie prêtée plus haut).
+    fn take(flag: &'static AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::Acquire)).then_some(Self(flag))
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Les services de démarrage vont être quittés : la console se tait.
 pub fn leave_firmware() {
     LEAVING.store(true, Ordering::Relaxed);
@@ -78,10 +105,12 @@ pub fn with_out<R>(f: impl FnOnce(&mut Output) -> R) -> Option<R> {
     if services.is_null() || stdout.is_null() {
         return None;
     }
+    let _lent = Lent::take(&IN_OUT)?;
     // SAFETY: `stdout` est non nul et reste valide tant que les services
     // de démarrage sont actifs (vérifié : non quittés, pointeur non nul) ;
-    // `Output` est `repr(transparent)` sur le protocole brut ; `f` ne
-    // rappelle pas la console (aucun appelant ne s'y emboîte).
+    // `Output` est `repr(transparent)` sur le protocole brut ; aucune autre
+    // référence à la console n'est vivante : `IN_OUT`, pris jusqu'au retour
+    // de `f`, refuse tout prêt emboîté (une panique dans `f` comprise).
     Some(f(unsafe { &mut *stdout.cast::<Output>() }))
 }
 
@@ -281,6 +310,9 @@ fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     if addr == 0 || pixels == 0 || base.align_offset(4) != 0 {
         return;
     }
+    let Some(_lent) = Lent::take(&IN_SCREEN) else {
+        return;
+    };
     // SAFETY: `remember_screen` n'est appelé qu'avec le tampon d'image du
     // mode courant du GOP (`FrameBufferSize` octets à `FrameBufferBase`,
     // projetés à l'identique par le micrologiciel et que ses tables,
@@ -288,7 +320,9 @@ fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     // adresse non nulle et alignée (vérifié). Le mode n'est changé que par
     // le menu, qui fait oublier ou retenir à nouveau le tampon ensuite.
     // Le chargeur n'a qu'un fil : pas d'autre tranche sur ce tampon
-    // pendant l'appel (le menu a rendu la sienne).
+    // pendant l'appel (le menu a rendu la sienne, et `IN_SCREEN`, pris
+    // jusqu'au retour de `f`, refuse tout prêt emboîté, une panique dans
+    // `f` comprise).
     let pixels = unsafe { core::slice::from_raw_parts_mut(base, pixels) };
     let format = if BAND_RGB.load(Ordering::Relaxed) {
         GopFormat::Rgbx

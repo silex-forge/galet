@@ -38,6 +38,7 @@ use uefi::proto::console::gop::{
 };
 use uefi::proto::device_path::DevicePath;
 use uefi::{Handle, Status};
+use uefi_raw::protocol::console::{GraphicsOutputModeInformation, GraphicsPixelFormat};
 
 /// Thème choisi à la construction.
 const THEME: Theme = if cfg!(feature = "theme-light") {
@@ -143,7 +144,14 @@ fn menu_in_mode(gop: &mut GraphicsOutput, labels: &[&str], default: usize, secon
     }
     trace!("output {output:?} arena {bytes} bytes theme {THEME:?}");
     let end = session(gop, &mode, output, labels, default, seconds);
-    match heap::remove() {
+    let stats = heap::remove();
+    // Le contrat de `heap::install` : au moins `bytes` octets de données.
+    if let Some(stats) = stats
+        && stats.capacity < bytes
+    {
+        trace!("arena short, {} of {bytes} bytes", stats.capacity);
+    }
+    match stats {
         Some(stats) if stats.used == 0 => {
             trace!(
                 "arena freed, peak {} of {} bytes",
@@ -398,30 +406,45 @@ fn choose_head() {
     trace!("gop handle {index} of {}", heads.total);
 }
 
-/// Les neuf mots de la description d'un mode (`QueryMode`) : version,
-/// largeur, hauteur, format, quatre masques, pixels par ligne. Lus bruts :
-/// `ModeInfo::pixel_format` de la crate `uefi` panique devant un format
-/// inconnu, et un micrologiciel peut en annoncer un.
-fn words(info: &gop::ModeInfo) -> [u32; 9] {
-    // SAFETY: `ModeInfo` est `repr(transparent)` sur
-    // `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION`, structure `repr(C)` de neuf
-    // mots de 32 bits sans remplissage (même taille : vérifié à la
-    // compilation par `transmute`) ; toute valeur en est un tableau valide.
-    unsafe { core::mem::transmute::<gop::ModeInfo, [u32; 9]>(*info) }
+/// La description d'un mode (`QueryMode`), lue par les champs nommés de
+/// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` (spécification UEFI, 12.9 ;
+/// `uefi_raw`) et non par l'accesseur `ModeInfo::pixel_format` de la crate
+/// `uefi`, qui panique devant un format inconnu, qu'un micrologiciel peut
+/// annoncer.
+fn raw_info(info: &gop::ModeInfo) -> &GraphicsOutputModeInformation {
+    const {
+        assert!(size_of::<gop::ModeInfo>() == size_of::<GraphicsOutputModeInformation>());
+        assert!(align_of::<gop::ModeInfo>() == align_of::<GraphicsOutputModeInformation>());
+    }
+    // SAFETY: `ModeInfo` (crate `uefi` 0.42) est `repr(transparent)` sur
+    // `GraphicsOutputModeInformation` (crate `uefi_raw` 0.18, la même que
+    // la sienne : `Cargo.lock` n'en porte qu'une), structure `repr(C)` de la
+    // spécification ; même taille et même alignement (vérifiés à la
+    // compilation ci-dessus) ; toute valeur de ses champs, des `u32`, est
+    // valide ; la référence rendue garde la durée de vie de `info`.
+    unsafe { &*ptr::from_ref(info).cast::<GraphicsOutputModeInformation>() }
 }
 
 /// Largeur, hauteur, pas et format d'un mode. Un mode `PixelBitMask` aux
 /// masques d'un format direct est ce format ; un format inconnu est pris
 /// pour `PixelBltOnly` (aucun tampon d'image n'est demandé).
 fn describe(info: &gop::ModeInfo) -> (usize, usize, usize, PixelKind) {
-    let [_, width, height, format, red, green, blue, _, stride] = words(info);
-    let kind = match format {
-        0 => PixelKind::Rgb,
-        1 => PixelKind::Bgr,
-        2 => PixelKind::from_masks(red, green, blue),
+    let info = raw_info(info);
+    let masks = info.pixel_information;
+    let kind = match info.pixel_format {
+        GraphicsPixelFormat::PIXEL_RED_GREEN_BLUE_RESERVED_8_BIT_PER_COLOR => PixelKind::Rgb,
+        GraphicsPixelFormat::PIXEL_BLUE_GREEN_RED_RESERVED_8_BIT_PER_COLOR => PixelKind::Bgr,
+        GraphicsPixelFormat::PIXEL_BIT_MASK => {
+            PixelKind::from_masks(masks.red, masks.green, masks.blue)
+        }
         _ => PixelKind::BltOnly,
     };
-    (width as usize, height as usize, stride as usize, kind)
+    (
+        info.horizontal_resolution as usize,
+        info.vertical_resolution as usize,
+        info.pixels_per_scan_line as usize,
+        kind,
+    )
 }
 
 /// Mode courant du GOP et adresse de son tampon d'image (0 : aucun). Le
@@ -810,7 +833,7 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
     let using = HEAD_INDEX.load(Ordering::Relaxed);
     // Le plus grand mode offert, tous formats confondus, par les poignées
     // lues ici.
-    let mut largest = (0, 0);
+    let mut largest: (usize, usize) = (0, 0);
     emit(format_args!(
         "boot: gop: {} handles, using #{using}",
         heads.total
@@ -841,7 +864,7 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
             info.panel.active, info.panel.discovered
         ));
         if let Some((w, h)) = info.survey.largest
-            && w.saturating_mul(h) > largest.0 * largest.1
+            && w.saturating_mul(h) > largest.0.saturating_mul(largest.1)
         {
             largest = (w, h);
         }
@@ -1160,10 +1183,14 @@ impl Screen<'_, '_> {
         if rect.is_empty() {
             return Ok(rect);
         }
+        const {
+            assert!(size_of::<BltPixel>() == 4 && align_of::<BltPixel>() == 1);
+        }
         // SAFETY: `BltPixel` est `repr(C)` de quatre octets (bleu, vert,
-        // rouge, réservé), d'alignement 1 : chaque `u32` du tampon (petit-
-        // boutiste, 0x00RRGGBB) a exactement cette disposition ; la tranche
-        // garde la longueur et la durée de vie de `self.blt`.
+        // rouge, réservé), d'alignement 1 (vérifié à la compilation
+        // ci-dessus) : chaque `u32` du tampon (petit-boutiste, 0x00RRGGBB) a
+        // exactement cette disposition ; la tranche garde la longueur et la
+        // durée de vie de `self.blt`.
         let pixels = unsafe {
             core::slice::from_raw_parts(self.blt.as_ptr().cast::<BltPixel>(), self.blt.len())
         };

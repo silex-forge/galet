@@ -1,4 +1,4 @@
-# Manuel de Galet (0.8.1)
+# Manuel de Galet (0.8.2)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -242,7 +242,10 @@ ce qui s'affiche ensuite vient du noyau.
   illisible, il est supprimé (`read back differs, file removed`,
   `cannot read the file back, file removed`, `no memory to read the file
   back, file removed`) et le journal reste en mémoire pour le démarrage
-  suivant du chargeur.
+  suivant du chargeur. Depuis 0.8.2, un fichier que le volume refuse de
+  supprimer n'est jamais réécrit par-dessus (sa fin survivrait) :
+  `dmesg.old` reste celui d'avant, `dmesg.log` aussi (`cannot create the
+  file`), et une copie `dmesg.old` dont l'écriture échoue est supprimée.
 - **Taille** : 256 000 octets en 0.4.2 (254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
   icônes pèsent 4 608 octets) ; plafond de 327 680 octets
@@ -278,7 +281,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.8.1 | GRUB 2 |
+| | Galet 0.8.2 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -295,7 +298,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 53 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 54 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |

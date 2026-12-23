@@ -141,10 +141,11 @@ pub struct KernelMark {
 }
 
 /// Coupe les interruptions, active `EFER.NXE` et `CR0.WP`, charge `root`
-/// dans `CR3`, peint `mark` (s'il y en a un) par les tables du noyau, place
+/// dans `CR3` (TLB entier vidé, traductions globales comprises), peint
+/// `mark` (s'il y en a un) par les tables du noyau, place
 /// `rsp = KERNEL_STACK_TOP` puis une adresse de retour nulle
-/// (`rsp % 16 == 8`, comme après un `call`), `rdi = boot_info` et saute à
-/// `entry`. Avec la fonctionnalité `selftest-marks-halt`, s'arrête au lieu
+/// (`rsp % 16 == 8`, comme après un `call`), `rbp = 0`, `rdi = boot_info`
+/// et saute à `entry`. Avec la fonctionnalité `selftest-marks-halt`, s'arrête au lieu
 /// de sauter : l'écran garde les jalons du chargeur (scénario
 /// `handoff-marks`).
 ///
@@ -167,7 +168,10 @@ pub unsafe fn enter_kernel(
         pixel: 0,
     });
     // SAFETY: garanti par l'appelant (voir `# Safety`). Le bloc ne revient
-    // jamais : écraser `rax`, `rcx`, `rdx` et `rdi` est sans conséquence.
+    // jamais : écraser `rax`, `rcx`, `rdx`, `rdi` et `rbp` est sans
+    // conséquence. Le code qui s'exécute entre les deux écritures de `CR4`
+    // est projeté à l'identique par les deux tables (racine du
+    // micrologiciel, puis `root`, dont la moitié basse en est la copie).
     unsafe {
         asm!(
             "cli",
@@ -181,7 +185,16 @@ pub unsafe fn enter_kernel(
             "mov rax, cr0",
             "or rax, 1 << 16",
             "mov cr0, rax",
+            // CR4.PGE (bit 7) effacé le temps de charger CR3 : `mov cr3` ne
+            // retire pas du TLB les traductions globales qu'un micrologiciel
+            // aurait posées ; effacer PGE les retire toutes (SDM vol. 3A,
+            // 4.10.4.1), puis la valeur du micrologiciel revient.
+            "mov rax, cr4",
+            "mov rcx, rax",
+            "btr rax, 7",
+            "mov cr4, rax",
             "mov cr3, r8",
+            "mov cr4, rcx",
             // Jalon : `r12` lignes de `r12` pixels `r14d` à partir de `r11`,
             // `r13` octets d'une ligne à la suivante ; rien si `r12` est nul.
             "mov rdx, r12",
@@ -205,6 +218,9 @@ pub unsafe fn enter_kernel(
             "mov rdi, rsi",
             "mov rsp, r9",
             "push 0",
+            // Aucun cadre appelant : un parcours de pile par `rbp` dans le
+            // noyau s'arrête là, au lieu de lire la pile du micrologiciel.
+            "xor ebp, ebp",
             "jmp r10",
             // Registres imposés : aucune entrée dans `rax`, `rcx`, `rdx` ou `rdi`.
             in("r8") root.as_u64(),

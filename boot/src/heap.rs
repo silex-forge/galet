@@ -12,7 +12,7 @@ use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use galet_heap::{Units, split};
+use galet_heap::{Units, arena_bytes_for, split};
 use uefi::boot::{self, AllocateType, MemoryType};
 
 /// Taille d'une page UEFI.
@@ -99,13 +99,13 @@ unsafe impl GlobalAlloc for Heap {
 /// `LOADER_DATA`) ; faux si le micrologiciel la refuse ou si une arène est
 /// déjà en place.
 pub fn install(bytes: usize) -> bool {
-    // Table de bits en tête : une page de plus suffit (64 octets par bit).
-    let Some(pages) = bytes.checked_add(2 * PAGE).map(|b| b.div_ceil(PAGE)) else {
+    // Table de bits en tête, dimensionnée pour l'arène entière (un bit par
+    // 64 octets : une page de table couvre 2 Mio) ; le total est un nombre
+    // entier de pages.
+    let Some(total) = arena_bytes_for(bytes) else {
         return false;
     };
-    let Some(total) = pages.checked_mul(PAGE) else {
-        return false;
-    };
+    let pages = total / PAGE;
     let Some(layout) = split(total) else {
         return false;
     };
@@ -121,8 +121,12 @@ pub fn install(bytes: usize) -> bool {
         // à nous seuls jusqu'à `free_pages` dans `remove` ; la table
         // (`layout.words` mots, avant `layout.data_offset`) et les données
         // (après) ne se recouvrent pas ; la table vit tant que l'arène est en
-        // place et n'est plus utilisée après `remove`.
+        // place et n'est plus utilisée après `remove`. Le contenu des pages
+        // rendues par `AllocatePages` n'est pas défini : la table est mise à
+        // zéro avant d'être vue comme des `u64` (un octet non initialisé n'en
+        // est pas un).
         let (bits, data) = unsafe {
+            base.as_ptr().write_bytes(0, layout.words * 8);
             let bits = core::slice::from_raw_parts_mut(base.as_ptr().cast::<u64>(), layout.words);
             (bits, base.add(layout.data_offset))
         };

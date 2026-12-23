@@ -1047,6 +1047,7 @@ fn listed_scenarios() -> Vec<Scenario> {
         dmesg_rotated(),
         dmesg_corrupt(),
         dmesg_unverified(),
+        dmesg_undeletable(),
         Scenario {
             name: "watchdog",
             purpose: "le menu arrêté survit au chien de garde du micrologiciel (5 min)",
@@ -1130,7 +1131,12 @@ fn gfx_base(
         expects: vec![],
         exit_code: Some(EXIT_SUCCESS),
         forbids_before_input: &[],
-        forbids: vec![MENU_TITLE, "gfx: arena KEPT", "gfx: text menu"],
+        forbids: vec![
+            MENU_TITLE,
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            "gfx: text menu",
+        ],
         testos: Some(TESTOS),
         input: vec![],
         max_count: &[],
@@ -1167,6 +1173,7 @@ fn gfx_scenario(
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             testos::STARTED,
         ],
@@ -1197,11 +1204,14 @@ fn gfx_default() -> Scenario {
                 "boot: screen: 2560x1600 BGR at ".to_string(),
                 ", largest mode offered (no EDID), firmware had ".to_string(),
             ]),
+            // Fenêtre de l'écran dans les tables du noyau : non cachable.
+            contains("gfx: screen window uncached Some(true)"),
             contains("init: all checks passed"),
         ],
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             testos::STARTED,
         ],
@@ -1254,6 +1264,7 @@ fn gfx_keys() -> Scenario {
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             "init: all checks passed",
         ],
@@ -1302,7 +1313,12 @@ fn gfx_escape() -> Scenario {
             contains("boot: menu: text (console)"),
             contains("init: all checks passed"),
         ],
-        forbids: vec!["gfx: arena KEPT", testos::STARTED, ", firmware had "],
+        forbids: vec![
+            "gfx: arena KEPT",
+            "gfx: arena short",
+            testos::STARTED,
+            ", firmware had ",
+        ],
         input: vec![
             Input::on(frame(1), ARROW_DOWN),
             Input::on(frame(2), "\x1b"),
@@ -1440,6 +1456,7 @@ fn mode_report() -> Scenario {
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             "boot: error",
             testos::STARTED,
@@ -1486,6 +1503,7 @@ fn mode_step() -> Scenario {
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             "): false",
             testos::STARTED,
@@ -1526,6 +1544,7 @@ fn mode_step_refused() -> Scenario {
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             ", firmware had ",
             testos::STARTED,
@@ -1563,6 +1582,7 @@ fn mode_two_cards() -> Scenario {
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             "boot: gop #0",
             testos::STARTED,
@@ -1805,6 +1825,7 @@ fn gfx_chainload_fail() -> Scenario {
         forbids: vec![
             MENU_TITLE,
             "gfx: arena KEPT",
+            "gfx: arena short",
             "gfx: text menu",
             testos::STARTED,
         ],
@@ -1890,6 +1911,7 @@ fn gfx_no_memory() -> Scenario {
         forbids: vec![
             "gfx: frame",
             "gfx: arena KEPT",
+            "gfx: arena short",
             "boot: panic",
             testos::STARTED,
         ],
@@ -2192,6 +2214,57 @@ fn dmesg_unverified() -> Scenario {
         )
     }
 }
+
+/// Suppression refusée par le volume (construction de test : `Delete`
+/// donné pour échoué, le fichier reste) : un fichier qui ne peut pas être
+/// vidé n'est pas réécrit par-dessus, sa fin survivrait à un contenu plus
+/// court. `dmesg.old`, plus long que `dmesg.log`, reste intact, et
+/// `dmesg.log`, où rien n'a été écrit, aussi ; le chargeur le dit et Silex
+/// démarre.
+fn dmesg_undeletable() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(SEEDED),
+            contains(
+                &LogReport::NotWritten {
+                    bytes: SELFTEST_LOG.len(),
+                    step: "cannot create the file",
+                }
+                .to_string(),
+            ),
+            contains(MENU_TITLE),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["boot: error", ") written to"],
+        testos: None,
+        max_count: &[(SEEDED, 1), (MENU_TITLE, 1)],
+        display: Display::NoGop,
+        reboots: true,
+        esp_before: &[
+            ("silex/dmesg.log", OLDER_LOG),
+            ("silex/dmesg.old", OLDEST_LOG),
+        ],
+        esp_after: &[
+            EspFile {
+                path: "silex/dmesg.log",
+                content: Some(OLDER_LOG),
+            },
+            EspFile {
+                path: "silex/dmesg.old",
+                content: Some(OLDEST_LOG),
+            },
+        ],
+        ..gfx_base(
+            "dmesg-undeletable",
+            "suppression refusée par le volume : ni dmesg.old ni dmesg.log réécrits par-dessus, dit à l'écran, Silex démarre",
+            &["selftest-dmesg-undeletable"],
+        )
+    }
+}
+
+/// Journal plus ancien encore, plus long que [`OLDER_LOG`] : sa fin
+/// survivrait à une copie écrite par-dessus sans le vider.
+const OLDEST_LOG: &str = "log of a much older boot, longer than the next one\n";
 
 /// Ligne du chargeur quand le fichier relu diffère du journal semé.
 fn unverified() -> String {
@@ -2795,7 +2868,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 22);
+        assert_eq!(count(Package::Boot), 23);
         assert_eq!(count(Package::Testos), 11);
     }
 
@@ -2892,6 +2965,7 @@ mod tests {
                 "dmesg-rotated",
                 "dmesg-corrupt",
                 "dmesg-unverified",
+                "dmesg-undeletable",
                 "watchdog",
             ]
         );
@@ -3310,6 +3384,7 @@ mod tests {
                 "dmesg-recovered" | "dmesg-rotated" => &["selftest-dmesg-seed"],
                 "dmesg-corrupt" => &["selftest-dmesg-corrupt"],
                 "dmesg-unverified" => &["selftest-dmesg-readback"],
+                "dmesg-undeletable" => &["selftest-dmesg-undeletable"],
                 "gfx-light" => &["test-build", "theme-light"],
                 "gfx-blt" => &["selftest-gfx-blt"],
                 "error-screen" => &["test-build"],

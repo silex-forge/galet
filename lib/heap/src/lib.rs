@@ -58,6 +58,32 @@ pub fn split(total: usize) -> Option<Split> {
     })
 }
 
+/// Octets d'arène (multiple de [`MAX_ALIGN`], soit une page) qu'il faut
+/// demander au micrologiciel pour que [`split`] en tire au moins `data`
+/// octets de données : les données arrondies à la page, plus la table de
+/// bits qui les couvre, elle aussi arrondie à la page. `None` si le total
+/// déborde.
+#[must_use]
+pub fn arena_bytes_for(data: usize) -> Option<usize> {
+    // Au moins une page de données (`split` n'en rend pas moins).
+    let data = data.max(MAX_ALIGN).checked_next_multiple_of(MAX_ALIGN)?;
+    // `split` dimensionne la table pour l'arène entière, table comprise : un
+    // mot par 64 unités, soit 8 octets par 4 Kio d'arène. Une première
+    // estimation sur les données seules, puis une page de plus tant que la
+    // table, grandie avec l'arène, prend sur les données (une fois au plus
+    // en pratique : une page de table couvre 2 Mio).
+    let mut total = data.checked_add(
+        words_for(data / UNIT)
+            .checked_mul(8)?
+            .checked_next_multiple_of(MAX_ALIGN)?
+            .max(MAX_ALIGN),
+    )?;
+    while split(total)?.units * UNIT < data {
+        total = total.checked_add(MAX_ALIGN)?;
+    }
+    Some(total)
+}
+
 /// Table des unités prises d'une arène.
 #[derive(Debug)]
 pub struct Units<'b> {
@@ -279,6 +305,40 @@ mod tests {
             assert_eq!(t.used_bytes(), used);
         }
         assert_eq!(t.peak_bytes(), peak);
+    }
+
+    /// Le contrat de l'arène : au moins `n` octets de données, de 64 o à
+    /// 64 Mio, dont les tailles des tampons arrière du menu (1080p et 4K,
+    /// où l'ancienne marge d'une page de table ne suffisait plus) ; et pas
+    /// une page de trop.
+    #[test]
+    fn the_arena_holds_at_least_the_data_asked_for() {
+        let mut sizes = vec![
+            64,
+            4096,
+            1920 * 1080 * 4,
+            2560 * 1600 * 4,
+            3840 * 2160 * 4,
+            3840 * 2400 * 4,
+        ];
+        let mut n = 64;
+        while n <= 64 << 20 {
+            sizes.extend([n - 1, n, n + 1]);
+            n *= 2;
+        }
+        for n in sizes.into_iter().filter(|&n| (64..=64 << 20).contains(&n)) {
+            let total = arena_bytes_for(n).unwrap();
+            assert_eq!(total % MAX_ALIGN, 0, "{n}");
+            let s = split(total).unwrap();
+            assert!(
+                s.units * UNIT >= n,
+                "{n} : {} octets seulement",
+                s.units * UNIT
+            );
+            let less = split(total - MAX_ALIGN).map_or(0, |s| s.units * UNIT);
+            assert!(less < n, "{n} : une page de trop");
+        }
+        assert_eq!(arena_bytes_for(usize::MAX), None);
     }
 
     #[test]

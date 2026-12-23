@@ -1095,7 +1095,8 @@ mod tests {
                 "dmesg-recovered",
                 "dmesg-rotated",
                 "dmesg-corrupt",
-                "dmesg-unverified"
+                "dmesg-unverified",
+                "dmesg-undeletable"
             ]
         );
         // Partout ailleurs, KVM s'il est offert.

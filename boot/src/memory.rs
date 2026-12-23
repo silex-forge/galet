@@ -26,6 +26,7 @@ use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap, MemoryMapMut};
 use crate::BootError;
 use crate::console::say;
 use crate::handoff;
+use crate::trace::trace;
 
 /// Régions que le chargeur alloue pour le noyau et que la carte transmise
 /// doit nommer : les segments et la pile (`Kernel`), le journal préservé
@@ -255,7 +256,7 @@ pub fn map_stack<A: FrameAllocator, T: TableAccess>(
 
 /// Fenêtre du tampon d'image dans les tables du noyau
 /// (`galet_gfx::screen_window`) : pages de 2 Mio inscriptibles, jamais
-/// exécutables, non globales. Le noyau reçoit alors le drapeau
+/// exécutables, non globales, non cachables ([`SCREEN`]). Le noyau reçoit alors le drapeau
 /// `BOOT_INFO_SCREEN_MAPPED` et peut écrire à l'écran dès sa première
 /// instruction, sans rien projeter lui-même.
 pub fn map_screen<A: FrameAllocator, T: TableAccess>(
@@ -269,8 +270,13 @@ pub fn map_screen<A: FrameAllocator, T: TableAccess>(
         PhysAddr::new(window.phys),
         window.pages * PageSize::Size2M.bytes(),
         PageSize::Size2M,
-        DATA,
+        SCREEN,
     )?;
+    // Constructions de test : le type de mémoire de la fenêtre, relu.
+    trace!(
+        "screen window uncached {:?}",
+        mapper.translate(virt).map(|t| t.flags.uncached)
+    );
     Ok(())
 }
 
@@ -448,6 +454,21 @@ const DATA: PageFlags = PageFlags {
     user: false,
     global: false,
     uncached: false,
+};
+
+/// Fenêtre du tampon d'image : comme [`DATA`], mais non cachable (`PCD` et
+/// `PWT`, entrée 3 de la PAT, UC). En Write-Back, les jalons écrits par
+/// cette fenêtre pourraient rester dans le cache du processeur, et
+/// l'arrondi à 2 Mio laisserait lire par anticipation les registres d'un
+/// périphérique voisin : sous 4 Gio un MTRR du micrologiciel couvre
+/// d'ordinaire l'écran, pas toujours au-delà (ouverture PCI de 64 bits).
+/// Pas de Write-Combining : `basalte_paging` ne l'expose pas, il demande
+/// une entrée de la PAT que seul le noyau programme, à son entrée, et la
+/// fenêtre ne sert qu'à quelques pavés (le noyau projette l'écran
+/// lui-même pour le reste).
+const SCREEN: PageFlags = PageFlags {
+    uncached: true,
+    ..DATA
 };
 
 /// Mémoire vive d'après la carte UEFI actuelle, relevée après l'allocation
@@ -864,6 +885,14 @@ impl FinalMap {
         let Some(table) = uefi::table::system_table_raw() else {
             return Err(ExitRefused { status: usize::MAX });
         };
+        // SAFETY: table système posée par l'entrée de `uefi`, valide tant que
+        // le chargeur s'exécute ; seul un pointeur y est lu.
+        let services = unsafe { table.as_ref().boot_services };
+        // Sans services de démarrage (table hostile ou abîmée), rien à
+        // quitter : refus, comme `console::with_out` s'abstient.
+        if services.is_null() {
+            return Err(ExitRefused { status: usize::MAX });
+        }
         let mut status = Status::ABORTED;
         for attempt in 1..=EXIT_ATTEMPTS {
             let (mut size, mut key, mut desc_size, mut version) =
@@ -872,11 +901,10 @@ impl FinalMap {
             // écrits dans le tampon d'image sans lui : s'il ne revient pas,
             // le dernier pavé dit de quel appel.
             crate::console::exit_mark(attempt, ExitStep::MapAsked);
-            // SAFETY: table système valide (posée par l'entrée de `uefi`),
-            // services de démarrage présents (jamais quittés avant) ; le
-            // tampon fait `size` octets, à nous seuls.
+            // SAFETY: services de démarrage non nuls (vérifié) et présents
+            // (jamais quittés avant) ; le tampon fait `size` octets, à nous
+            // seuls.
             let read = unsafe {
-                let services = table.as_ref().boot_services;
                 ((*services).get_memory_map)(
                     &mut size,
                     self.buf.as_ptr().cast(),
@@ -898,10 +926,8 @@ impl FinalMap {
             // SAFETY: comme ci-dessus ; `key` vient de la carte lue à
             // l'instant ; contrat de la fonction : plus aucun service de
             // démarrage n'est utilisé ensuite.
-            let left = unsafe {
-                let services = table.as_ref().boot_services;
-                ((*services).exit_boot_services)(boot::image_handle().as_ptr(), key)
-            };
+            let left =
+                unsafe { ((*services).exit_boot_services)(boot::image_handle().as_ptr(), key) };
             if !left.is_error() {
                 return Ok(ExitedMap {
                     buf: self.buf,

@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "galet"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",
@@ -84,15 +84,16 @@ dependencies = [
  "galet-gfx",
  "galet-heap",
  "uefi",
+ "uefi-raw",
 ]
 
 [[package]]
 name = "galet-bootmenu"
-version = "0.8.1"
+version = "0.8.2"
 
 [[package]]
 name = "galet-gfx"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "galet-bootmenu",
  "galet-heap",
@@ -105,11 +106,11 @@ dependencies = [
 
 [[package]]
 name = "galet-heap"
-version = "0.8.1"
+version = "0.8.2"
 
 [[package]]
 name = "galet-testos"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "basalte-arch",
  "galet-bootmenu",
@@ -366,7 +367,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xtask"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "basalte-arch",
  "basalte-boot-info",

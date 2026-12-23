@@ -6,6 +6,23 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.8.2 — 2026-12-23 · « Sûreté et matériel réel : le lot 1 de l'audit »
+
+Premier des quatre lots de l'audit de la 0.8.1 (16 décembre), chaque constat relu dans le code avant d'être corrigé.
+
+- **Arène du menu : le contrat « au moins `bytes` octets » tient.** `heap::install` réservait une page de table de bits de trop peu au-delà de 4 Mio (une page de table couvre 2 Mio) : en 2 560 × 1 600 sous QEMU, 9 228 288 octets pour 9 240 576 demandés (12 Kio de moins). Le total vient maintenant de `galet_heap::arena_bytes_for` (pur, sans `unsafe`), essayé de 64 o à 64 Mio sous Miri : jamais moins que demandé, jamais une page de trop. Le banc interdit la ligne `gfx: arena short` dans tous les scénarios graphiques ; `gfx-default` l'a montrée avant la correction.
+- **Plus de tranche Rust sur des pages non initialisées.** La table de bits de l'arène et le tampon de relecture du journal (`with_pages`) sont mis à zéro avant d'être vus comme des `u64` ou des `u8`. La région du journal préservé ne l'est pas, à dessein : elle est lue pour ce que le démarrage précédent y a laissé (commentaire `SAFETY` précisé).
+- **Console : plus de seconde référence `&mut` par une panique.** `with_out` et `with_screen` prennent un drapeau (`IN_OUT`, `IN_SCREEN`) pendant le prêt ; une panique dans le code qui a reçu la console ne la reprend pas (pas de déroulement : le drapeau reste pris et `last_words` se passe de cette sortie-là).
+- **Fenêtre de l'écran non cachable** dans les tables du noyau (`PCD` et `PWT`, UC) : en Write-Back, les pavés écrits par elle pouvaient rester dans le cache là où aucun MTRR ne couvre l'écran (ouverture PCI de 64 bits), et l'arrondi à 2 Mio permettait des lectures anticipées de registres voisins. Pas de Write-Combining : `basalte-paging` ne l'expose pas (il demande une entrée de la PAT que seul le noyau programme), et la fenêtre ne sert qu'à quelques pavés. `gfx-default` relit la feuille (`gfx: screen window uncached Some(true)`, `Some(false)` avant).
+- **Saut vers le noyau** : `CR4.PGE` effacé le temps de charger `CR3` puis remis (le TLB est vidé, traductions globales du micrologiciel comprises), `rbp` nul.
+- **Journal préservé** : un fichier que le volume refuse de supprimer n'est plus réécrit par-dessus (sa fin survivait derrière un contenu plus court : `dmesg.old` corrompu) ; `dmesg.log` reste alors celui d'avant (`cannot create the file`, rien de supprimé). Une copie `dmesg.old` dont l'écriture échoue est supprimée au lieu d'être gardée tronquée. Scénario **`dmesg-undeletable`** (fonctionnalité `selftest-dmesg-undeletable`), rouge avant la correction (`dmesg.old` de 51 octets réécrit par-dessus).
+- **GOP** : la description d'un mode est lue par les champs nommés de `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` (`uefi-raw` 0.18, déjà dans l'arbre de `uefi`, devenu dépendance directe ; aucune crate de plus) au lieu d'un `transmute` en neuf mots ; taille et alignement vérifiés à la compilation, comme ceux de `BltPixel` avant le `Blt`. Le produit des dimensions du plus grand mode est saturant.
+- **`exit_boot_services`** refuse une table système sans services de démarrage au lieu de déréférencer un pointeur nul.
+- **Écarté, avec raison** : `write_all` pour le journal — la spécification UEFI ne permet une écriture partielle qu'avec une erreur (`EFI_FILE_PROTOCOL.Write`), que `uefi` rend en `Err` et que `store` traite déjà. Le débordement de `largest.0 * largest.1` était impossible sur x86_64 (deux `u32`), corrigé pour l'homogénéité.
+- **Taille de `BOOTX64.EFI`** : 294 400 octets avant, 294 912 après (plafond 327 680, marge 32 768).
+- 55 scénarios, 54 lancés par `cargo xtask test`, 34 variantes compilées.
+- **Non prouvé** : rien n'a tourné sur matériel réel. QEMU ne peut montrer ni le cache (OVMF couvre l'écran par un MTRR, et l'émulation ne garde pas de pixel en cache), ni le TLB global (OVMF démarre avec `CR4.PGE` nul, `cr4 0x668`), ni un `rbp` lu par le noyau, ni une écriture FAT qui échoue ; la suppression refusée est simulée par la construction de test. La garde de la console n'a pas d'essai : le comportement indéfini qu'elle retire ne se voit pas sous QEMU, et Miri ne fait pas tourner `boot/`.
+
 ## 0.8.1 — 2026-12-15 · « Les limites, relues »
 
 - **Version documentaire : aucun code changé**, même chargeur que la 0.8.0.

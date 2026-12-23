@@ -84,6 +84,10 @@ selftest-dmesg-corrupt = ["test-build", "selftest-dmesg-seed"]
 # Un octet du fichier écrit est faussé avant sa relecture : le chargeur le
 # voit, supprime le fichier et le dit (scénario `dmesg-unverified`).
 selftest-dmesg-readback = ["test-build", "selftest-dmesg-seed"]
+# `Delete` donné pour échoué (le fichier reste, comme sur un volume qui
+# refuse la suppression) : ni `dmesg.old` ni `dmesg.log` ne sont réécrits
+# par-dessus (scénario `dmesg-undeletable`).
+selftest-dmesg-undeletable = ["test-build", "selftest-dmesg-seed"]
 # Dalle de 1 024 × 768 annoncée par un EDID que le chargeur porte en lui
 # (OVMF n'en donne pas) : le mode natif de la dalle est pris même s'il
 # n'est ni celui du micrologiciel ni le plus grand (scénario `mode-edid`).
@@ -130,6 +134,10 @@ basalte-tsc = { workspace = true }
 galet-gfx = { path = "../lib/gfx" }
 galet-heap = { path = "../lib/heap" }
 uefi = { version = "0.42.0", default-features = false }
+# Structures brutes de la spécification, celles que `uefi` enveloppe (même
+# version que la sienne) : la description d'un mode d'écran lue par ses
+# champs, sans l'accesseur de `uefi` qui panique devant un format inconnu.
+uefi-raw = { version = "0.18.0", default-features = false }
 
 [lints]
 workspace = true

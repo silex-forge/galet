@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.8.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.8.2 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -308,14 +308,18 @@ scénarios `handoff-marks` et `exit-retry` exigent qu'aucun descripteur de
 la carte finale ne porte un type de `0x7000_0000` ou plus.
 
 Le chargeur **projette le tampon d'image dans les tables du noyau** : des
-pages de 2 Mio inscriptibles et non exécutables à partir de
+pages de 2 Mio inscriptibles, non exécutables et **non cachables** (UC,
+`PCD` et `PWT`, depuis 0.8.2 : en Write-Back les pavés pouvaient rester
+dans le cache du processeur là où aucun MTRR ne couvre l'écran) à partir de
 `0xFFFF_FFFE_8000_0000` (le premier pixel à cette adresse plus le reste
 de l'adresse physique du tampon modulo 2 Mio), et pose le bit 4 de
 `BootInfo::flags` (`BOOT_INFO_SCREEN_MAPPED`, `0x10`). Le noyau peut ainsi
 écrire à l'écran dès sa première instruction, sans rien projeter. Rien
 n'est projeté ni annoncé sans écran, pour un tampon de plus d'un Gio ou
 au-delà des adresses physiques du processeur. Un noyau plus ancien ignore
-le bit. La règle des pavés (`galet_gfx::handoff_mark` : côté d'un
+le bit. Au saut, `CR4.PGE` est effacé le temps de charger `CR3` puis remis
+comme le micrologiciel l'avait laissé (le TLB est vidé, traductions
+globales comprises), et `rbp` est nul (aucun cadre appelant). La règle des pavés (`galet_gfx::handoff_mark` : côté d'un
 trente-deuxième de la hauteur, entre 8 et 64 pixels, huit places collées
 au coin bas droit) est la même dans `basalte-boot-info`.
 
@@ -384,7 +388,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.8.1 | GRUB 2 |
+| | Galet 0.8.2 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -401,7 +405,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 53 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 54 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
@@ -546,9 +550,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock` et ce README |
 
-`cargo xtask test` lance 53 scénarios QEMU (54 scénarios en tout, dont
+`cargo xtask test` lance 54 scénarios QEMU (55 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-33 variantes compilées du chargeur et de testos.
+34 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (six scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -623,7 +627,9 @@ Silex cachées, plus de sept systèmes, Silex seul (`silex-alone`), l'entrée
 de diagnostic (`diagnostic` : le drapeau lu dans le `BootInfo`), le
 journal préservé (`dmesg-recovered`, `dmesg-rotated`, `dmesg-corrupt`,
 `dmesg-unverified` — un octet du fichier faussé avant sa relecture, le
-fichier est supprimé et le refus dit : deux démarrages enchaînés par un
+fichier est supprimé et le refus dit ; `dmesg-undeletable` — la
+suppression refusée par le volume, ni `dmesg.old` ni `dmesg.log` ne sont
+réécrits par-dessus : deux démarrages enchaînés par un
 redémarrage à chaud, sur une **image FAT** écrite et relue par le banc,
 voir plus bas), et les refus du chargeur (noyau
 invalide, segment dans la moitié basse ou inscriptible et exécutable,
@@ -686,7 +692,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.8.1)
+## Limites connues (0.8.2)
 
 - **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
   essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y
@@ -694,7 +700,11 @@ suite et Silex démarre.
   0.7.1 et 0.8.0 (choix du mode d'écran revu, habillage du menu, phrases
   d'erreur) n'ont tourné que sous QEMU, avec OVMF. Tout ce que cette
   page dit d'elles est prouvé là, ou par des essais de l'hôte, et nulle
-  part ailleurs.
+  part ailleurs. Les corrections de la 0.8.2 pour le matériel réel
+  (fenêtre de l'écran non cachable, `CR4.PGE` au saut, suppression
+  refusée par le volume) ne s'y voient pas : OVMF couvre l'écran par un
+  MTRR, démarre avec `CR4.PGE` nul (`cr4 0x668`) et supprime toujours ;
+  seule la fenêtre non cachable est relue sous QEMU, dans les tables.
 - **Le gel de la 0.4.2 ne s'est plus produit, sa cause n'est pas
   isolée.** Sur ce portable, la 0.4.2 s'arrêtait au pavé jaune : le
   micrologiciel ne revenait pas de `GetMemoryMap` ou
