@@ -53,41 +53,6 @@ pub(super) fn open_gop() -> Option<ScopedProtocol<GraphicsOutput>> {
     open(head()?)
 }
 
-/// Les modes d'un GOP, dans son ordre ([`MAX_MODES`] au plus).
-pub(super) struct Modes {
-    pub(super) list: [Candidate; MAX_MODES],
-    pub(super) len: usize,
-}
-
-impl Modes {
-    pub(super) fn of(gop: &GraphicsOutput) -> Self {
-        let mut list = [Candidate {
-            width: 0,
-            height: 0,
-            kind: PixelKind::BltOnly,
-        }; MAX_MODES];
-        let mut len = 0;
-        for (slot, mode) in list.iter_mut().zip(gop.modes()) {
-            let (width, height, _, kind) = describe(mode.info());
-            *slot = Candidate {
-                width,
-                height,
-                kind,
-            };
-            len += 1;
-        }
-        Self { list, len }
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = Candidate> + Clone + '_ {
-        self.as_slice().iter().copied()
-    }
-
-    pub(super) fn as_slice(&self) -> &[Candidate] {
-        self.list.get(..self.len).unwrap_or_default()
-    }
-}
-
 /// Ce qu'un protocole EDID d'une poignée donne.
 #[derive(Clone, Copy)]
 pub(super) enum Edid {
@@ -218,10 +183,10 @@ pub(super) struct HeadInfo {
 /// Relevé de la poignée GOP `handle` ; `None` si son GOP ne s'ouvre pas.
 pub(super) fn inspect(handle: Handle) -> Option<HeadInfo> {
     let gop = open::<GraphicsOutput>(handle)?;
-    let (width, height, ..) = describe(&gop.current_mode_info());
-    let modes = Modes::of(&gop);
+    let (width, height, ..) = current_shape(&gop);
+    let modes = read_modes(&gop);
     let panel = panel_of(handle);
-    let survey = panel.hint().survey(modes.iter());
+    let survey = panel.hint().survey(modes.as_slice().iter().copied());
     Some(HeadInfo {
         physical: open::<DevicePath>(handle).is_some(),
         panel,
@@ -254,49 +219,91 @@ pub(super) fn choose_head() {
     trace!("gop handle {index} of {}", heads.total);
 }
 
-/// La description d'un mode (`QueryMode`), lue par les champs nommés de
-/// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` (spécification UEFI, 12.9 ;
-/// `uefi_raw`) et non par l'accesseur `ModeInfo::pixel_format` de la crate
-/// `uefi`, qui panique devant un format inconnu, qu'un micrologiciel peut
-/// annoncer.
-pub(super) fn raw_info(info: &gop::ModeInfo) -> &GraphicsOutputModeInformation {
-    const {
-        assert!(size_of::<gop::ModeInfo>() == size_of::<GraphicsOutputModeInformation>());
-        assert!(align_of::<gop::ModeInfo>() == align_of::<GraphicsOutputModeInformation>());
-    }
-    // SAFETY: `ModeInfo` (crate `uefi` 0.42) est `repr(transparent)` sur
-    // `GraphicsOutputModeInformation` (crate `uefi_raw` 0.18, la même que
-    // la sienne : `Cargo.lock` n'en porte qu'une), structure `repr(C)` de la
-    // spécification ; même taille et même alignement (vérifiés à la
-    // compilation ci-dessus) ; toute valeur de ses champs, des `u32`, est
-    // valide ; la référence rendue garde la durée de vie de `info`.
-    unsafe { &*ptr::from_ref(info).cast::<GraphicsOutputModeInformation>() }
+/// Le protocole brut d'un GOP : la crate `uefi` ne donne ni les numéros des
+/// modes, ni leur description sans paniquer devant un format inconnu
+/// (`ModeInfo::pixel_format`, `frame_buffer`), et sa liste se rappelle
+/// elle-même à chaque `QueryMode` manqué, sans borne.
+fn raw(gop: &GraphicsOutput) -> &GraphicsOutputProtocol {
+    // SAFETY: `GraphicsOutput` (crate `uefi` 0.42) est `repr(transparent)`
+    // sur `GraphicsOutputProtocol` (`uefi_raw` 0.18, la même que la sienne :
+    // `Cargo.lock` n'en porte qu'une) ; la référence rendue ne dépasse pas
+    // l'emprunt de `gop`.
+    unsafe { &*ptr::from_ref(gop).cast::<GraphicsOutputProtocol>() }
+}
+
+/// L'état annoncé par le GOP (`Mode`) ; `None` : pointeur nul.
+fn raw_state(gop: &GraphicsOutput) -> Option<GraphicsOutputProtocolMode> {
+    // SAFETY: `Mode`, s'il n'est pas nul (vérifié par `as_ref`), est tenu
+    // valide par le micrologiciel tant que le protocole existe ; ses champs
+    // sont des entiers et un pointeur, valides quelle que soit leur valeur ;
+    // il est copié, aucune référence n'en reste.
+    unsafe { raw(gop).mode.as_ref() }.copied()
 }
 
 /// Nombre de modes et numéro du mode courant annoncés par le GOP
-/// (`Mode->MaxMode`, `Mode->Mode`), que la crate `uefi` ne donne pas.
+/// (`Mode->MaxMode`, `Mode->Mode`).
 pub(super) fn mode_numbers(gop: &GraphicsOutput) -> (u32, u32) {
-    // SAFETY: `GraphicsOutput` (crate `uefi` 0.42) est `repr(transparent)`
-    // sur `GraphicsOutputProtocol` (`uefi_raw` 0.18, la même que la sienne) ;
-    // la référence rendue ne dépasse pas l'emprunt de `gop`.
-    let raw = unsafe { &*ptr::from_ref(gop).cast::<GraphicsOutputProtocol>() };
-    if raw.mode.is_null() {
-        return (0, 0);
-    }
-    // SAFETY: `Mode`, non nul (vérifié), est tenu valide par le
-    // micrologiciel tant que le protocole existe ; ses champs sont des
-    // entiers et des pointeurs, seuls deux entiers sont lus.
-    let mode = unsafe { &*raw.mode };
-    (mode.max_mode, mode.mode)
+    raw_state(gop).map_or((0, 0), |state| (state.max_mode, state.mode))
+}
+
+/// Description du mode courant (`Mode->Info`) ; un mode vide, sans tampon,
+/// si le micrologiciel n'en donne pas.
+pub(super) fn current_shape(gop: &GraphicsOutput) -> (usize, usize, usize, PixelKind) {
+    let info = raw_state(gop).and_then(|state| {
+        // SAFETY: `Info`, s'il n'est pas nul (vérifié par `as_ref`), est
+        // tenu valide par le micrologiciel tant que le protocole existe ;
+        // que des `u32`, valides quelle que soit leur valeur ; copié.
+        unsafe { state.info.as_ref() }.copied()
+    });
+    info.map_or((0, 0, 0, PixelKind::BltOnly), |info| describe(&info))
+}
+
+/// Description du mode de numéro `number` (`QueryMode`) ; `None` : refusée,
+/// absente ou trop courte.
+fn query(gop: &GraphicsOutput, number: u32) -> Option<GraphicsOutputModeInformation> {
+    let gop = raw(gop);
+    let (mut bytes, mut info) = (0, ptr::null_mut());
+    // SAFETY: protocole ouvert ; les deux derniers arguments désignent des
+    // variables locales où le micrologiciel écrit.
+    let status = unsafe { (gop.query_mode)(gop, number, &raw mut bytes, &raw mut info) };
+    let buffer = ptr::NonNull::new(info).filter(|_| status == Status::SUCCESS)?;
+    let long_enough = bytes >= size_of::<GraphicsOutputModeInformation>();
+    // SAFETY: tampon non nul rendu par `QueryMode`, d'au moins la taille
+    // lue (vérifiée) ; lu sans supposer son alignement.
+    let info = long_enough.then(|| unsafe { buffer.as_ptr().read_unaligned() });
+    // SAFETY: tampon alloué par `QueryMode` avec `AllocatePool`, que la
+    // spécification fait rendre par l'appelant ; plus rien ne le désigne.
+    let _ = unsafe { boot::free_pool(buffer.cast()) };
+    info
+}
+
+/// Les modes d'un GOP, dans son ordre ([`MAX_MODES`] au plus).
+pub(super) fn read_modes(gop: &GraphicsOutput) -> Modes {
+    Modes::read(mode_numbers(gop).0, |number| {
+        let (width, height, _, kind) = describe(&query(gop, number)?);
+        Some(Candidate {
+            width,
+            height,
+            kind,
+        })
+    })
+}
+
+/// Vrai si le mode courant est décrit à l'identique par la liste.
+pub(super) fn listed_alike(gop: &GraphicsOutput, modes: &Modes) -> bool {
+    let current = current_shape(gop);
+    (0..modes.as_slice().len())
+        .filter_map(|rank| query(gop, modes.number(rank)?))
+        .any(|info| describe(&info) == current)
 }
 
 /// `SetMode` par numéro ; le code UEFI d'un refus.
 pub(super) fn set_mode_number(gop: &mut GraphicsOutput, number: u32) -> Result<(), usize> {
-    let raw = ptr::from_mut(gop).cast::<GraphicsOutputProtocol>();
-    // SAFETY: même disposition que ci-dessus ; `raw` vient d'une référence
-    // exclusive, le protocole est ouvert ; `SetMode` accepte tout numéro et
-    // refuse ceux qui n'existent pas.
-    let status = unsafe { ((*raw).set_mode)(raw, number) };
+    let gop = ptr::from_mut(gop).cast::<GraphicsOutputProtocol>();
+    // SAFETY: même disposition que dans `raw` ; le pointeur vient d'une
+    // référence exclusive, le protocole est ouvert ; `SetMode` accepte tout
+    // numéro et refuse ceux qui n'existent pas.
+    let status = unsafe { ((*gop).set_mode)(gop, number) };
     if status == Status::SUCCESS {
         Ok(())
     } else {
@@ -307,8 +314,7 @@ pub(super) fn set_mode_number(gop: &mut GraphicsOutput, number: u32) -> Result<(
 /// Largeur, hauteur, pas et format d'un mode. Un mode `PixelBitMask` aux
 /// masques d'un format direct est ce format ; un format inconnu est pris
 /// pour `PixelBltOnly` (aucun tampon d'image n'est demandé).
-pub(super) fn describe(info: &gop::ModeInfo) -> (usize, usize, usize, PixelKind) {
-    let info = raw_info(info);
+pub(super) fn describe(info: &GraphicsOutputModeInformation) -> (usize, usize, usize, PixelKind) {
     let masks = info.pixel_information;
     let kind = match info.pixel_format {
         GraphicsPixelFormat::PIXEL_RED_GREEN_BLUE_RESERVED_8_BIT_PER_COLOR => PixelKind::Rgb,
@@ -326,49 +332,32 @@ pub(super) fn describe(info: &gop::ModeInfo) -> (usize, usize, usize, PixelKind)
     )
 }
 
-/// Tampon d'image du mode courant : `FrameBufferBase` et
-/// `FrameBufferSize`. Avec `selftest-framebuffer-null`, une adresse nulle,
-/// comme l'annoncerait un micrologiciel défaillant.
-pub(super) fn framebuffer(gop: &mut GraphicsOutput) -> (*mut u8, usize) {
-    let mut framebuffer = gop.frame_buffer();
-    let base = if cfg!(feature = "selftest-framebuffer-null") {
-        ptr::null_mut()
-    } else {
-        framebuffer.as_mut_ptr()
-    };
-    (base, framebuffer.size())
-}
-
 /// Mode courant du GOP, borné à ce que son tampon d'image contient
 /// (`galet_gfx::fit_rows`), et adresse de ce tampon (0 : aucun).
-pub(super) fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
+pub(super) fn mode_of(gop: &GraphicsOutput) -> (Mode, u64) {
     let (mode, addr) = announced_mode(gop);
     (fit_rows(mode), addr)
 }
 
-/// Mode courant annoncé et adresse de son tampon d'image (0 : aucun). Le
-/// tampon d'un mode `PixelBltOnly` n'est jamais demandé : `frame_buffer`
-/// de la crate `uefi` paniquerait. Un tampon nul ou non aligné sur 4 octets
-/// fait du mode un mode `PixelBltOnly`.
-pub(super) fn announced_mode(gop: &mut GraphicsOutput) -> (Mode, u64) {
-    let (width, height, stride, kind) = describe(&gop.current_mode_info());
-    let kind = if cfg!(feature = "selftest-gfx-blt") {
-        PixelKind::BltOnly
-    } else {
-        kind
-    };
-    let (base, bytes) = if kind == PixelKind::BltOnly {
-        (ptr::null_mut(), 0)
-    } else {
-        framebuffer(gop)
-    };
-    // Un tampon d'image nul ou mal aligné n'est jamais écrit : le mode est
-    // pris pour `PixelBltOnly` (menu par `Blt`, aucun écran pour le noyau,
-    // et `apply` passe au mode suivant), comme partout ailleurs.
-    let (kind, framebuffer_bytes, addr) = if base.is_null() || base.align_offset(4) != 0 {
+/// Mode courant annoncé et adresse de son tampon d'image (`FrameBufferBase`,
+/// `FrameBufferSize` ; 0 : aucun). Un tampon que rien ne peut écrire
+/// (`galet_gfx::buffer_usable`) fait du mode un mode `PixelBltOnly` : menu
+/// par `Blt`, aucun écran pour le noyau, et le choix passe au mode suivant.
+/// Avec `selftest-framebuffer-null`, une adresse nulle, comme l'annoncerait
+/// un micrologiciel défaillant.
+pub(super) fn announced_mode(gop: &GraphicsOutput) -> (Mode, u64) {
+    let (width, height, stride, kind) = current_shape(gop);
+    let (base, bytes) = raw_state(gop).map_or((0, 0), |state| {
+        (state.frame_buffer_base, state.frame_buffer_size)
+    });
+    let none = kind == PixelKind::BltOnly
+        || cfg!(feature = "selftest-gfx-blt")
+        || cfg!(feature = "selftest-framebuffer-null")
+        || !buffer_usable(base, bytes);
+    let (kind, framebuffer_bytes, addr) = if none {
         (PixelKind::BltOnly, 0, 0)
     } else {
-        (kind, bytes, base as u64)
+        (kind, bytes, base)
     };
     let mode = Mode {
         width,

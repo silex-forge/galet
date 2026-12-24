@@ -28,58 +28,67 @@ pub(super) const SELFTEST_EDID: [u8; 128] = {
     edid
 };
 
-/// Le GOP du micrologiciel, tel que `galet_gfx::choose` le demande.
-pub(super) struct Firmware<'g>(pub(super) &'g mut GraphicsOutput);
+/// Le GOP du micrologiciel et ses modes, tels que `galet_gfx::choose` les
+/// demande.
+pub(super) struct Firmware<'g> {
+    gop: &'g mut GraphicsOutput,
+    modes: &'g Modes,
+}
 
-impl Gop for Firmware<'_> {
-    fn count(&self) -> u32 {
-        mode_numbers(self.0).0
+impl<'g> Firmware<'g> {
+    pub(super) const fn new(gop: &'g mut GraphicsOutput, modes: &'g Modes) -> Self {
+        Self { gop, modes }
     }
 
-    fn number(&self) -> u32 {
-        mode_numbers(self.0).1
+    /// Vrai si le banc fait refuser ce mode : tout autre que celui du
+    /// micrologiciel (`selftest-setmode-refused`), ou le premier d'entre
+    /// eux (`selftest-setmode-refused-once`).
+    fn faulted(&self, rank: usize) -> bool {
+        let always = cfg!(feature = "selftest-setmode-refused");
+        let once = cfg!(feature = "selftest-setmode-refused-once");
+        (always || once)
+            && self
+                .modes
+                .as_slice()
+                .get(rank)
+                .is_some_and(|mode| (mode.width, mode.height) != firmware_entry().size)
+            && (SET_CALLS.fetch_add(1, Ordering::Relaxed) == 0 || always)
+    }
+}
+
+impl Gop for Firmware<'_> {
+    fn rank(&self) -> Option<usize> {
+        self.modes.rank(mode_numbers(self.gop).1)
     }
 
     fn current(&mut self) -> Mode {
-        announced_mode(self.0).0
+        announced_mode(self.gop).0
     }
 
     fn set_rank(&mut self, rank: usize) -> Result<(), usize> {
-        let mode = self.0.modes().take(MAX_MODES).nth(rank);
-        let mode = mode.ok_or(Status::NOT_FOUND.0)?;
+        let number = self.modes.number(rank).ok_or(Status::NOT_FOUND.0)?;
         // Curseur éteint tant que la console du micrologiciel est dans son
         // mode : elle n'est plus appelée ensuite.
         console::with_out(|out| {
             let _ = out.enable_cursor(false);
         });
-        let call = SET_CALLS.fetch_add(1, Ordering::Relaxed);
-        if cfg!(feature = "selftest-setmode-refused")
-            || (cfg!(feature = "selftest-setmode-refused-once") && call == 0)
-        {
+        if self.faulted(rank) {
             return Err(Status::UNSUPPORTED.0);
         }
-        self.0.set_mode(&mode).map_err(|err| err.status().0)
-    }
-
-    fn set_number(&mut self, number: u32) -> Result<(), usize> {
-        set_mode_number(self.0, number)
+        set_mode_number(self.gop, number)
     }
 }
 
 /// Retient, une fois, le mode du micrologiciel et de quoi y revenir : un
 /// système lancé puis revenu a pu en poser un autre, que le mode sûr ne
 /// doit pas prendre pour celui du micrologiciel.
-fn remember_firmware_mode(gop: &mut GraphicsOutput, modes: &[Candidate]) {
+fn remember_firmware_mode(gop: &mut GraphicsOutput, modes: &Modes) {
     if FIRMWARE_KNOWN.swap(true, Ordering::Relaxed) {
         return;
     }
     let (count, number) = mode_numbers(gop);
-    let current = describe(&gop.current_mode_info());
-    let listed = gop
-        .modes()
-        .take(MAX_MODES)
-        .any(|mode| describe(mode.info()) == current);
-    let Entry { rank, size, .. } = Entry::of(&mut Firmware(gop), modes);
+    let listed = listed_alike(gop, modes);
+    let Entry { rank, size } = Entry::of(&mut Firmware::new(gop, modes), modes.as_slice());
     FIRMWARE_COUNT.store(count, Ordering::Relaxed);
     FIRMWARE_NUMBER.store(number, Ordering::Relaxed);
     FIRMWARE_RANK.store(rank.unwrap_or(usize::MAX), Ordering::Relaxed);
@@ -87,24 +96,26 @@ fn remember_firmware_mode(gop: &mut GraphicsOutput, modes: &[Candidate]) {
     FIRMWARE_WIDTH.store(size.0, Ordering::Relaxed);
     FIRMWARE_HEIGHT.store(size.1, Ordering::Relaxed);
     trace!(
-        "screen {}x{} number {number} of {count}, listed {listed}",
+        "screen {}x{} number {number} of {count}, rank {rank:?}, listed {listed}",
         size.0, size.1
     );
 }
 
-/// Choisit le mode d'écran et le pose (`galet_gfx::choose` : tous les modes
-/// meilleurs que celui du micrologiciel sont essayés avant de garder
-/// celui-ci). La raison est retenue pour la ligne `boot: screen:`
+/// Choisit le mode d'écran et le pose (`galet_gfx::choose` : les meilleurs
+/// modes d'abord, `galet_gfx::MAX_SETS` appels à `SetMode` au plus, retour
+/// compris). La raison est retenue pour la ligne `boot: screen:`
 /// ([`screen_choice`]). Un mode choisi à la main dans le menu passe avant.
 pub(super) fn choose_mode(gop: &mut GraphicsOutput) {
     // Retour au menu après une erreur du chargement : le mode est posé.
     if OWN_MODE.load(Ordering::Relaxed) {
         return;
     }
-    let modes = Modes::of(gop);
-    remember_firmware_mode(gop, modes.as_slice());
+    let modes = read_modes(gop);
+    remember_firmware_mode(gop, &modes);
     forget_asks();
+    let mut proven = FIRMWARE_PROVEN.load(Ordering::Relaxed);
     let manual = MANUAL_RANK.load(Ordering::Relaxed);
+    let mut screen = Firmware::new(gop, &modes);
     let set = if manual == usize::MAX {
         let panel = head().map_or(
             galet_gfx::Panel {
@@ -113,22 +124,42 @@ pub(super) fn choose_mode(gop: &mut GraphicsOutput) {
             },
             |handle| panel_of(handle).hint(),
         );
-        choose(&mut Firmware(gop), modes.as_slice(), panel, &mut note)
+        choose(&mut screen, modes.as_slice(), panel, &mut proven, &mut note)
     } else {
-        galet_gfx::apply(&mut Firmware(gop), modes.as_slice(), manual, &mut note)
-            .map(|attempt| (attempt, Why::Manual))
+        galet_gfx::apply(
+            &mut screen,
+            modes.as_slice(),
+            manual,
+            &mut proven,
+            &mut note,
+        )
+        .map(|attempt| (attempt, Why::Manual))
     };
+    FIRMWARE_PROVEN.store(proven, Ordering::Relaxed);
     match set {
         Ok((attempt, why)) => landed(attempt, why),
+        Err(Kept::Stuck) => stuck(gop),
         Err(kept) => set_why(Why::Firmware(kept)),
     }
+}
+
+/// L'écran n'est ni dans un mode choisi ni dans celui du micrologiciel : sa
+/// console ne connaît pas ce mode, Galet tient l'écran lui-même.
+fn stuck(gop: &GraphicsOutput) {
+    trace!("screen stuck");
+    let (width, height, ..) = current_shape(gop);
+    OWN_MODE.store(true, Ordering::Relaxed);
+    OWN_RANK.store(usize::MAX, Ordering::Relaxed);
+    OWN_WIDTH.store(width, Ordering::Relaxed);
+    OWN_HEIGHT.store(height, Ordering::Relaxed);
+    set_why(Why::Firmware(Kept::Stuck));
 }
 
 /// Retient une demande, et la trace si elle a échoué.
 fn note(attempt: Attempt) {
     match attempt.answer {
         Answer::Refused(_) => trace!("screen SetMode refused"),
-        Answer::NoEffect | Answer::NoBuffer | Answer::TooSmall { .. } => {
+        Answer::NoEffect | Answer::Elsewhere(..) | Answer::NoBuffer | Answer::TooSmall { .. } => {
             trace!("screen mode unusable, {:?}", attempt.answer);
         }
         Answer::Already | Answer::Set | Answer::Clipped(_) => {}
@@ -160,7 +191,7 @@ fn landed(attempt: Attempt, why: Why) {
 /// ce qu'il en est ([`screen_note`]).
 pub(super) fn step(gop: &mut GraphicsOutput, forward: bool) {
     forget_asks();
-    let (width, height, ..) = describe(&gop.current_mode_info());
+    let (width, height, ..) = current_shape(gop);
     let from = match STEP_STATE.load(Ordering::Relaxed) {
         STEP_SET | STEP_REFUSED => (
             STEP_WIDTH.load(Ordering::Relaxed),
@@ -168,8 +199,8 @@ pub(super) fn step(gop: &mut GraphicsOutput, forward: bool) {
         ),
         _ => (width, height),
     };
-    let modes = Modes::of(gop);
-    let Some(next) = step_mode(modes.iter(), from, forward) else {
+    let modes = read_modes(gop);
+    let Some(next) = step_mode(modes.as_slice().iter().copied(), from, forward) else {
         STEP_STATE.store(STEP_IMPOSSIBLE, Ordering::Relaxed);
         return;
     };
@@ -177,17 +208,45 @@ pub(super) fn step(gop: &mut GraphicsOutput, forward: bool) {
     STEP_HEIGHT.store(next.height, Ordering::Relaxed);
     STEP_POSITION.store(next.position, Ordering::Relaxed);
     STEP_TOTAL.store(next.total, Ordering::Relaxed);
-    let set = galet_gfx::apply(&mut Firmware(gop), modes.as_slice(), next.rank, &mut note)
-        .map(|attempt| landed(attempt, Why::Manual))
-        .is_ok();
-    trace!(
-        "step to {}x{} ({} of {}): {set}",
-        next.width, next.height, next.position, next.total
+    // Un mode que Galet a posé peut l'être de nouveau.
+    let own = OWN_MODE.load(Ordering::Relaxed);
+    let mut proven = own || FIRMWARE_PROVEN.load(Ordering::Relaxed);
+    let set = galet_gfx::apply(
+        &mut Firmware::new(gop, &modes),
+        modes.as_slice(),
+        next.rank,
+        &mut proven,
+        &mut note,
     );
-    if set {
-        MANUAL_RANK.store(next.rank, Ordering::Relaxed);
+    if !own {
+        FIRMWARE_PROVEN.store(proven, Ordering::Relaxed);
     }
-    STEP_STATE.store(if set { STEP_SET } else { STEP_REFUSED }, Ordering::Relaxed);
+    trace!(
+        "step to {}x{} ({} of {}): {}",
+        next.width,
+        next.height,
+        next.position,
+        next.total,
+        set.is_ok()
+    );
+    let state = match set {
+        Ok(attempt) => {
+            landed(attempt, Why::Manual);
+            MANUAL_RANK.store(next.rank, Ordering::Relaxed);
+            STEP_SET
+        }
+        // La raison du mode le dit mieux que le choix manuel.
+        Err(Kept::NoReturn) => {
+            set_why(Why::Firmware(Kept::NoReturn));
+            STEP_NONE
+        }
+        Err(Kept::Stuck) => {
+            stuck(gop);
+            STEP_NONE
+        }
+        Err(_) => STEP_REFUSED,
+    };
+    STEP_STATE.store(state, Ordering::Relaxed);
 }
 
 /// Ce que l'habillage du menu dit du mode d'écran : pourquoi il est là,
@@ -220,8 +279,10 @@ pub fn restore_firmware_mode() {
     if !OWN_MODE.load(Ordering::Relaxed) {
         return;
     }
-    let restored =
-        open_gop().is_some_and(|mut gop| firmware_entry().restore(&mut Firmware(&mut gop)));
+    let restored = open_gop().is_some_and(|mut gop| {
+        let modes = read_modes(&gop);
+        firmware_entry().restore(&mut Firmware::new(&mut gop, &modes))
+    });
     trace!("screen firmware mode set again: {restored}");
     if restored {
         OWN_MODE.store(false, Ordering::Relaxed);
@@ -275,11 +336,13 @@ fn hold_mode() {
     };
     let size =
         |w: &AtomicUsize, h: &AtomicUsize| (w.load(Ordering::Relaxed), h.load(Ordering::Relaxed));
-    let mut gop = Firmware(&mut gop);
+    let modes = read_modes(&gop);
+    let mut gop = Firmware::new(&mut gop, &modes);
     let held = hold(
         &mut gop,
         OWN_RANK.load(Ordering::Relaxed),
         size(&OWN_WIDTH, &OWN_HEIGHT),
+        firmware_entry(),
     );
     let code = match held {
         Held::Kept => 1,
@@ -289,7 +352,7 @@ fn hold_mode() {
     HELD.store(code, Ordering::Relaxed);
     if held == Held::Lost {
         trace!("screen mode lost");
-        set_why(Why::Firmware(Kept::Refused));
+        set_why(Why::Firmware(Kept::Undone));
         let now = gop.current();
         if (now.width, now.height) == size(&FIRMWARE_WIDTH, &FIRMWARE_HEIGHT) {
             OWN_MODE.store(false, Ordering::Relaxed);
@@ -300,5 +363,5 @@ fn hold_mode() {
 /// Mode courant du GOP et adresse de son tampon d'image, pour ce que le
 /// noyau reçoit de l'écran ; `None` sans GOP.
 pub fn current_mode() -> Option<(Mode, u64)> {
-    Some(mode_of(&mut *open_gop()?))
+    Some(mode_of(&*open_gop()?))
 }

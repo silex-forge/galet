@@ -39,6 +39,7 @@ const fn encode(answer: Answer) -> [usize; 3] {
         Answer::NoEffect => [4, 0, 0],
         Answer::NoBuffer => [5, 0, 0],
         Answer::TooSmall { announced, needed } => [6, announced, needed],
+        Answer::Elsewhere(width, height) => [7, width, height],
     }
 }
 
@@ -79,10 +80,11 @@ pub(super) fn asked(slot: usize) -> Option<(usize, usize, Answer)> {
         3 => Answer::Refused(a),
         4 => Answer::NoEffect,
         5 => Answer::NoBuffer,
-        _ => Answer::TooSmall {
+        6 => Answer::TooSmall {
             announced: a,
             needed: b,
         },
+        _ => Answer::Elsewhere(a, b),
     };
     Some((width, height, answer))
 }
@@ -138,15 +140,15 @@ pub(super) static FIRMWARE_NUMBER: AtomicU32 = AtomicU32::new(0);
 pub(super) static FIRMWARE_COUNT: AtomicU32 = AtomicU32::new(0);
 pub(super) static FIRMWARE_RANK: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub(super) static FIRMWARE_LISTED: AtomicBool = AtomicBool::new(false);
+/// Vrai quand le retour à ce mode a marché une fois.
+pub(super) static FIRMWARE_PROVEN: AtomicBool = AtomicBool::new(false);
 pub(super) static FIRMWARE_WIDTH: AtomicUsize = AtomicUsize::new(0);
 pub(super) static FIRMWARE_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 
 /// De quoi revenir au mode du micrologiciel.
 pub(super) fn firmware_entry() -> Entry {
-    let number = FIRMWARE_NUMBER.load(Ordering::Relaxed);
     let rank = FIRMWARE_RANK.load(Ordering::Relaxed);
     Entry {
-        number: (number < FIRMWARE_COUNT.load(Ordering::Relaxed)).then_some(number),
         rank: (rank != usize::MAX).then_some(rank),
         size: (
             FIRMWARE_WIDTH.load(Ordering::Relaxed),

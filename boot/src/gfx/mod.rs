@@ -39,19 +39,20 @@ use crate::trace::trace;
 use galet_bootmenu::{Event, RawKey};
 use galet_gfx::{
     Action, Answer, Attempt, Candidate, Entry, Fate, GfxMenu, Gop, GopFormat, Head, Held, Kept,
-    Larger, MAX_MODES, Mode, Output, PixelKind, Rect, ScreenNote, Sizes, Survey, TextReason, Theme,
-    Told, Why, arena_bytes, choose, choose_output, edid_native, fit_rows, hold, kernel_screen,
-    mode_key, pick_head, step_mode,
+    Larger, MAX_MODES, Mode, Modes, Output, PixelKind, Rect, ScreenNote, Sizes, Survey, TextReason,
+    Theme, Told, Why, arena_bytes, buffer_usable, choose, choose_output, edid_native, fit_rows,
+    framebuffer_fits, hold, kernel_screen, mode_key, pick_head, step_mode,
 };
 use uefi::boot::{self, ScopedProtocol, SearchType};
 use uefi::proto::ProtocolPointer;
 use uefi::proto::console::gop::{
-    self, BltOp, BltPixel, BltRegion, EdidActive, EdidDiscovered, GraphicsOutput,
+    BltOp, BltPixel, BltRegion, EdidActive, EdidDiscovered, GraphicsOutput,
 };
 use uefi::proto::device_path::DevicePath;
 use uefi::{Handle, Identify, Status};
 use uefi_raw::protocol::console::{
-    GraphicsOutputModeInformation, GraphicsOutputProtocol, GraphicsPixelFormat,
+    GraphicsOutputModeInformation, GraphicsOutputProtocol, GraphicsOutputProtocolMode,
+    GraphicsPixelFormat,
 };
 
 /// Thème choisi à la construction.
@@ -342,8 +343,14 @@ struct Screen<'g, 'm> {
 impl Screen<'_, '_> {
     /// Rend les dégâts du menu et les recopie à l'écran.
     fn draw(&mut self, menu: &mut GfxMenu) -> Result<(), ()> {
+        // Le micrologiciel a changé le mode sous le menu : plus rien de ce
+        // qui a été vérifié ne vaut.
+        let (mode, addr) = mode_of(self.gop);
+        if mode != *self.mode {
+            return Err(());
+        }
         let rect = match self.output {
-            Output::Framebuffer(format) => self.draw_framebuffer(menu, format)?,
+            Output::Framebuffer(format) => self.draw_framebuffer(menu, format, addr)?,
             Output::Blt => self.draw_blt(menu)?,
         };
         if !rect.is_empty() {
@@ -363,20 +370,27 @@ impl Screen<'_, '_> {
     }
 
     /// Recopie directe dans le tampon d'image, au format du mode.
-    fn draw_framebuffer(&mut self, menu: &mut GfxMenu, format: GopFormat) -> Result<Rect, ()> {
-        let (base, bytes) = framebuffer(self.gop);
-        if base.is_null() || base.align_offset(4) != 0 {
+    fn draw_framebuffer(
+        &mut self,
+        menu: &mut GfxMenu,
+        format: GopFormat,
+        addr: u64,
+    ) -> Result<Rect, ()> {
+        let base = addr as *mut u32;
+        if base.is_null() || !framebuffer_fits(self.mode) {
             return Err(());
         }
-        let pixels = bytes / 4;
+        // Le mode seul, pas tout ce que le micrologiciel annonce.
+        let pixels = self.mode.stride.saturating_mul(self.mode.height);
         // SAFETY: le micrologiciel garantit `FrameBufferSize` octets
         // accessibles à `FrameBufferBase` tant que le mode ne change pas
-        // (posé avant le menu, rien ne le change pendant) ; adresse non nulle, alignée
-        // sur 4 (vérifié) ; `choose_output` a vérifié que le mode y tient
-        // (`framebuffer_fits`), et `render` vérifie encore la longueur ;
+        // (relu juste avant par `draw`) ; adresse non nulle (vérifié),
+        // alignée sur 4, fin dans l'espace d'adressage (`buffer_usable`) ;
+        // `pixels × 4` octets au plus `FrameBufferSize` et `isize::MAX`
+        // (`framebuffer_fits`, vérifié) ;
         // personne d'autre n'écrit dans ce tampon pendant le menu (aucun
         // texte n'est écrit sur la console).
-        let out = unsafe { core::slice::from_raw_parts_mut(base.cast::<u32>(), pixels) };
+        let out = unsafe { core::slice::from_raw_parts_mut(base, pixels) };
         menu.render(out, self.mode.stride, format).map_err(|_| ())
     }
 

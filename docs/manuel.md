@@ -45,7 +45,8 @@ sa version, en bas le mode d'écran et sa raison (« Écran : 2560 × 1600 —
 mode natif de la dalle », « plus grand mode offert par le
 micrologiciel », « mode du micrologiciel, gardé : rien de plus grand
 n'est offert », « mode du micrologiciel : il n'annonce pas de tampon
-assez grand pour les autres »…), puis l'aide des touches, visible dès le compte à
+assez grand pour les autres », « mode du micrologiciel : sans retour
+possible, rien n'est essayé »…), puis l'aide des touches, visible dès le compte à
 rebours. La version est celle à donner dans un rapport.
 
 La première touche arrête le compte à rebours et remplace sa ligne par
@@ -56,8 +57,11 @@ lancé), le menu revient, sur la même ligne, sans compte à rebours.
 
 Avant le menu graphique, Galet choisit le mode d'écran : la résolution
 native de la dalle (lue dans son EDID), sinon le plus grand mode que le
-micrologiciel offre, sans dépasser 3 840 × 2 400 et sans jamais réduire
-le mode que le micrologiciel avait déjà posé. Sur un écran de
+micrologiciel offre, sans dépasser 3 840 × 2 400 et sans prendre plus
+petit que le mode que le micrologiciel avait déjà posé, sauf le mode
+natif. Le noir bref du départ est normal : Galet redemande d'abord le mode
+du micrologiciel pour s'assurer qu'il saura y revenir, et appelle
+`SetMode` huit fois au plus. Sur un écran de
 1 200 lignes ou plus, le menu et les lignes du démarrage sont agrandis
 deux fois (trois à partir de 2 400 lignes). Silex démarre dans ce mode.
 
@@ -162,7 +166,13 @@ ce qui s'affiche ensuite vient du noyau.
   cause (menu texte ou mode sûr, aucun autre mode utilisable, `SetMode`
   refusé, pas de tampon d'image dans le mode choisi, ou `larger than any
   mode the loader may choose` : le micrologiciel avait déjà un mode plus
-  grand que tout ce que Galet peut choisir, il n'est pas réduit). Suivi de
+  grand que tout ce que Galet peut choisir, il n'est pas réduit ;
+  `SetMode did not give the chosen mode` : accepté sans effet, ou un autre
+  mode posé ; `no way back to it, nothing tried` : le micrologiciel ne
+  sait pas remettre son propre mode, Galet n'y touche pas). `chosen mode
+  undone by the firmware` : le mode choisi a été défait avant Silex ;
+  `left there by the firmware, which did not go back` : un essai a échoué
+  et le mode du départ n'est pas revenu. Suivi de
   `, firmware had <largeur>x<hauteur>` quand Galet a changé le mode ;
   `mode chosen by hand in the menu` après les flèches gauche et droite.
   À joindre à tout rapport.
@@ -202,17 +212,20 @@ ce qui s'affiche ensuite vient du noyau.
   trois premières et la dernière, `<n> others failed` entre elles) ;
   `already set, SetMode not called` si c'était déjà le sien, `none asked`
   si rien n'a été demandé. Un mode accepté peut quand même être écarté :
-  `SetMode ok but nothing changed`, `SetMode ok but no framebuffer`,
+  `SetMode ok but nothing changed`, `SetMode ok but the screen went to
+  <L>x<H>` (un autre mode que celui demandé), `SetMode ok but no
+  framebuffer`,
   `SetMode ok but framebuffer of <n> bytes for <m>` (tampon annoncé,
-  tampon nécessaire) ; `SetMode ok, framebuffer holds only <n> rows` : le
-  mode est gardé, le bas de l'écran reste noir.
+  tampon nécessaire) ; `SetMode ok, framebuffer holds only <n> rows` : le mode est gardé, les lignes du bas ne servent pas. Une ligne qui finit
+  par ` [...]` est coupée : la suite ne tenait pas.
 - **`boot: choix: <n> modes, au depart <L>x<H> (no <k>), pris <L>x<H> ;
   <raison> : <L>x<H> … ; pas plus grands : <n>`** (en diagnostic, sans
   accents) : le mode à l'arrivée de Galet et son numéro, le nombre de
   modes, le mode pris, puis les autres par raison (`SetMode refuse`,
-  `SetMode sans effet`, `sans tampon`, `tampon trop court`, `plus grands
+  `SetMode sans effet`, `SetMode ailleurs`, `sans tampon`, `tampon trop court`, `plus grands
   que la dalle`, `au-dela de 3840x2400`, `sans tampon direct`, `pixels
-  inconnus`, `trop etroits`, `non essayes` : le mode pris passait avant ;
+  inconnus`, `trop etroits`, `non essayes` : le mode pris passait avant,
+  ou les huit `SetMode` étaient faits ;
   six tailles au plus par raison). `decrit autrement dans la liste` ou
   `hors liste` après le numéro : le micrologiciel ne décrit pas son
   propre mode comme dans sa liste ; `change par le micrologiciel, remis`
@@ -266,7 +279,7 @@ ce qui s'affiche ensuite vient du noyau.
   supprimer n'est jamais réécrit par-dessus (sa fin survivrait) :
   `dmesg.old` reste celui d'avant, `dmesg.log` aussi (`cannot create the
   file`), et une copie `dmesg.old` dont l'écriture échoue est supprimée.
-- **Taille** : 304 640 octets en 0.11.1 (301 056 en 0.11.0, 300 032 en 0.10.0, 296 960 en
+- **Taille** : 308 736 octets en 0.11.1 (301 056 en 0.11.0, 300 032 en 0.10.0, 296 960 en
   0.9.0, 294 912 en 0.8.2, 294 400 en 0.8.1, 267 776 en 0.5.0, 256 000 en
   0.4.2, 254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
@@ -436,11 +449,14 @@ doit avoir ses deux phrases (l'essai `every_trouble_says_what_happens_and_what_t
 `galet_gfx::survey` (dalle de la sortie : elle borne), `survey_unbound`
 (dalle lue ailleurs : un indice), `pick_head` (quelle sortie),
 `Sizes` et `Larger` (lignes du rapport). La pose est dans
-`lib/gfx/src/choose.rs`, derrière le trait `Gop` : `choose` (essaie tous
-les modes meilleurs que celui du départ, ne réduit jamais l'écran),
-`apply` (juge ce que `SetMode` a vraiment fait), `Entry` (revenir au mode
-du départ, par son numéro), `hold` (relire avant Silex), `Told` (ligne
-`boot: choix:`) ; `fit_rows` borne un mode à son tampon. Les essais y
+`lib/gfx/src/choose.rs`, derrière le trait `Gop` : `Modes` (la liste, par numéro,
+256 `QueryMode` au plus), `choose` (essaie le retour, puis les meilleures
+tailles, `MAX_SETS` = 8 `SetMode` en tout ; rien de plus petit que le mode
+du départ, sauf le mode natif), `apply` (choix à la main, mêmes
+précautions), `Entry` (revenir au mode du départ et le vérifier), `hold` (relire avant Silex), `Told` (ligne
+`boot: choix:`) ; `fit_rows` borne un mode à son tampon,
+`framebuffer_fits` garantit pas × hauteur × 4 ≤ taille annoncée, ce que le
+noyau suppose. Les essais y
 branchent un micrologiciel simulé (`Fake`) : tout nouveau défaut de
 matériel s'y ajoute d'abord. `boot/src/gfx/` branche le vrai GOP, et
 `report` écrit les lignes `boot: gop` et `boot: mode`. Les plafonds

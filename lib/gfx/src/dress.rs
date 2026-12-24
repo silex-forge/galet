@@ -85,6 +85,18 @@ pub fn screen_line(width: usize, height: usize, note: ScreenNote) -> String {
         ScreenNote::Chosen(Why::Firmware(Kept::Unusable)) => String::from(
             "mode du micrologiciel : il n'annonce pas de tampon assez grand pour les autres",
         ),
+        ScreenNote::Chosen(Why::Firmware(Kept::Ignored)) => {
+            String::from("mode du micrologiciel : il n'a pas pos\u{e9} le mode demand\u{e9}")
+        }
+        ScreenNote::Chosen(Why::Firmware(Kept::NoReturn)) => {
+            String::from("mode du micrologiciel : sans retour possible, rien n'est essay\u{e9}")
+        }
+        ScreenNote::Chosen(Why::Firmware(Kept::Undone)) => {
+            String::from("le micrologiciel a d\u{e9}fait le mode choisi")
+        }
+        ScreenNote::Chosen(Why::Firmware(Kept::Stuck)) => {
+            String::from("le micrologiciel n'est pas revenu \u{e0} son mode")
+        }
         ScreenNote::Chosen(Why::Firmware(Kept::Text)) => String::from("mode du micrologiciel"),
         ScreenNote::Stepped { position, total } => {
             format!("choisi \u{e0} la main ({position} sur {total})")
@@ -351,6 +363,10 @@ mod tests {
             ScreenNote::Chosen(Why::Firmware(Kept::Text)),
             ScreenNote::Chosen(Why::Firmware(Kept::NoMode)),
             ScreenNote::Chosen(Why::Firmware(Kept::Unusable)),
+            ScreenNote::Chosen(Why::Firmware(Kept::Ignored)),
+            ScreenNote::Chosen(Why::Firmware(Kept::NoReturn)),
+            ScreenNote::Chosen(Why::Firmware(Kept::Undone)),
+            ScreenNote::Chosen(Why::Firmware(Kept::Stuck)),
             ScreenNote::Stepped {
                 position: 1,
                 total: 2,

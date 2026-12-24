@@ -81,16 +81,20 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
         }
         emit(format_args!("boot: gop #{index}: {}", edid.as_str()));
         if full {
-            let sizes = Text::<SIZES_BYTES>::of(format_args!("{}", Sizes(info.modes.iter())));
+            let sizes = Text::<SIZES_BYTES>::of(format_args!(
+                "{}",
+                Sizes(info.modes.as_slice().iter().copied())
+            ));
             emit(format_args!(
-                "boot: gop #{index}: sizes: {}",
-                sizes.as_str()
+                "boot: gop #{index}: sizes: {}{}",
+                sizes.as_str(),
+                sizes.ending()
             ));
         }
         let larger = Text::<256>::of(format_args!(
             "{}",
             Larger {
-                modes: info.modes.iter(),
+                modes: info.modes.as_slice().iter().copied(),
                 panel: info.panel.bound(),
                 kept_area: info
                     .survey
@@ -100,8 +104,9 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
         ));
         if !larger.as_str().is_empty() {
             emit(format_args!(
-                "boot: gop #{index}: larger modes skipped: {}",
-                larger.as_str()
+                "boot: gop #{index}: larger modes skipped: {}{}",
+                larger.as_str(),
+                larger.ending()
             ));
         }
     }
@@ -147,6 +152,7 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
             }
             Answer::Refused(status) => write!(mode, "SetMode refused (status {status:#x})"),
             Answer::NoEffect => write!(mode, "SetMode ok but nothing changed"),
+            Answer::Elsewhere(w, h) => write!(mode, "SetMode ok but the screen went to {w}x{h}"),
             Answer::NoBuffer => write!(mode, "SetMode ok but no framebuffer"),
             Answer::TooSmall { announced, needed } => write!(
                 mode,
@@ -164,7 +170,11 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
     if firmware != (0, 0) {
         let _ = write!(mode, ", firmware started in {}x{}", firmware.0, firmware.1);
     }
-    emit(format_args!("boot: mode: {}", mode.as_str()));
+    emit(format_args!(
+        "boot: mode: {}{}",
+        mode.as_str(),
+        mode.ending()
+    ));
     if full
         && firmware != (0, 0)
         && let Some(now) = now
@@ -184,7 +194,11 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
                 fate,
             }
         ));
-        emit(format_args!("boot: choix: {}", told.as_str()));
+        emit(format_args!(
+            "boot: choix: {}{}",
+            told.as_str(),
+            told.ending()
+        ));
     }
     match menu_text() {
         Some(reason) => emit(format_args!("boot: menu: text ({})", reason.as_str())),

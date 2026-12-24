@@ -223,6 +223,8 @@ pub fn wait_key_for(seconds: u64) {
 pub struct Text<const N: usize> {
     buf: [u8; N],
     len: usize,
+    /// Vrai si la fin manque.
+    cut: bool,
 }
 
 impl<const N: usize> Text<N> {
@@ -230,7 +232,13 @@ impl<const N: usize> Text<N> {
         Self {
             buf: [0; N],
             len: 0,
+            cut: false,
         }
+    }
+
+    /// Ce qui suit le texte : une marque si sa fin manque.
+    pub const fn ending(&self) -> &'static str {
+        if self.cut { " [...]" } else { "" }
     }
 
     /// Le texte de `args`.
@@ -253,9 +261,13 @@ impl<const N: usize> Text<N> {
 impl<const N: usize> Write for Text<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for c in s.chars() {
+            if self.cut {
+                break;
+            }
             let mut utf8 = [0; 4];
             let bytes = c.encode_utf8(&mut utf8).as_bytes();
             let Some(slot) = self.buf.get_mut(self.len..self.len + bytes.len()) else {
+                self.cut = true;
                 break;
             };
             slot.copy_from_slice(bytes);
@@ -304,17 +316,21 @@ pub fn forget_screen() {
 /// rien. Aucun appel au micrologiciel : utilisable pendant et après la
 /// sortie des services de démarrage.
 fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
-    let addr = BAND_ADDR.load(Ordering::Relaxed);
-    let pixels = BAND_BYTES.load(Ordering::Relaxed) / 4;
+    let Some((addr, bytes)) = screen_buffer() else {
+        return;
+    };
+    let pixels = usize::try_from(bytes / 4).unwrap_or(0);
     let base = addr as *mut u32;
-    if addr == 0 || pixels == 0 || base.align_offset(4) != 0 {
+    if pixels == 0 || base.align_offset(4) != 0 {
         return;
     }
     let Some(_lent) = Lent::take(&IN_SCREEN) else {
         return;
     };
     // SAFETY: `remember_screen` n'est appelé qu'avec le tampon d'image du
-    // mode courant du GOP (`FrameBufferSize` octets à `FrameBufferBase`,
+    // mode courant du GOP, jugé par `kernel_screen` (pas × hauteur × 4
+    // octets au plus `FrameBufferSize` et `isize::MAX`, la longueur prise
+    // ici ; `FrameBufferSize` octets à `FrameBufferBase`,
     // projetés à l'identique par le micrologiciel et que ses tables,
     // recopiées dans la moitié basse, gardent projetés jusqu'au saut) ;
     // adresse non nulle et alignée (vérifié). Le mode n'est changé que par

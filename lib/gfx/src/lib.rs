@@ -20,7 +20,9 @@ mod modes;
 mod output;
 mod plain;
 
-pub use choose::{Answer, Attempt, Entry, Fate, Gop, Held, Panel, Told, apply, choose, hold};
+pub use choose::{
+    Answer, Attempt, Entry, Fate, Gop, Held, MAX_SETS, Modes, Panel, Told, apply, choose, hold,
+};
 pub use dress::{BRAND, KEYS, ScreenNote, key_rows, screen_line};
 pub use handoff::{
     BOOT_INFO_SCREEN_MAPPED, EXIT_MARK_ATTEMPTS, ExitStep, MARK_COLOURS, MARK_CONTRACT_WRITTEN,
@@ -41,7 +43,7 @@ pub use modes::{
 };
 pub use output::{
     MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,
-    arena_bytes, choose_output, fit_rows, framebuffer_fits, kernel_screen,
+    arena_bytes, buffer_usable, choose_output, fit_rows, framebuffer_fits, kernel_screen,
 };
 pub use plain::{
     BAND_BACKGROUND, BAND_TEXT, CONSOLE_TEXT, Surface, console_clear, console_line, error_band,

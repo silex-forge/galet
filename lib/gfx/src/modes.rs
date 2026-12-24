@@ -40,6 +40,16 @@ pub enum Kept {
     /// Le mode du micrologiciel est plus grand que tout mode que le
     /// chargeur peut choisir : il n'est pas réduit.
     Larger,
+    /// `SetMode` a accepté le mode choisi sans le poser.
+    Ignored,
+    /// Rien n'a été essayé : revenir au mode du micrologiciel est
+    /// impossible.
+    NoReturn,
+    /// Le micrologiciel a défait le mode choisi, et refuse de le reprendre.
+    Undone,
+    /// Le mode choisi a échoué et le micrologiciel n'est pas revenu au
+    /// sien : l'écran est ailleurs.
+    Stuck,
 }
 
 /// Pourquoi ce mode d'écran.
@@ -172,17 +182,28 @@ impl core::fmt::Display for Survey {
 /// Relevé de `modes` (dans l'ordre du GOP, [`MAX_MODES`] lus au plus), la
 /// dalle étant `panel` : voir [`select`] pour le mode retenu.
 #[must_use]
-pub fn survey(modes: impl IntoIterator<Item = Candidate>, panel: Option<(usize, usize)>) -> Survey {
+pub fn survey<I>(modes: I, panel: Option<(usize, usize)>) -> Survey
+where
+    I: IntoIterator<Item = Candidate, IntoIter: Clone>,
+{
+    let modes = modes.into_iter().take(MAX_MODES);
+    let area = |mode: &Candidate| mode.width.saturating_mul(mode.height);
+    let usable = |mode: &Candidate| verdict(*mode, panel) == Verdict::Usable;
+    let widest = modes.clone().filter(usable).map(|m| area(&m)).max();
+    // Couché ou debout, comme la dalle (sans elle, couché) : cette
+    // préférence, qui écarte les modes carrés, ne vaut qu'entre des
+    // surfaces proches (trois quarts de la plus grande au moins).
+    let upright = panel.is_some_and(|(w, h)| h > w);
+    let close = |area: usize| widest.is_some_and(|widest| area >= widest - widest / 4);
     let mut seen = Survey::default();
     let mut largest_area = 0;
-    // Mérite du meilleur : proportions de la dalle, mode en paysage (un
-    // mode carré ou en portrait, même plus grand, n'est pas celui d'un
-    // écran en paysage), surface, largeur.
-    let mut best: Option<(bool, bool, usize, usize)> = None;
+    // Mérite du meilleur : sens de la dalle, surface, proportions de la
+    // dalle, largeur.
+    let mut best: Option<(bool, usize, bool, usize)> = None;
     let mut native = false;
-    for (rank, mode) in modes.into_iter().take(MAX_MODES).enumerate() {
+    for (rank, mode) in modes.enumerate() {
         seen.modes += 1;
-        let area = mode.width.saturating_mul(mode.height);
+        let area = area(&mode);
         if seen.largest.is_none() || area > largest_area {
             seen.largest = Some((mode.width, mode.height));
             largest_area = area;
@@ -213,7 +234,12 @@ pub fn survey(modes: impl IntoIterator<Item = Candidate>, panel: Option<(usize, 
         }
         let same_shape =
             panel.is_some_and(|(w, h)| mode.width.checked_mul(h) == mode.height.checked_mul(w));
-        let merit = (same_shape, mode.width > mode.height, area, mode.width);
+        let turned = if upright {
+            mode.height > mode.width
+        } else {
+            mode.width > mode.height
+        };
+        let merit = (turned && close(area), area, same_shape, mode.width);
         if best.is_none_or(|held| merit > held) {
             best = Some(merit);
             seen.pick = pick(if panel.is_some() {
@@ -231,32 +257,22 @@ pub fn survey(modes: impl IntoIterator<Item = Candidate>, panel: Option<(usize, 
 /// est pris s'il est offert, mais elle ne borne rien — sinon le plus grand
 /// mode, comme sans EDID.
 #[must_use]
-pub fn survey_unbound(
-    modes: impl IntoIterator<Item = Candidate>,
-    hint: Option<(usize, usize)>,
-) -> Survey {
-    let mut native = None;
-    let listed = modes
-        .into_iter()
-        .take(MAX_MODES)
-        .enumerate()
-        .map(|(rank, mode)| {
-            if native.is_none()
-                && hint == Some((mode.width, mode.height))
-                && verdict(mode, None) == Verdict::Usable
-            {
-                native = Some(Pick {
-                    rank,
-                    width: mode.width,
-                    height: mode.height,
-                    why: Why::Panel,
-                });
-            }
-            mode
+pub fn survey_unbound<I>(modes: I, hint: Option<(usize, usize)>) -> Survey
+where
+    I: IntoIterator<Item = Candidate, IntoIter: Clone>,
+{
+    let modes = modes.into_iter();
+    let mut seen = survey(modes.clone(), None);
+    let native = modes.take(MAX_MODES).enumerate().find(|(_, mode)| {
+        hint == Some((mode.width, mode.height)) && verdict(*mode, None) == Verdict::Usable
+    });
+    if let Some((rank, mode)) = native {
+        seen.pick = Some(Pick {
+            rank,
+            width: mode.width,
+            height: mode.height,
+            why: Why::Panel,
         });
-    let mut seen = survey(listed, None);
-    if native.is_some() {
-        seen.pick = native;
     }
     seen
 }
@@ -475,6 +491,10 @@ impl Why {
             Self::Fitting => 6,
             Self::Manual => 7,
             Self::Firmware(Kept::Larger) => 8,
+            Self::Firmware(Kept::Ignored) => 9,
+            Self::Firmware(Kept::NoReturn) => 10,
+            Self::Firmware(Kept::Undone) => 11,
+            Self::Firmware(Kept::Stuck) => 12,
         }
     }
 
@@ -491,6 +511,10 @@ impl Why {
             6 => Self::Fitting,
             7 => Self::Manual,
             8 => Self::Firmware(Kept::Larger),
+            9 => Self::Firmware(Kept::Ignored),
+            10 => Self::Firmware(Kept::NoReturn),
+            11 => Self::Firmware(Kept::Undone),
+            12 => Self::Firmware(Kept::Stuck),
             _ => return None,
         })
     }
@@ -511,6 +535,14 @@ impl Why {
             Self::Firmware(Kept::Larger) => {
                 "firmware mode kept (larger than any mode the loader may choose)"
             }
+            Self::Firmware(Kept::Ignored) => {
+                "firmware mode kept (SetMode did not give the chosen mode)"
+            }
+            Self::Firmware(Kept::NoReturn) => {
+                "firmware mode kept (no way back to it, nothing tried)"
+            }
+            Self::Firmware(Kept::Undone) => "chosen mode undone by the firmware",
+            Self::Firmware(Kept::Stuck) => "left there by the firmware, which did not go back",
             Self::Manual => "mode chosen by hand in the menu",
         }
     }
@@ -549,13 +581,14 @@ pub fn edid_native(edid: &[u8]) -> Option<(usize, usize)> {
 /// directs de 32 bits (RGB ou BGR) d'au moins [`MIN_WIDTH`] ×
 /// [`MIN_HEIGHT`], d'au plus [`MAX_WIDTH`] × [`MAX_HEIGHT`] et, si la dalle
 /// est connue (`panel`), pas plus grands qu'elle. Le mode natif de la dalle
-/// s'il est du nombre ; sinon le plus grand, de préférence aux proportions
-/// de la dalle. `None` : aucun mode ne convient.
+/// s'il est du nombre ; sinon la plus grande surface, dans le sens de la
+/// dalle si une surface proche y est, ses proportions ne départageant que
+/// des surfaces égales. `None` : aucun mode ne convient.
 #[must_use]
-pub fn select(
-    modes: impl IntoIterator<Item = Candidate>,
-    panel: Option<(usize, usize)>,
-) -> Option<(usize, Why)> {
+pub fn select<I>(modes: I, panel: Option<(usize, usize)>) -> Option<(usize, Why)>
+where
+    I: IntoIterator<Item = Candidate, IntoIter: Clone>,
+{
     survey(modes, panel).pick.map(|pick| (pick.rank, pick.why))
 }
 
@@ -600,7 +633,7 @@ mod tests {
     #[test]
     fn each_reason_has_its_own_code_read_back_unchanged() {
         let decoded: Vec<Why> = (0..=u8::MAX).filter_map(Why::from_code).collect();
-        assert_eq!(decoded.len(), 9);
+        assert_eq!(decoded.len(), 13);
         for why in &decoded {
             assert_eq!(Why::from_code(why.code()), Some(*why));
         }
@@ -725,14 +758,14 @@ mod tests {
             bgr(3840, 2401),
         ];
         assert_eq!(select(modes, None), Some((1, Why::Largest)));
-        // Dalle au-delà de la limite : le plus grand mode à ses proportions.
+        // Dalle au-delà de la limite : la plus grande surface.
         let modes = [
             bgr(5120, 2880),
             bgr(2560, 1600),
             bgr(2560, 1440),
             bgr(1920, 1080),
         ];
-        assert_eq!(select(modes, Some((5120, 2880))), Some((2, Why::Fitting)));
+        assert_eq!(select(modes, Some((5120, 2880))), Some((1, Why::Fitting)));
         // Mode natif non offert, aucun à ses proportions : le plus grand.
         let modes = [bgr(1024, 768), bgr(1280, 1024), bgr(1600, 1200)];
         assert_eq!(select(modes, Some((1920, 1080))), Some((1, Why::Fitting)));
@@ -769,6 +802,10 @@ mod tests {
             Why::Firmware(Kept::Refused),
             Why::Firmware(Kept::Unusable),
             Why::Firmware(Kept::Larger),
+            Why::Firmware(Kept::Ignored),
+            Why::Firmware(Kept::NoReturn),
+            Why::Firmware(Kept::Undone),
+            Why::Firmware(Kept::Stuck),
             Why::Manual,
         ];
         for (i, a) in all.iter().enumerate() {
@@ -978,9 +1015,39 @@ mod tests {
         // Un écran en portrait n'offre que des modes en portrait : le plus grand.
         let portrait = [bgr(600, 800), bgr(1200, 1920), bgr(1080, 1920)];
         assert_eq!(select(portrait, None), Some((1, Why::Largest)));
-        // Les proportions de la dalle passent d'abord, même en portrait.
-        let seen = survey([bgr(1920, 1080), bgr(800, 1280)], Some((1600, 2560)));
+        // Dalle debout : un mode debout d'abord, à surface proche.
+        let seen = survey([bgr(1600, 1200), bgr(1200, 1600)], Some((1600, 2560)));
         assert_eq!(seen.pick.map(|p| p.rank), Some(1));
+        // Le sens ne fait pas prendre un petit mode.
+        assert_eq!(
+            select([bgr(800, 600), bgr(1200, 1920)], None),
+            Some((1, Why::Largest))
+        );
+    }
+
+    /// Mode natif absent : la plus grande surface, quelles que soient les
+    /// proportions de la dalle ; elles ne départagent que des égaux.
+    #[test]
+    fn without_the_native_mode_the_largest_area_wins_whatever_the_shape_of_the_panel() {
+        for (panel, same_shape, larger) in [
+            ((1600, 1200), (1024, 768), (1600, 900)),
+            ((1920, 1080), (1280, 720), (1600, 1050)),
+            ((1920, 1200), (1280, 800), (1920, 1080)),
+            ((2160, 1440), (1200, 800), (1920, 1200)),
+        ] {
+            let modes = [
+                bgr(800, 600),
+                bgr(same_shape.0, same_shape.1),
+                bgr(larger.0, larger.1),
+            ];
+            assert_eq!(
+                select(modes, Some(panel)),
+                Some((2, Why::Fitting)),
+                "{panel:?}"
+            );
+        }
+        let equal = [bgr(1500, 800), bgr(1200, 1000), bgr(1600, 750)];
+        assert_eq!(select(equal, Some((1800, 1500))), Some((1, Why::Fitting)));
     }
 
     #[test]

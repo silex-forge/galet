@@ -216,22 +216,37 @@ pub fn pixels_needed(stride: usize, width: usize, height: usize) -> Option<usize
         .checked_add(width)
 }
 
-/// Vrai si le tampon d'image annoncé contient tout le mode : `FrameBufferSize`
-/// d'au moins [`pixels_needed`] × 4 octets.
+/// Vrai si un tampon d'image de `bytes` octets à l'adresse `base` peut être
+/// écrit : adresse non nulle, alignée sur un pixel, fin dans l'espace
+/// d'adressage.
+#[must_use]
+pub fn buffer_usable(base: u64, bytes: usize) -> bool {
+    base != 0
+        && base.is_multiple_of(4)
+        && u64::try_from(bytes).is_ok_and(|bytes| base.checked_add(bytes).is_some())
+}
+
+/// Vrai si le tampon d'image annoncé contient tout le mode, bord de la
+/// dernière ligne compris : pas × hauteur × 4 octets au plus. Le noyau ne
+/// reçoit pas la taille du tampon et la déduit par ce produit : un mode qui
+/// ne la vérifie pas ne lui est jamais transmis. Le produit tient aussi
+/// dans un `isize`, la plus longue tranche permise.
 #[must_use]
 pub fn framebuffer_fits(mode: &Mode) -> bool {
-    pixels_needed(mode.stride, mode.width, mode.height)
-        .and_then(|n| n.checked_mul(4))
-        .is_some_and(|n| n <= mode.framebuffer_bytes)
+    mode.stride >= mode.width
+        && mode
+            .stride
+            .checked_mul(mode.height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .is_some_and(|bytes| bytes <= mode.framebuffer_bytes && isize::try_from(bytes).is_ok())
 }
 
 /// `mode`, borné aux lignes entières que son tampon annoncé contient, quand
 /// il n'en manque qu'un huitième au plus : un micrologiciel qui compte
 /// `FrameBufferSize` sans le bord de ses lignes (pas plus large que la
 /// largeur) annonce un peu moins que son mode. Rien n'est jamais écrit
-/// au-delà du tampon annoncé : les dernières lignes de l'écran restent
-/// noires. Tout autre mode est rendu tel quel : [`framebuffer_fits`] le
-/// juge.
+/// au-delà du tampon annoncé : les dernières lignes de l'écran ne servent
+/// pas. Tout autre mode est rendu tel quel : [`framebuffer_fits`] le juge.
 #[must_use]
 pub fn fit_rows(mode: Mode) -> Mode {
     if framebuffer_fits(&mode) || mode.stride < mode.width {
@@ -353,6 +368,13 @@ mod tests {
             assert_eq!(hostile.height, 1200);
             assert!(kernel_screen(&hostile).is_err());
         }
+        // Plus long que toute tranche permise : refusé, même annoncé.
+        let endless = Mode {
+            stride: usize::MAX / 4 / 1200,
+            framebuffer_bytes: usize::MAX,
+            ..mode(1920, 1200, PixelKind::Bgr)
+        };
+        assert!(kernel_screen(&fit_rows(endless)).is_err());
         let empty = Mode {
             width: 0,
             height: 0,
@@ -361,6 +383,48 @@ mod tests {
             framebuffer_bytes: 0,
         };
         assert_eq!(fit_rows(empty), empty);
+    }
+
+    /// Le noyau déduit la plage de l'écran de pas × hauteur × 4 : elle ne
+    /// dépasse jamais ce que le micrologiciel annonce.
+    #[test]
+    fn the_range_the_kernel_derives_stays_within_the_announced_framebuffer() {
+        // 1 920 × 1 200 au pas de 2 048, dernière ligne sans son bord.
+        let short = fit_rows(Mode {
+            stride: 2048,
+            framebuffer_bytes: 9_829_888,
+            ..mode(1920, 1200, PixelKind::Bgr)
+        });
+        assert_eq!(short.height, 1199);
+        assert!(kernel_screen(&short).is_ok());
+        let most = if cfg!(miri) { 40 } else { 400 };
+        for width in 0..5 {
+            for height in 0..12 {
+                for stride in 0..8 {
+                    for framebuffer_bytes in 0..most {
+                        let given = fit_rows(Mode {
+                            width,
+                            height,
+                            stride,
+                            kind: PixelKind::Bgr,
+                            framebuffer_bytes,
+                        });
+                        if kernel_screen(&given).is_ok() {
+                            assert!(given.stride * given.height * 4 <= framebuffer_bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_framebuffer_that_leaves_the_address_space_is_refused() {
+        assert!(buffer_usable(0x7080_0000, 9_216_000));
+        assert!(!buffer_usable(0, 9_216_000));
+        assert!(!buffer_usable(0x7080_0002, 9_216_000));
+        assert!(!buffer_usable(u64::MAX - 3, 4));
+        assert!(!buffer_usable(0x7080_0000, usize::MAX));
     }
 
     const fn mode(width: usize, height: usize, kind: PixelKind) -> Mode {
@@ -415,13 +479,13 @@ mod tests {
             ..mode(800, 600, PixelKind::Rgb)
         };
         assert_eq!(choose_output(Some(&huge)), Ok(Output::Blt));
-        // Le tout dernier pixel n'a pas besoin du pas entier.
-        let exact = Mode {
+        // La dernière ligne compte avec son bord.
+        let short_edge = Mode {
             stride: 1024,
             framebuffer_bytes: (1024 * 599 + 800) * 4,
             ..mode(800, 600, PixelKind::Bgr)
         };
-        assert!(framebuffer_fits(&exact));
+        assert!(!framebuffer_fits(&short_edge));
     }
 
     #[test]
