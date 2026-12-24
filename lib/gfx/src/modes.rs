@@ -189,7 +189,17 @@ where
     let modes = modes.into_iter().take(MAX_MODES);
     let area = |mode: &Candidate| mode.width.saturating_mul(mode.height);
     let usable = |mode: &Candidate| verdict(*mode, panel) == Verdict::Usable;
-    let widest = modes.clone().filter(usable).map(|m| area(&m)).max();
+    // Une bande (plus de quatre fois plus longue que large) n'est prise que
+    // faute de mieux : aucun écran n'a cette forme.
+    let strip = |mode: &Candidate| {
+        let (short, long) = (mode.width.min(mode.height), mode.width.max(mode.height));
+        long / 4 > short || (long / 4 == short && long % 4 > 0)
+    };
+    let widest = modes
+        .clone()
+        .filter(|mode| usable(mode) && !strip(mode))
+        .map(|mode| area(&mode))
+        .max();
     // Couché ou debout, comme la dalle (sans elle, couché) : cette
     // préférence, qui écarte les modes carrés, ne vaut qu'entre des
     // surfaces proches (trois quarts de la plus grande au moins).
@@ -197,9 +207,9 @@ where
     let close = |area: usize| widest.is_some_and(|widest| area >= widest - widest / 4);
     let mut seen = Survey::default();
     let mut largest_area = 0;
-    // Mérite du meilleur : sens de la dalle, surface, proportions de la
-    // dalle, largeur.
-    let mut best: Option<(bool, usize, bool, usize)> = None;
+    // Mérite du meilleur : pas une bande, sens de la dalle, surface,
+    // proportions de la dalle, largeur.
+    let mut best: Option<(bool, bool, usize, bool, usize)> = None;
     let mut native = false;
     for (rank, mode) in modes.enumerate() {
         seen.modes += 1;
@@ -239,7 +249,13 @@ where
         } else {
             mode.width > mode.height
         };
-        let merit = (turned && close(area), area, same_shape, mode.width);
+        let merit = (
+            !strip(&mode),
+            turned && close(area),
+            area,
+            same_shape,
+            mode.width,
+        );
         if best.is_none_or(|held| merit > held) {
             best = Some(merit);
             seen.pick = pick(if panel.is_some() {
@@ -1048,6 +1064,26 @@ mod tests {
         }
         let equal = [bgr(1500, 800), bgr(1200, 1000), bgr(1600, 750)];
         assert_eq!(select(equal, Some((1800, 1500))), Some((1, Why::Fitting)));
+    }
+
+    /// Une bande (plus de 4 pour 1) n'est prise que faute de mieux.
+    #[test]
+    fn a_strip_is_only_taken_when_nothing_else_is_left() {
+        for strip in [
+            bgr(3840, 400),
+            bgr(3840, 959),
+            bgr(480, 2400),
+            bgr(1921, 480),
+        ] {
+            let modes = [strip, bgr(1024, 768), bgr(1440, 900)];
+            assert_eq!(select(modes, None), Some((2, Why::Largest)), "{strip:?}");
+            assert_eq!(
+                select([strip], None).map(|p| p.0),
+                (strip.width >= 640).then_some(0)
+            );
+        }
+        let modes = [bgr(3840, 960), bgr(1440, 900)];
+        assert_eq!(select(modes, None), Some((0, Why::Largest)));
     }
 
     #[test]

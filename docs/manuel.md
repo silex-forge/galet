@@ -60,8 +60,10 @@ native de la dalle (lue dans son EDID), sinon le plus grand mode que le
 micrologiciel offre, sans dépasser 3 840 × 2 400 et sans prendre plus
 petit que le mode que le micrologiciel avait déjà posé, sauf le mode
 natif. Le noir bref du départ est normal : Galet redemande d'abord le mode
-du micrologiciel pour s'assurer qu'il saura y revenir, et appelle
-`SetMode` huit fois au plus. Sur un écran de
+du micrologiciel, sans l'avoir quitté, et n'essaie rien s'il ne revient
+pas ; il appelle `SetMode` huit fois au plus. Si ce mode est refusé plus
+tard, une fois l'écran ailleurs, Galet prend un mode utilisable, même plus
+petit, plutôt que de laisser un écran perdu. Sur un écran de
 1 200 lignes ou plus, le menu et les lignes du démarrage sont agrandis
 deux fois (trois à partir de 2 400 lignes). Silex démarre dans ce mode.
 
@@ -172,7 +174,8 @@ ce qui s'affiche ensuite vient du noyau.
   sait pas remettre son propre mode, Galet n'y touche pas). `chosen mode
   undone by the firmware` : le mode choisi a été défait avant Silex ;
   `left there by the firmware, which did not go back` : un essai a échoué
-  et le mode du départ n'est pas revenu. Suivi de
+  et le mode du départ n'est pas revenu ; l'écran est dans un mode
+  utilisable s'il y en avait un à prendre. Suivi de
   `, firmware had <largeur>x<hauteur>` quand Galet a changé le mode ;
   `mode chosen by hand in the menu` après les flèches gauche et droite.
   À joindre à tout rapport.
@@ -214,10 +217,10 @@ ce qui s'affiche ensuite vient du noyau.
   si rien n'a été demandé. Un mode accepté peut quand même être écarté :
   `SetMode ok but nothing changed`, `SetMode ok but the screen went to
   <L>x<H>` (un autre mode que celui demandé), `SetMode ok but no
-  framebuffer`,
-  `SetMode ok but framebuffer of <n> bytes for <m>` (tampon annoncé,
-  tampon nécessaire) ; `SetMode ok, framebuffer holds only <n> rows` : le mode est gardé, les lignes du bas ne servent pas. Une ligne qui finit
-  par ` [...]` est coupée : la suite ne tenait pas.
+  framebuffer`, `SetMode ok but framebuffer of <n> bytes for <m>` (tampon
+  annoncé, tampon nécessaire) ; `SetMode ok, framebuffer holds only <n>
+  rows` : le mode est gardé, les lignes du bas ne servent pas. Une ligne
+  qui finit par ` [...]` est coupée : la suite ne tenait pas.
 - **`boot: choix: <n> modes, au depart <L>x<H> (no <k>), pris <L>x<H> ;
   <raison> : <L>x<H> … ; pas plus grands : <n>`** (en diagnostic, sans
   accents) : le mode à l'arrivée de Galet et son numéro, le nombre de
@@ -279,7 +282,7 @@ ce qui s'affiche ensuite vient du noyau.
   supprimer n'est jamais réécrit par-dessus (sa fin survivrait) :
   `dmesg.old` reste celui d'avant, `dmesg.log` aussi (`cannot create the
   file`), et une copie `dmesg.old` dont l'écriture échoue est supprimée.
-- **Taille** : 308 736 octets en 0.11.1 (301 056 en 0.11.0, 300 032 en 0.10.0, 296 960 en
+- **Taille** : 311 808 octets en 0.11.1 (301 056 en 0.11.0, 300 032 en 0.10.0, 296 960 en
   0.9.0, 294 912 en 0.8.2, 294 400 en 0.8.1, 267 776 en 0.5.0, 256 000 en
   0.4.2, 254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
@@ -453,8 +456,9 @@ doit avoir ses deux phrases (l'essai `every_trouble_says_what_happens_and_what_t
 256 `QueryMode` au plus), `choose` (essaie le retour, puis les meilleures
 tailles, `MAX_SETS` = 8 `SetMode` en tout ; rien de plus petit que le mode
 du départ, sauf le mode natif), `apply` (choix à la main, mêmes
-précautions), `Entry` (revenir au mode du départ et le vérifier), `hold` (relire avant Silex), `Told` (ligne
-`boot: choix:`) ; `fit_rows` borne un mode à son tampon,
+précautions), `Entry` (revenir au mode du départ et le vérifier), `rescue`
+(quitter un écran inutilisable quand ce retour échoue), `hold` (relire
+avant Silex), `Told` (ligne `boot: choix:`) ; `fit_rows` borne un mode à son tampon,
 `framebuffer_fits` garantit pas × hauteur × 4 ≤ taille annoncée, ce que le
 noyau suppose. Les essais y
 branchent un micrologiciel simulé (`Fake`) : tout nouveau défaut de

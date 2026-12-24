@@ -31,8 +31,8 @@ même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
 même palette (schéma Galet, accent bleu-vert), **le logo de Silex** en
 regard de son entrée et une icône d'écran devant chaque autre système —
 mis en page et rastérisés par le même code que les applications. Tout
-cela tient dans un binaire de **308 736 octets** en 0.11.1 (plafond de
-320 Kio vérifié à chaque commit : 18 944 octets de marge ; 267 776 en
+cela tient dans un binaire de **311 808 octets** en 0.11.1 (plafond de
+320 Kio vérifié à chaque commit : 15 872 octets de marge ; 267 776 en
 0.5.0). Le menu apparaît en
 **12 à 26 ms** après l'entrée du chargeur sous QEMU avec KVM, scénarios
 graphiques lancés un à un (premier rendu plein écran en 1 280 × 800 :
@@ -126,7 +126,8 @@ n'est pas offert ou dépasse cette limite, la plus grande surface qui
 reste (1 920 × 1 080 avant 1 280 × 800, même sur une dalle 16:10 : les
 proportions de la dalle ne départagent que des surfaces égales), dans le
 sens de la dalle, ou en paysage sans EDID, si un tel mode atteint les
-trois quarts de la plus grande. Un EDID lu sur une autre
+trois quarts de la plus grande. Une bande (plus de quatre fois plus
+longue que large) n'est prise que faute de mieux. Un EDID lu sur une autre
 sortie n'est qu'un indice (son mode natif est pris s'il est offert, il
 n'écarte rien : ce peut être celui d'un autre écran). Le menu, les
 lignes du démarrage et le noyau suivent ce mode.
@@ -135,8 +136,13 @@ lignes du démarrage et le noyau suivent ce mode.
 sauf le mode natif de la dalle. Si le micrologiciel a déjà posé un
 mode plus grand que celui que Galet retiendrait (une dalle au-delà de
 3 840 × 2 400, par exemple), ce mode reste. Avant de quitter un écran qui
-marche, Galet vérifie une fois qu'il sait y revenir (il redemande le mode
-du micrologiciel et relit l'écran) ; sinon il n'essaie rien et le dit. Le
+marche, Galet redemande une fois le mode où il se trouve et relit
+l'écran ; si ce mode n'est pas dans la liste ou ne revient pas, il
+n'essaie rien et le dit. Cet essai se fait sans quitter le mode : il
+n'exclut pas un refus une fois l'écran ailleurs. Dans ce cas, **Galet ne
+finit pas sur un écran inutilisable s'il existe un mode utilisable
+atteignable dans le budget** : il demande les modes restants, du plus
+proche de celui du départ au plus petit, puis les plus grands. Le
 mode réellement posé est relu après chaque `SetMode`, et c'est lui qui
 est jugé. Si `SetMode` refuse le mode retenu, l'accepte sans rien changer
 ou en pose un autre, ou si ce mode n'a pas de tampon d'image où écrire,
@@ -148,7 +154,8 @@ pas essayé d'office, les flèches du menu le permettent. Le noyau ne
 reçoit jamais plus de pas × hauteur × 4 octets que le tampon n'en
 annonce : s'il manque un huitième des lignes au plus, le mode est gardé,
 borné aux lignes entières qui tiennent (celles du bas ne servent pas) ;
-au-delà, le mode est écarté. Juste avant de démarrer Silex,
+au-delà, ou si ce qu'il en reste est plus petit que l'écran du départ, le
+mode est écarté. Juste avant de démarrer Silex,
 le mode est relu, et posé une seconde fois si le micrologiciel en a
 changé. Quand rien au-delà de 1 024 × 768 n'est offert,
 Galet n'y peut rien et le dit (`boot: gop: nothing above … is offered:
@@ -841,8 +848,8 @@ suite et Silex démarre.
   l'écran entre les deux, l'adresse transmise ne serait plus la bonne. Et
   un micrologiciel dont la description de l'écran est figée ou fausse ne
   peut être que soupçonné : après deux `SetMode` sans effet visible, Galet
-  redemande le mode du départ et s'en tient là.
-
+  redemande le mode du départ et s'en tient là (les flèches du menu
+  permettent d'en essayer d'autres).
 - **800 × 600 sur un portable du commerce, avec la 0.5.0 comme avec la
   0.6.0, revu avec la 0.11.0 : cause non établie sur la machine.** La
   0.11.1 corrige quatre chemins du code qui y mènent, reproduits à l'hôte

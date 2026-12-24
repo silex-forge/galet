@@ -140,8 +140,23 @@ pub(super) static FIRMWARE_NUMBER: AtomicU32 = AtomicU32::new(0);
 pub(super) static FIRMWARE_COUNT: AtomicU32 = AtomicU32::new(0);
 pub(super) static FIRMWARE_RANK: AtomicUsize = AtomicUsize::new(usize::MAX);
 pub(super) static FIRMWARE_LISTED: AtomicBool = AtomicBool::new(false);
-/// Vrai quand le retour à ce mode a marché une fois.
-pub(super) static FIRMWARE_PROVEN: AtomicBool = AtomicBool::new(false);
+/// Taille du dernier mode que `SetMode` a posé pour de bon sur la poignée
+/// retenue ; 0 : aucun ([`way_back`]).
+static PROVEN_WIDTH: AtomicUsize = AtomicUsize::new(0);
+static PROVEN_HEIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Le mode vers lequel le retour est tenu pour acquis (`proven` de
+/// `galet_gfx::choose`).
+pub(super) fn way_back() -> Option<(usize, usize)> {
+    let width = PROVEN_WIDTH.load(Ordering::Relaxed);
+    (width != 0).then(|| (width, PROVEN_HEIGHT.load(Ordering::Relaxed)))
+}
+
+pub(super) fn set_way_back(proven: Option<(usize, usize)>) {
+    let (width, height) = proven.unwrap_or_default();
+    PROVEN_WIDTH.store(width, Ordering::Relaxed);
+    PROVEN_HEIGHT.store(height, Ordering::Relaxed);
+}
 pub(super) static FIRMWARE_WIDTH: AtomicUsize = AtomicUsize::new(0);
 pub(super) static FIRMWARE_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 
