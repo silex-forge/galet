@@ -864,6 +864,7 @@ fn listed_scenarios() -> Vec<Scenario> {
         gfx_return_mode(),
         gfx_step_fallback(),
         mode_small_list(),
+        mode_1360(),
         mode_edid(),
         mode_refused(),
         mode_refused_escape(),
@@ -1390,6 +1391,19 @@ fn mode_small_list() -> Scenario {
     )
 }
 
+/// Liste d'une petite dalle : avec 4 Mio de mémoire vidéo, le plus grand
+/// mode est 1 360 × 768, dont la largeur n'est pas un multiple de 64.
+fn mode_1360() -> Scenario {
+    mode_scenario(
+        "mode-1360",
+        "liste de modes d'une petite dalle (4 Mio de mémoire vidéo) : le plus grand mode offert est pris, 1360x768, et dit",
+        &["test-build"],
+        Display::VgaMemory(4),
+        "1360x768",
+        "largest mode offered (no EDID), firmware had ",
+    )
+}
+
 /// Dalle de 1 024 × 768 selon l'EDID (`selftest-edid`) : son mode natif est
 /// pris, ni celui d'OVMF ni le plus grand.
 fn mode_edid() -> Scenario {
@@ -1457,6 +1471,13 @@ fn mode_report() -> Scenario {
             contains(
                 "boot: mode: asked 2560x1600, SetMode ok, now 2560x1600, firmware started in 1280x800",
             ),
+            // Le départ, le mode pris et pourquoi pas les autres.
+            Expect::AllOf(vec![
+                "boot: choix: ".to_string(),
+                " modes, au depart 1280x800 (no ".to_string(),
+                "), pris 2560x1600".to_string(),
+                " ; non essayes : 2048x2048 ; pas plus grands : ".to_string(),
+            ]),
             contains("boot: menu: graphical"),
             contains(SCREEN_REPORT_PROMPT),
             contains("boot: reading "),
@@ -2912,6 +2933,7 @@ mod tests {
                 "gfx-return-mode",
                 "gfx-step-fallback",
                 "mode-small-list",
+                "mode-1360",
                 "mode-edid",
                 "mode-refused",
                 "mode-refused-escape",
@@ -3350,7 +3372,9 @@ mod tests {
                 "gfx-return-mode" => &["test-build"],
                 "gfx-framebuffer-null" => &["selftest-framebuffer-null"],
                 "gfx-step-fallback" => &["selftest-step-no-arena"],
-                "gfx-chainload-fail" | "mode-small-list" | "mode-tiny-list" => &["test-build"],
+                "gfx-chainload-fail" | "mode-small-list" | "mode-1360" | "mode-tiny-list" => {
+                    &["test-build"]
+                }
                 "mode-refused-once" => &["selftest-setmode-refused-once"],
                 "mode-edid" => &["selftest-edid"],
                 "mode-refused"

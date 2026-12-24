@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+mod choose;
 mod dress;
 mod handoff;
 mod menu;
@@ -19,6 +20,7 @@ mod modes;
 mod output;
 mod plain;
 
+pub use choose::{Answer, Attempt, Entry, Fate, Gop, Held, Panel, Told, apply, choose, hold};
 pub use dress::{BRAND, KEYS, ScreenNote, key_rows, screen_line};
 pub use handoff::{
     BOOT_INFO_SCREEN_MAPPED, EXIT_MARK_ATTEMPTS, ExitStep, MARK_COLOURS, MARK_CONTRACT_WRITTEN,
@@ -34,12 +36,12 @@ pub use menu::{
 };
 pub use modes::{
     Candidate, Head, Kept, Larger, MAX_HEIGHT, MAX_MODES, MAX_WIDTH, Pick, Sizes, Step, Survey,
-    Verdict, Why, edid_native, keeps_firmware_mode, pick_head, scale_for, select, step_mode,
-    survey, survey_unbound, verdict,
+    Verdict, Why, edid_native, pick_head, scale_for, select, step_mode, survey, survey_unbound,
+    verdict,
 };
 pub use output::{
     MAX_SIDE, MIN_HEIGHT, MIN_WIDTH, Mode, NoKernelScreen, Output, PixelKind, TextReason, UI_BYTES,
-    arena_bytes, choose_output, framebuffer_fits, kernel_screen,
+    arena_bytes, choose_output, fit_rows, framebuffer_fits, kernel_screen,
 };
 pub use plain::{
     BAND_BACKGROUND, BAND_TEXT, CONSOLE_TEXT, Surface, console_clear, console_line, error_band,

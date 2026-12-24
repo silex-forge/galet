@@ -14,36 +14,87 @@ pub(super) fn menu_text() -> Option<TextReason> {
     TextReason::from_code(MENU_TEXT.load(Ordering::Relaxed))
 }
 
-/// Réponse retenue pour un mode demandé déjà en place : `SetMode` n'est
-/// pas appelé.
-pub(super) const ALREADY_SET: usize = usize::MAX - 1;
-/// Modes essayés au plus avant de garder celui du micrologiciel : le
-/// meilleur, puis les suivants si `SetMode` refuse.
-pub(super) const TRIES: usize = 4;
-/// Les modes demandés au micrologiciel depuis le dernier choix, dans
-/// l'ordre : largeur, hauteur, et ce que `SetMode` en a dit (son code UEFI
-/// brut, 0 : accepté, ou [`ALREADY_SET`]).
-pub(super) static ASKS: [[AtomicUsize; 3]; TRIES] =
-    [const { [const { AtomicUsize::new(0) }; 3] }; TRIES];
-/// Nombre de modes demandés retenus dans [`ASKS`].
+/// Demandes écrites sur la ligne `boot: mode:` : les premières et la
+/// dernière.
+pub(super) const TOLD_ASKS: usize = 4;
+/// Ces demandes depuis le dernier choix : largeur, hauteur, réponse
+/// ([`encode`]).
+static ASKS: [[AtomicUsize; 5]; TOLD_ASKS] =
+    [const { [const { AtomicUsize::new(0) }; 5] }; TOLD_ASKS];
+/// Ce que chaque mode demandé est devenu ([`Fate::code`]), par rang ; 0 :
+/// pas demandé.
+static FATES: [AtomicU8; MAX_MODES] = [const { AtomicU8::new(0) }; MAX_MODES];
+/// Nombre de modes demandés depuis le dernier choix.
 pub(super) static ASK_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Appels à `SetMode` (`selftest-setmode-refused-once` refuse le premier).
 pub(super) static SET_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-/// Retient un mode demandé et la réponse (les [`TRIES`] premiers).
-pub(super) fn note_ask(width: usize, height: usize, status: usize) {
-    let count = ASK_COUNT.load(Ordering::Relaxed);
-    if let Some([w, h, s]) = ASKS.get(count) {
-        w.store(width, Ordering::Relaxed);
-        h.store(height, Ordering::Relaxed);
-        s.store(status, Ordering::Relaxed);
-        ASK_COUNT.store(count + 1, Ordering::Relaxed);
+/// Une réponse en trois nombres, relus par [`asked`].
+const fn encode(answer: Answer) -> [usize; 3] {
+    match answer {
+        Answer::Already => [0, 0, 0],
+        Answer::Set => [1, 0, 0],
+        Answer::Clipped(rows) => [2, rows, 0],
+        Answer::Refused(status) => [3, status, 0],
+        Answer::NoEffect => [4, 0, 0],
+        Answer::NoBuffer => [5, 0, 0],
+        Answer::TooSmall { announced, needed } => [6, announced, needed],
     }
+}
+
+/// Oublie les modes demandés : un nouveau choix commence.
+pub(super) fn forget_asks() {
+    ASK_COUNT.store(0, Ordering::Relaxed);
+    for fate in &FATES {
+        fate.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Retient un mode demandé et la réponse.
+pub(super) fn note_ask(attempt: Attempt) {
+    let count = ASK_COUNT.load(Ordering::Relaxed);
+    if let Some(slots) = ASKS.get(count.min(TOLD_ASKS - 1)) {
+        let [code, a, b] = encode(attempt.answer);
+        let values = [attempt.width, attempt.height, code, a, b];
+        for (slot, value) in slots.iter().zip(values) {
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
+    ASK_COUNT.store(count.saturating_add(1), Ordering::Relaxed);
+    if let Some(fate) = FATES.get(attempt.rank) {
+        fate.store(Fate::of(attempt.answer).code(), Ordering::Relaxed);
+    }
+}
+
+/// La demande retenue à la place `slot` : taille et réponse.
+pub(super) fn asked(slot: usize) -> Option<(usize, usize, Answer)> {
+    let [width, height, code, a, b] = ASKS
+        .get(slot)?
+        .each_ref()
+        .map(|v| v.load(Ordering::Relaxed));
+    let answer = match code {
+        0 => Answer::Already,
+        1 => Answer::Set,
+        2 => Answer::Clipped(a),
+        3 => Answer::Refused(a),
+        4 => Answer::NoEffect,
+        5 => Answer::NoBuffer,
+        _ => Answer::TooSmall {
+            announced: a,
+            needed: b,
+        },
+    };
+    Some((width, height, answer))
+}
+
+/// Ce que le mode de rang `rank` est devenu ; `None` : pas demandé.
+pub(super) fn fate(rank: usize) -> Option<Fate> {
+    Fate::from_code(FATES.get(rank)?.load(Ordering::Relaxed))
 }
 
 /// Rang du mode choisi à la main dans le menu ; `usize::MAX` : aucun.
 pub(super) static MANUAL_RANK: AtomicUsize = AtomicUsize::new(usize::MAX);
-/// Vrai quand le rang du mode du micrologiciel est connu ([`FIRMWARE_RANK`]).
+/// Vrai quand le mode du micrologiciel est retenu ([`firmware_entry`]).
 pub(super) static FIRMWARE_KNOWN: AtomicBool = AtomicBool::new(false);
 /// Choix manuel : rien encore, mode posé, mode refusé, choix impossible.
 pub(super) static STEP_STATE: AtomicU8 = AtomicU8::new(STEP_NONE);
@@ -62,11 +113,47 @@ pub(super) static STEP_TOTAL: AtomicUsize = AtomicUsize::new(0);
 pub(super) static WHY: AtomicU8 = AtomicU8::new(0);
 /// Vrai tant que le mode d'écran est celui que Galet a posé.
 pub(super) static OWN_MODE: AtomicBool = AtomicBool::new(false);
-/// Mode du micrologiciel à l'arrivée de Galet : son rang parmi les modes
-/// du GOP, sa largeur et sa hauteur (retenus quand Galet en pose un autre).
-pub(super) static FIRMWARE_RANK: AtomicUsize = AtomicUsize::new(0);
+/// Rang et taille du mode que Galet a posé, vérifié avant la transmission.
+pub(super) static OWN_RANK: AtomicUsize = AtomicUsize::new(0);
+pub(super) static OWN_WIDTH: AtomicUsize = AtomicUsize::new(0);
+pub(super) static OWN_HEIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Résultat de cette vérification : 0 pas faite, puis mode en place,
+/// remis, perdu.
+pub(super) static HELD: AtomicU8 = AtomicU8::new(0);
+
+/// Le résultat de la vérification avant la transmission.
+pub(super) fn held() -> Option<Held> {
+    match HELD.load(Ordering::Relaxed) {
+        1 => Some(Held::Kept),
+        2 => Some(Held::SetAgain),
+        3 => Some(Held::Lost),
+        _ => None,
+    }
+}
+
+/// Mode du micrologiciel à l'arrivée de Galet : numéro et nombre de modes
+/// annoncés, rang parmi les modes lus (`usize::MAX` : aucun), décrit à
+/// l'identique ou non dans la liste, largeur et hauteur.
+pub(super) static FIRMWARE_NUMBER: AtomicU32 = AtomicU32::new(0);
+pub(super) static FIRMWARE_COUNT: AtomicU32 = AtomicU32::new(0);
+pub(super) static FIRMWARE_RANK: AtomicUsize = AtomicUsize::new(usize::MAX);
+pub(super) static FIRMWARE_LISTED: AtomicBool = AtomicBool::new(false);
 pub(super) static FIRMWARE_WIDTH: AtomicUsize = AtomicUsize::new(0);
 pub(super) static FIRMWARE_HEIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// De quoi revenir au mode du micrologiciel.
+pub(super) fn firmware_entry() -> Entry {
+    let number = FIRMWARE_NUMBER.load(Ordering::Relaxed);
+    let rank = FIRMWARE_RANK.load(Ordering::Relaxed);
+    Entry {
+        number: (number < FIRMWARE_COUNT.load(Ordering::Relaxed)).then_some(number),
+        rank: (rank != usize::MAX).then_some(rank),
+        size: (
+            FIRMWARE_WIDTH.load(Ordering::Relaxed),
+            FIRMWARE_HEIGHT.load(Ordering::Relaxed),
+        ),
+    }
+}
 
 pub(super) fn set_why(why: Why) {
     WHY.store(why.code(), Ordering::Relaxed);

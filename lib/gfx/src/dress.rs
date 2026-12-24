@@ -79,9 +79,13 @@ pub fn screen_line(width: usize, height: usize, note: ScreenNote) -> String {
         ScreenNote::Chosen(Why::Firmware(Kept::Refused)) => {
             String::from("mode du micrologiciel : il a refus\u{e9} le mode demand\u{e9}")
         }
-        ScreenNote::Chosen(Why::Firmware(Kept::Text | Kept::NoMode | Kept::Unusable)) => {
-            String::from("mode du micrologiciel")
+        ScreenNote::Chosen(Why::Firmware(Kept::NoMode)) => {
+            String::from("mode du micrologiciel : aucun mode utilisable n'est offert")
         }
+        ScreenNote::Chosen(Why::Firmware(Kept::Unusable)) => String::from(
+            "mode du micrologiciel : il n'annonce pas de tampon assez grand pour les autres",
+        ),
+        ScreenNote::Chosen(Why::Firmware(Kept::Text)) => String::from("mode du micrologiciel"),
         ScreenNote::Stepped { position, total } => {
             format!("choisi \u{e0} la main ({position} sur {total})")
         }
@@ -296,10 +300,17 @@ mod tests {
             line(ScreenNote::Chosen(Why::Firmware(Kept::Refused))),
             "\u{c9}cran : 2560 \u{d7} 1600 \u{2014} mode du micrologiciel : il a refus\u{e9} le mode demand\u{e9}"
         );
-        for kept in [Kept::Text, Kept::NoMode, Kept::Unusable] {
+        for (kept, why) in [
+            (Kept::Text, ""),
+            (Kept::NoMode, " : aucun mode utilisable n'est offert"),
+            (
+                Kept::Unusable,
+                " : il n'annonce pas de tampon assez grand pour les autres",
+            ),
+        ] {
             assert_eq!(
                 line(ScreenNote::Chosen(Why::Firmware(kept))),
-                "\u{c9}cran : 2560 \u{d7} 1600 \u{2014} mode du micrologiciel"
+                std::format!("\u{c9}cran : 2560 \u{d7} 1600 \u{2014} mode du micrologiciel{why}")
             );
         }
         assert_eq!(
@@ -338,6 +349,8 @@ mod tests {
             ScreenNote::Chosen(Why::Firmware(Kept::Larger)),
             ScreenNote::Chosen(Why::Firmware(Kept::Refused)),
             ScreenNote::Chosen(Why::Firmware(Kept::Text)),
+            ScreenNote::Chosen(Why::Firmware(Kept::NoMode)),
+            ScreenNote::Chosen(Why::Firmware(Kept::Unusable)),
             ScreenNote::Stepped {
                 position: 1,
                 total: 2,

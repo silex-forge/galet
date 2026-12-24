@@ -225,6 +225,30 @@ pub fn framebuffer_fits(mode: &Mode) -> bool {
         .is_some_and(|n| n <= mode.framebuffer_bytes)
 }
 
+/// `mode`, borné aux lignes entières que son tampon annoncé contient, quand
+/// il n'en manque qu'un huitième au plus : un micrologiciel qui compte
+/// `FrameBufferSize` sans le bord de ses lignes (pas plus large que la
+/// largeur) annonce un peu moins que son mode. Rien n'est jamais écrit
+/// au-delà du tampon annoncé : les dernières lignes de l'écran restent
+/// noires. Tout autre mode est rendu tel quel : [`framebuffer_fits`] le
+/// juge.
+#[must_use]
+pub fn fit_rows(mode: Mode) -> Mode {
+    if framebuffer_fits(&mode) || mode.stride < mode.width {
+        return mode;
+    }
+    let rows = (mode.framebuffer_bytes / 4)
+        .checked_div(mode.stride)
+        .unwrap_or(0);
+    if rows < mode.height - mode.height / 8 {
+        return mode;
+    }
+    Mode {
+        height: rows.min(mode.height),
+        ..mode
+    }
+}
+
 /// Sortie du menu pour `mode` (`None` : pas de GOP), ou la raison du menu
 /// texte. Un tampon d'image qui ne contient pas son mode n'est jamais
 /// écrit : `Blt` le remplace.
@@ -303,6 +327,40 @@ mod tests {
             }
         }
         assert_eq!(count, 8);
+    }
+
+    /// Les lignes gardées tiennent toujours dans le tampon annoncé.
+    #[test]
+    fn a_mode_is_cut_to_the_rows_its_framebuffer_holds() {
+        let padded = |stride, framebuffer_bytes| {
+            fit_rows(Mode {
+                stride,
+                framebuffer_bytes,
+                ..mode(1920, 1200, PixelKind::Bgr)
+            })
+        };
+        let whole = 1920 * 1200 * 4;
+        assert_eq!(padded(1920, whole).height, 1200);
+        assert_eq!(padded(2048, whole).height, 1125);
+        // Un huitième au plus ; au-delà, le mode n'est pas utilisable.
+        assert_eq!(padded(1920, 1920 * 1050 * 4).height, 1050);
+        let short = padded(1920, 1920 * 1050 * 4 - 4);
+        assert_eq!(short.height, 1200);
+        assert!(!framebuffer_fits(&short));
+        // Valeurs hostiles : rendues telles quelles, jamais acceptées.
+        for (stride, bytes) in [(0, usize::MAX), (usize::MAX, usize::MAX), (1919, whole)] {
+            let hostile = padded(stride, bytes);
+            assert_eq!(hostile.height, 1200);
+            assert!(kernel_screen(&hostile).is_err());
+        }
+        let empty = Mode {
+            width: 0,
+            height: 0,
+            stride: 0,
+            kind: PixelKind::Bgr,
+            framebuffer_bytes: 0,
+        };
+        assert_eq!(fit_rows(empty), empty);
     }
 
     const fn mode(width: usize, height: usize, kind: PixelKind) -> Mode {

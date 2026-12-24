@@ -31,17 +31,17 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::fmt::{self, Write};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use crate::console::{self, Text};
 use crate::heap;
 use crate::trace::trace;
 use galet_bootmenu::{Event, RawKey};
 use galet_gfx::{
-    Action, Candidate, GfxMenu, GopFormat, Head, Kept, Larger, MAX_MODES, Mode, Output, PixelKind,
-    Rect, ScreenNote, Sizes, Survey, TextReason, Theme, Why, arena_bytes, choose_output,
-    edid_native, keeps_firmware_mode, kernel_screen, mode_key, pick_head, step_mode, survey,
-    survey_unbound,
+    Action, Answer, Attempt, Candidate, Entry, Fate, GfxMenu, Gop, GopFormat, Head, Held, Kept,
+    Larger, MAX_MODES, Mode, Output, PixelKind, Rect, ScreenNote, Sizes, Survey, TextReason, Theme,
+    Told, Why, arena_bytes, choose, choose_output, edid_native, fit_rows, hold, kernel_screen,
+    mode_key, pick_head, step_mode,
 };
 use uefi::boot::{self, ScopedProtocol, SearchType};
 use uefi::proto::ProtocolPointer;
@@ -50,7 +50,9 @@ use uefi::proto::console::gop::{
 };
 use uefi::proto::device_path::DevicePath;
 use uefi::{Handle, Identify, Status};
-use uefi_raw::protocol::console::{GraphicsOutputModeInformation, GraphicsPixelFormat};
+use uefi_raw::protocol::console::{
+    GraphicsOutputModeInformation, GraphicsOutputProtocol, GraphicsPixelFormat,
+};
 
 /// Thème choisi à la construction.
 const THEME: Theme = if cfg!(feature = "theme-light") {

@@ -261,24 +261,6 @@ pub fn survey_unbound(
     seen
 }
 
-/// Vrai si le mode courant du micrologiciel `current` doit rester : le
-/// noyau sait y écrire (mode direct de 32 bits d'au moins [`MIN_WIDTH`] ×
-/// [`MIN_HEIGHT`]) et il est plus grand que le mode retenu `pick`, qui
-/// n'est pas le mode natif de la dalle. Un micrologiciel pose souvent le
-/// mode natif de lui-même, même au-delà de ce que le chargeur choisit :
-/// le chargeur ne réduit jamais l'écran.
-#[must_use]
-pub fn keeps_firmware_mode(current: Candidate, pick: Option<Pick>) -> bool {
-    let direct = matches!(current.kind, PixelKind::Rgb | PixelKind::Bgr);
-    let large_enough = current.width >= MIN_WIDTH && current.height >= MIN_HEIGHT;
-    let area = current.width.saturating_mul(current.height);
-    direct
-        && large_enough
-        && pick.is_some_and(|pick| {
-            pick.why != Why::Panel && area > pick.width.saturating_mul(pick.height)
-        })
-}
-
 /// Les tailles offertes par `modes`, chacune une fois, dans l'ordre du
 /// GOP : `640x480 800x600 1920x1200`. Un mode sans tampon d'image ou aux
 /// pixels à masques porte sa raison (`1024x768(blt only)`). Les
@@ -1022,65 +1004,6 @@ mod tests {
         // Le plafond vaut toujours.
         let seen = survey_unbound([bgr(5120, 3200), bgr(1280, 800)], Some((5120, 3200)));
         assert_eq!(seen.pick.map(|p| (p.rank, p.why)), Some((1, Why::Largest)));
-    }
-
-    #[test]
-    fn the_firmware_mode_is_never_reduced() {
-        let pick = |width, height, why| {
-            Some(Pick {
-                rank: 1,
-                width,
-                height,
-                why,
-            })
-        };
-        // Dalle au-delà du plafond, déjà à son mode natif : on n'y touche pas.
-        assert!(keeps_firmware_mode(
-            bgr(5120, 3200),
-            pick(800, 600, Why::Largest)
-        ));
-        assert!(keeps_firmware_mode(
-            bgr(5120, 3200),
-            pick(1920, 1200, Why::Fitting)
-        ));
-        assert!(keeps_firmware_mode(
-            of(PixelKind::Rgb, 1920, 1080),
-            pick(1024, 768, Why::Largest)
-        ));
-        // Plus petit ou égal : le mode retenu est posé.
-        assert!(!keeps_firmware_mode(
-            bgr(800, 600),
-            pick(1920, 1200, Why::Largest)
-        ));
-        assert!(!keeps_firmware_mode(
-            bgr(1920, 1200),
-            pick(1920, 1200, Why::Largest)
-        ));
-        // Le mode natif de la dalle passe avant un mode courant plus grand.
-        assert!(!keeps_firmware_mode(
-            bgr(2560, 1600),
-            pick(1920, 1200, Why::Panel)
-        ));
-        // Un mode où le noyau ne sait pas écrire n'est pas gardé pour sa taille.
-        assert!(!keeps_firmware_mode(
-            of(PixelKind::BltOnly, 5120, 3200),
-            pick(800, 600, Why::Largest)
-        ));
-        assert!(!keeps_firmware_mode(
-            of(PixelKind::BitMask, 5120, 3200),
-            pick(800, 600, Why::Largest)
-        ));
-        assert!(!keeps_firmware_mode(
-            bgr(usize::MAX, 399),
-            pick(800, 600, Why::Largest)
-        ));
-        // Rien de retenu : rien à comparer.
-        assert!(!keeps_firmware_mode(bgr(5120, 3200), None));
-        // Tailles hostiles : pas de débordement.
-        assert!(keeps_firmware_mode(
-            bgr(usize::MAX, usize::MAX),
-            pick(800, 600, Why::Largest)
-        ));
     }
 
     #[test]

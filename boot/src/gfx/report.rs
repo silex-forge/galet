@@ -122,28 +122,35 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
             largest.0, largest.1
         ));
     }
-    let mut mode = Text::<400>::new();
+    let mut mode = Text::<560>::new();
     let asks = ASK_COUNT.load(Ordering::Relaxed);
     if asks == 0 {
         let _ = write!(mode, "none asked");
     }
-    for (index, [width, height, status]) in ASKS.iter().take(asks).enumerate() {
-        let (width, height) = (
-            width.load(Ordering::Relaxed),
-            height.load(Ordering::Relaxed),
-        );
+    for index in 0..asks.min(TOLD_ASKS) {
+        let Some((width, height, answer)) = asked(index) else {
+            continue;
+        };
         if index > 0 {
             let _ = write!(mode, "; ");
         }
-        let _ = match status.load(Ordering::Relaxed) {
-            ALREADY_SET => write!(
+        // Les premières demandes, puis la dernière.
+        if index == TOLD_ASKS - 1 && asks > TOLD_ASKS {
+            let _ = write!(mode, "{} others failed; ", asks - TOLD_ASKS);
+        }
+        let _ = write!(mode, "asked {width}x{height}, ");
+        let _ = match answer {
+            Answer::Already => write!(mode, "already set, SetMode not called"),
+            Answer::Set => write!(mode, "SetMode ok"),
+            Answer::Clipped(rows) => {
+                write!(mode, "SetMode ok, framebuffer holds only {rows} rows")
+            }
+            Answer::Refused(status) => write!(mode, "SetMode refused (status {status:#x})"),
+            Answer::NoEffect => write!(mode, "SetMode ok but nothing changed"),
+            Answer::NoBuffer => write!(mode, "SetMode ok but no framebuffer"),
+            Answer::TooSmall { announced, needed } => write!(
                 mode,
-                "asked {width}x{height}, already set, SetMode not called"
-            ),
-            0 => write!(mode, "asked {width}x{height}, SetMode ok"),
-            status => write!(
-                mode,
-                "asked {width}x{height}, SetMode refused (status {status:#x})"
+                "SetMode ok but framebuffer of {announced} bytes for {needed}"
             ),
         };
     }
@@ -158,6 +165,27 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
         let _ = write!(mode, ", firmware started in {}x{}", firmware.0, firmware.1);
     }
     emit(format_args!("boot: mode: {}", mode.as_str()));
+    if full
+        && firmware != (0, 0)
+        && let Some(now) = now
+        && let Some(info) = current.and_then(inspect)
+    {
+        let told = Text::<SIZES_BYTES>::of(format_args!(
+            "{}",
+            Told {
+                start: firmware,
+                number: FIRMWARE_NUMBER.load(Ordering::Relaxed),
+                count: FIRMWARE_COUNT.load(Ordering::Relaxed),
+                listed: FIRMWARE_LISTED.load(Ordering::Relaxed),
+                now,
+                held: held(),
+                modes: info.modes.as_slice(),
+                panel: info.panel.bound(),
+                fate,
+            }
+        ));
+        emit(format_args!("boot: choix: {}", told.as_str()));
+    }
     match menu_text() {
         Some(reason) => emit(format_args!("boot: menu: text ({})", reason.as_str())),
         None => emit(format_args!("boot: menu: graphical")),

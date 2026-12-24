@@ -1,4 +1,4 @@
-# Manuel de Galet (0.11.0)
+# Manuel de Galet (0.11.1)
 
 Galet est le chargeur de démarrage UEFI de Silex. Ce manuel a trois
 parties : l'utilisateur (le menu), l'administrateur (installer,
@@ -44,7 +44,8 @@ Autour du menu, Galet écrit en haut son nom (« Galet · Amorceur ») et
 sa version, en bas le mode d'écran et sa raison (« Écran : 2560 × 1600 —
 mode natif de la dalle », « plus grand mode offert par le
 micrologiciel », « mode du micrologiciel, gardé : rien de plus grand
-n'est offert »…), puis l'aide des touches, visible dès le compte à
+n'est offert », « mode du micrologiciel : il n'annonce pas de tampon
+assez grand pour les autres »…), puis l'aide des touches, visible dès le compte à
 rebours. La version est celle à donner dans un rapport.
 
 La première touche arrête le compte à rebours et remplace sa ligne par
@@ -197,10 +198,25 @@ ce qui s'affiche ensuite vient du noyau.
   <L>x<H>, firmware started in <L>x<H>`** : le mode demandé au
   micrologiciel, sa réponse (le code UEFI d'un refus), le mode où
   l'écran se trouve, et celui où le micrologiciel l'avait mis ; après un
-  refus, la demande suivante est sur la même ligne (`; asked …`, quatre
-  au plus) ; `already set,
-  SetMode not called` si c'était déjà le sien, `none asked` si rien n'a
-  été demandé.
+  refus, la demande suivante est sur la même ligne (`; asked …` : les
+  trois premières et la dernière, `<n> others failed` entre elles) ;
+  `already set, SetMode not called` si c'était déjà le sien, `none asked`
+  si rien n'a été demandé. Un mode accepté peut quand même être écarté :
+  `SetMode ok but nothing changed`, `SetMode ok but no framebuffer`,
+  `SetMode ok but framebuffer of <n> bytes for <m>` (tampon annoncé,
+  tampon nécessaire) ; `SetMode ok, framebuffer holds only <n> rows` : le
+  mode est gardé, le bas de l'écran reste noir.
+- **`boot: choix: <n> modes, au depart <L>x<H> (no <k>), pris <L>x<H> ;
+  <raison> : <L>x<H> … ; pas plus grands : <n>`** (en diagnostic, sans
+  accents) : le mode à l'arrivée de Galet et son numéro, le nombre de
+  modes, le mode pris, puis les autres par raison (`SetMode refuse`,
+  `SetMode sans effet`, `sans tampon`, `tampon trop court`, `plus grands
+  que la dalle`, `au-dela de 3840x2400`, `sans tampon direct`, `pixels
+  inconnus`, `trop etroits`, `non essayes` : le mode pris passait avant ;
+  six tailles au plus par raison). `decrit autrement dans la liste` ou
+  `hors liste` après le numéro : le micrologiciel ne décrit pas son
+  propre mode comme dans sa liste ; `change par le micrologiciel, remis`
+  (ou `non repris`) : il a défait le mode avant le démarrage de Silex.
 - **`boot: menu: graphical`** ou **`boot: menu: text (<raison>)`** : le
   menu montré, et pourquoi il était en texte (`console` : Échap).
 - **En démarrage de diagnostic**, ces lignes restent à l'écran : `boot:
@@ -250,7 +266,7 @@ ce qui s'affiche ensuite vient du noyau.
   supprimer n'est jamais réécrit par-dessus (sa fin survivrait) :
   `dmesg.old` reste celui d'avant, `dmesg.log` aussi (`cannot create the
   file`), et une copie `dmesg.old` dont l'écriture échoue est supprimée.
-- **Taille** : 301 056 octets en 0.11.0 (300 032 en 0.10.0, 296 960 en
+- **Taille** : 304 640 octets en 0.11.1 (301 056 en 0.11.0, 300 032 en 0.10.0, 296 960 en
   0.9.0, 294 912 en 0.8.2, 294 400 en 0.8.1, 267 776 en 0.5.0, 256 000 en
   0.4.2, 254 464 en 0.4.1, 253 440 en 0.4.0, 245 760 en 0.3.1, 222 208 en 0.3.0, 212 992 en
   0.2.0 ; les deux
@@ -292,7 +308,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.11.0 | GRUB 2 |
+| | Galet 0.11.1 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -309,7 +325,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 59 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 60 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
@@ -382,6 +398,7 @@ démarrage de diagnostic, pause), `mode-step` et `mode-step-refused`
 poignées GOP),
 `gfx-default` (plus grand mode de la liste d'OVMF, échelle 2),
 `mode-small-list` (autre liste : VGA à 8 Mio de mémoire vidéo),
+`mode-1360` (4 Mio : 1 360 × 768),
 `mode-edid` (`selftest-edid`), `mode-refused`
 (`selftest-setmode-refused`), `mode-refused-escape` (refus puis Échap :
 la raison du refus reste), `mode-refused-chainload` (refus puis autre
@@ -417,10 +434,15 @@ doit avoir ses deux phrases (l'essai `every_trouble_says_what_happens_and_what_t
 ### Choix du mode d'écran
 
 `galet_gfx::survey` (dalle de la sortie : elle borne), `survey_unbound`
-(dalle lue ailleurs : un indice), `keeps_firmware_mode` (le mode du
-micrologiciel n'est jamais réduit), `pick_head` (quelle sortie),
-`Sizes` et `Larger` (lignes du rapport). `boot/src/gfx.rs` :
-`choose_mode` essaie jusqu'à `TRIES` modes si `SetMode` refuse, et
+(dalle lue ailleurs : un indice), `pick_head` (quelle sortie),
+`Sizes` et `Larger` (lignes du rapport). La pose est dans
+`lib/gfx/src/choose.rs`, derrière le trait `Gop` : `choose` (essaie tous
+les modes meilleurs que celui du départ, ne réduit jamais l'écran),
+`apply` (juge ce que `SetMode` a vraiment fait), `Entry` (revenir au mode
+du départ, par son numéro), `hold` (relire avant Silex), `Told` (ligne
+`boot: choix:`) ; `fit_rows` borne un mode à son tampon. Les essais y
+branchent un micrologiciel simulé (`Fake`) : tout nouveau défaut de
+matériel s'y ajoute d'abord. `boot/src/gfx/` branche le vrai GOP, et
 `report` écrit les lignes `boot: gop` et `boot: mode`. Les plafonds
 sont `MAX_WIDTH` × `MAX_HEIGHT` (3 840 × 2 400).
 

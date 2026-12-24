@@ -80,7 +80,11 @@ impl Modes {
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = Candidate> + Clone + '_ {
-        self.list.iter().take(self.len).copied()
+        self.as_slice().iter().copied()
+    }
+
+    pub(super) fn as_slice(&self) -> &[Candidate] {
+        self.list.get(..self.len).unwrap_or_default()
     }
 }
 
@@ -138,14 +142,13 @@ impl Panel {
         self.native.filter(|_| !self.borrowed)
     }
 
-    /// Relevé de `modes` pour cette dalle : bornés par elle si elle est
-    /// celle de la poignée ; sinon elle n'est qu'un indice (son mode natif
-    /// est pris s'il est offert, rien n'est écarté pour elle).
-    pub(super) fn survey(&self, modes: impl Iterator<Item = Candidate>) -> Survey {
-        if self.borrowed {
-            survey_unbound(modes, self.native)
-        } else {
-            survey(modes, self.native)
+    /// Ce qu'elle dit au choix : elle le borne si elle est celle de la
+    /// poignée ; sinon elle n'est qu'un indice (son mode natif est pris
+    /// s'il est offert, rien n'est écarté pour elle).
+    pub(super) const fn hint(&self) -> galet_gfx::Panel {
+        galet_gfx::Panel {
+            native: self.native,
+            bounds: !self.borrowed,
         }
     }
 }
@@ -218,7 +221,7 @@ pub(super) fn inspect(handle: Handle) -> Option<HeadInfo> {
     let (width, height, ..) = describe(&gop.current_mode_info());
     let modes = Modes::of(&gop);
     let panel = panel_of(handle);
-    let survey = panel.survey(modes.iter());
+    let survey = panel.hint().survey(modes.iter());
     Some(HeadInfo {
         physical: open::<DevicePath>(handle).is_some(),
         panel,
@@ -270,6 +273,37 @@ pub(super) fn raw_info(info: &gop::ModeInfo) -> &GraphicsOutputModeInformation {
     unsafe { &*ptr::from_ref(info).cast::<GraphicsOutputModeInformation>() }
 }
 
+/// Nombre de modes et numéro du mode courant annoncés par le GOP
+/// (`Mode->MaxMode`, `Mode->Mode`), que la crate `uefi` ne donne pas.
+pub(super) fn mode_numbers(gop: &GraphicsOutput) -> (u32, u32) {
+    // SAFETY: `GraphicsOutput` (crate `uefi` 0.42) est `repr(transparent)`
+    // sur `GraphicsOutputProtocol` (`uefi_raw` 0.18, la même que la sienne) ;
+    // la référence rendue ne dépasse pas l'emprunt de `gop`.
+    let raw = unsafe { &*ptr::from_ref(gop).cast::<GraphicsOutputProtocol>() };
+    if raw.mode.is_null() {
+        return (0, 0);
+    }
+    // SAFETY: `Mode`, non nul (vérifié), est tenu valide par le
+    // micrologiciel tant que le protocole existe ; ses champs sont des
+    // entiers et des pointeurs, seuls deux entiers sont lus.
+    let mode = unsafe { &*raw.mode };
+    (mode.max_mode, mode.mode)
+}
+
+/// `SetMode` par numéro ; le code UEFI d'un refus.
+pub(super) fn set_mode_number(gop: &mut GraphicsOutput, number: u32) -> Result<(), usize> {
+    let raw = ptr::from_mut(gop).cast::<GraphicsOutputProtocol>();
+    // SAFETY: même disposition que ci-dessus ; `raw` vient d'une référence
+    // exclusive, le protocole est ouvert ; `SetMode` accepte tout numéro et
+    // refuse ceux qui n'existent pas.
+    let status = unsafe { ((*raw).set_mode)(raw, number) };
+    if status == Status::SUCCESS {
+        Ok(())
+    } else {
+        Err(status.0)
+    }
+}
+
 /// Largeur, hauteur, pas et format d'un mode. Un mode `PixelBitMask` aux
 /// masques d'un format direct est ce format ; un format inconnu est pris
 /// pour `PixelBltOnly` (aucun tampon d'image n'est demandé).
@@ -305,11 +339,18 @@ pub(super) fn framebuffer(gop: &mut GraphicsOutput) -> (*mut u8, usize) {
     (base, framebuffer.size())
 }
 
-/// Mode courant du GOP et adresse de son tampon d'image (0 : aucun). Le
+/// Mode courant du GOP, borné à ce que son tampon d'image contient
+/// (`galet_gfx::fit_rows`), et adresse de ce tampon (0 : aucun).
+pub(super) fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
+    let (mode, addr) = announced_mode(gop);
+    (fit_rows(mode), addr)
+}
+
+/// Mode courant annoncé et adresse de son tampon d'image (0 : aucun). Le
 /// tampon d'un mode `PixelBltOnly` n'est jamais demandé : `frame_buffer`
 /// de la crate `uefi` paniquerait. Un tampon nul ou non aligné sur 4 octets
 /// fait du mode un mode `PixelBltOnly`.
-pub(super) fn mode_of(gop: &mut GraphicsOutput) -> (Mode, u64) {
+pub(super) fn announced_mode(gop: &mut GraphicsOutput) -> (Mode, u64) {
     let (width, height, stride, kind) = describe(&gop.current_mode_info());
     let kind = if cfg!(feature = "selftest-gfx-blt") {
         PixelKind::BltOnly

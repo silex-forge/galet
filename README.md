@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.11.0 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.11.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -31,7 +31,7 @@ même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
 même palette (schéma Galet, accent bleu-vert), **le logo de Silex** en
 regard de son entrée et une icône d'écran devant chaque autre système —
 mis en page et rastérisés par le même code que les applications. Tout
-cela tient dans un binaire de **301 056 octets** en 0.11.0 (plafond de
+cela tient dans un binaire de **304 640 octets** en 0.11.1 (plafond de
 320 Kio vérifié à chaque commit : 26 624 octets de marge ; 267 776 en
 0.5.0). Le menu apparaît en
 **12 à 26 ms** après l'entrée du chargeur sous QEMU avec KVM, scénarios
@@ -132,9 +132,16 @@ lignes du démarrage et le noyau suivent ce mode.
 **Galet ne réduit jamais l'écran.** Si le micrologiciel a déjà posé un
 mode plus grand que celui que Galet retiendrait (une dalle au-delà de
 3 840 × 2 400, par exemple), ce mode reste. Si `SetMode` refuse le mode
-retenu, ou si ce mode n'a pas de tampon d'image où écrire, Galet essaie
-le meilleur des modes restants (quatre essais), puis garde ou remet le
-mode du micrologiciel. Quand rien au-delà de 1 024 × 768 n'est offert,
+retenu, l'accepte sans rien changer, ou si ce mode n'a pas de tampon
+d'image où écrire, Galet essaie le meilleur des modes restants, jusqu'au
+dernier qui vaut mieux que celui du micrologiciel, puis garde ou remet
+celui-ci (retrouvé par le numéro que le protocole donne : il n'a pas
+besoin d'être décrit à l'identique dans la liste). Rien n'est écrit
+au-delà du tampon annoncé : s'il lui manque un huitième des lignes au
+plus, le mode est gardé, borné aux lignes qui tiennent (le bas de l'écran
+reste noir) ; au-delà, le mode est écarté. Juste avant de démarrer Silex,
+le mode est relu, et posé une seconde fois si le micrologiciel en a
+changé. Quand rien au-delà de 1 024 × 768 n'est offert,
 Galet n'y peut rien et le dit (`boot: gop: nothing above … is offered:
 look at the firmware setup (CSM or legacy boot off)`) : c'est le réglage
 du micrologiciel qu'il faut regarder.
@@ -144,7 +151,9 @@ offrait, ce qui a été écarté et pourquoi, l'EDID lu, le mode demandé et
 la réponse de `SetMode` (le détail est dans le manuel, « Lire l'écran »).
 Dans l'entrée **« Silex — diagnostic »**, ces lignes portent sur toutes
 les sorties graphiques, donnent pour chacune **toutes les tailles
-offertes** (`boot: gop #k: sizes: …`), partent du haut d'un écran vidé
+offertes** (`boot: gop #k: sizes: …`), résument le choix en français
+(`boot: choix: …` : mode du départ, nombre de modes, mode pris, raison de
+chaque mode écarté), partent du haut d'un écran vidé
 et restent à l'écran jusqu'à une touche (trente secondes au plus) :
 c'est l'écran à photographier quand la résolution n'est pas celle de la
 dalle, et une seule photo doit suffire à dire pourquoi.
@@ -394,7 +403,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.11.0 | GRUB 2 |
+| | Galet 0.11.1 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -411,7 +420,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 59 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 60 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
@@ -556,7 +565,7 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock`, ce README (ligne d'état, tableau Galet / GRUB, « Limites connues ») et le manuel (titre, même tableau) |
 
-`cargo xtask test` lance 59 scénarios QEMU (60 scénarios en tout, dont
+`cargo xtask test` lance 60 scénarios QEMU (61 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
 37 variantes compilées du chargeur et de testos.
 
@@ -580,18 +589,19 @@ texte vient sans compte à rebours, console effacée), `gfx-return-mode`
 (testos `register-return-mode` pose un autre mode puis revient : le mode
 du micrologiciel retenu reste celui d'avant le lancement).
 
-**Mode d'écran** (onze scénarios, et ceux du menu graphique) : sous
+**Mode d'écran** (douze scénarios, et ceux du menu graphique) : sous
 QEMU, OVMF offre une liste de modes qui dépend de la mémoire vidéo de la
 carte et ne donne pas d'EDID. `gfx-default` exige le plus grand mode de la liste
 (`boot: screen: 2560x1600 … largest mode offered (no EDID), firmware had
 …`), menu à l'échelle 2 comparé au pixel près ; `mode-small-list` donne
 une autre liste (8 Mio de mémoire vidéo : rien au-delà de 1 920 × 1 080,
-qui est pris, menu à l'échelle 1) ; `mode-edid` (`selftest-edid` : une
+qui est pris, menu à l'échelle 1) ; `mode-1360` une troisième (4 Mio :
+1 360 × 768 est le plus grand) ; `mode-edid` (`selftest-edid` : une
 dalle de 1 024 × 768 annoncée par un EDID que le chargeur de test porte
 en lui) exige le mode natif de la dalle, ni celui d'OVMF ni le plus
 grand ; `mode-refused` (`selftest-setmode-refused`) exige le mode du
 micrologiciel gardé, menu graphique compris, la raison dite et le code
-UEFI du refus sur la ligne `boot: mode`, après quatre modes essayés ;
+UEFI du refus sur la ligne `boot: mode`, après tous les modes meilleurs essayés ;
 `mode-refused-escape` (même refus, puis Échap : la ligne de l'écran
 garde la raison du refus, pas « text menu, safe mode ») ;
 `mode-refused-chainload` (même refus, puis l'autre système lancé du
@@ -607,7 +617,8 @@ setup (CSM or legacy boot off)` ; `mode-report` choisit « Silex —
 diagnostic » dans le menu graphique et exige le rapport de l'écran (les
 deux poignées GOP d'OVMF, la carte et sa console sans chemin de
 périphérique, leurs modes, toutes les tailles offertes, l'EDID absent, le
-mode demandé, `SetMode ok`, le mode qu'avait le micrologiciel) puis la
+mode demandé, `SetMode ok`, le mode qu'avait le micrologiciel, la ligne
+`boot: choix:`) puis la
 pause, rompue par une touche ; `mode-step`
 (→, →, ←, →, Entrée : l'écran passe par 1 280 × 800 et 640 × 480, Silex
 démarre en 640 × 480, `mode chosen by hand in the menu`) ;
@@ -716,7 +727,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.11.0)
+## Limites connues (0.11.1)
 
 - **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
   essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y
@@ -813,7 +824,14 @@ suite et Silex démarre.
   plus grand mode offert n'est pas forcément celui de la dalle. Un écran
   noir ou illisible se rattrape par Échap (mode sûr), à l'aveugle.
 - **800 × 600 sur un portable du commerce, avec la 0.5.0 comme avec la
-  0.6.0 : cause toujours non établie.** La 0.8.0 pare les causes que le
+  0.6.0, revu avec la 0.11.0 : cause non établie sur la machine.** La
+  0.11.1 corrige quatre chemins du code qui y mènent, reproduits à l'hôte
+  sur un micrologiciel simulé (mode courant décrit autrement que dans la
+  liste, tampon annoncé sans le bord des lignes, `SetMode` accepté sans
+  effet, petit mode aux proportions de la dalle préféré à un grand) et
+  essaie tous les modes au lieu de quatre ; un micrologiciel qui annonce
+  toujours le tampon de son premier mode garde celui-ci, et la ligne le
+  dit : Galet n'écrit jamais hors du tampon annoncé. La 0.8.0 pare les causes que le
   banc ne couvrait pas — plafond relevé à 3 840 × 2 400, mode du
   micrologiciel jamais réduit, autre mode essayé après un refus de
   `SetMode`, EDID d'une autre sortie qui ne borne plus rien — et dit

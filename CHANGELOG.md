@@ -6,6 +6,21 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.11.1 — 2026-12-24 · « La résolution de la dalle, pas 800 × 600 »
+
+Un seul défaut : sur un ordinateur portable à dalle de 1 920 × 1 200, l'écran restait en 800 × 600 alors que le micrologiciel sait afficher plus grand. La pose du mode passe dans `galet-gfx` (`choose.rs`), derrière un petit trait `Gop` qu'un micrologiciel simulé remplit à l'hôte ; les décisions de la 0.11.0, portées telles quelles derrière ce trait, y échouent à neuf essais.
+
+- **Mode courant décrit autrement que dans la liste** : Galet le cherchait par comparaison (taille, pas, format) et n'essayait plus rien s'il ne le trouvait pas. Son numéro est lu dans le protocole (`Mode->Mode`) et ne sert qu'à y revenir ; le choix, et les flèches du menu, n'en dépendent plus.
+- **Tampon annoncé trop petit** : s'il manque un huitième des lignes au plus (taille comptée sans le bord d'un pas plus large), le mode est gardé, borné aux lignes entières qui tiennent ; sinon il est écarté et le suivant essayé. Jamais rien d'écrit au-delà de `FrameBufferSize` : un micrologiciel qui annonce toujours la taille de son premier mode garde donc celui-ci, et les lignes du diagnostic donnent les deux tailles.
+- **Petit mode aux proportions de la dalle** : sans mode natif offert, un 640 × 400 passait devant un 1 920 × 1 080, puis était jugé plus petit que le mode en place, qui restait. Les modes plus petits que celui en place sont écartés avant le choix.
+- **`SetMode` accepté sans effet** : ce n'est plus un succès, le mode suivant est essayé.
+- **Tous les modes meilleurs que celui en place sont essayés**, au lieu de quatre.
+- **Mode défait avant Silex** : relu juste avant la transmission, posé une seconde fois au besoin.
+- **Diagnostic** : ligne `boot: choix:` (mode du départ et son numéro, nombre de modes, mode pris, raison de chaque mode écarté) ; `boot: mode:` dit aussi un mode accepté puis écarté, tailles du tampon comprises ; la ligne « Écran : … » distingue l'absence de mode utilisable et le tampon trop petit.
+- **Banc** : scénario `mode-1360` (4 Mio de mémoire vidéo : 1 360 × 768), `mode-report` exige la ligne `boot: choix:` ; 61 scénarios, 60 lancés par `cargo xtask test`, 37 variantes compilées.
+- **Taille de `BOOTX64.EFI`** : 301 056 octets avant, 304 640 après (plafond 327 680, marge 23 040).
+- **Non prouvé** : laquelle de ces causes joue sur la machine, et donc que l'écran y passe en 1 920 × 1 200. Les défauts de micrologiciel ne sont reproduits qu'à l'hôte : OVMF n'en a aucun.
+
 ## 0.11.0 — 2026-12-23 · « CI, xtask, découpage, documentation : le lot 4 de l'audit »
 
 Dernier des quatre lots de l'audit de la 0.8.1.
