@@ -21,7 +21,9 @@ mod report;
 mod state;
 
 use choice::*;
-pub use choice::{current_mode, keep_mode_for_silex, restore_firmware_mode};
+pub use choice::{
+    current_mode, hold_screen, keep_mode_for_silex, restore_firmware_mode, selftest_screen_taken,
+};
 use heads::*;
 pub use report::report;
 pub use state::screen_choice;
@@ -39,9 +41,10 @@ use crate::trace::trace;
 use galet_bootmenu::{Event, RawKey};
 use galet_gfx::{
     Action, Answer, Attempt, Candidate, Entry, Fate, GfxMenu, Gop, GopFormat, Head, Held, Kept,
-    Larger, MAX_MODES, Mode, Modes, Output, PixelKind, Rect, ScreenNote, Sizes, Survey, TextReason,
-    Theme, Told, Why, arena_bytes, buffer_usable, choose, choose_output, edid_native, fit_rows,
-    framebuffer_fits, hold, kernel_screen, mode_key, pick_head, step_mode,
+    Larger, Lines, MAX_MODES, Mode, Modes, Output, PixelKind, Rect, ScreenNote, Sizes, Survey,
+    TextReason, Theme, Told, Why, arena_bytes, buffer_usable, choose, choose_output, edid_native,
+    fit_rows, framebuffer_fits, hold, kernel_screen, lines_after, mode_key, pick_head,
+    screen_reachable, step_mode,
 };
 use uefi::boot::{self, ScopedProtocol, SearchType};
 use uefi::proto::ProtocolPointer;
@@ -260,14 +263,8 @@ fn session(
         blt,
         frames: 0,
     };
-    // Ni curseur clignotant ni touche frappée avant le menu (dans le mode
-    // de Galet, le curseur est déjà éteint : la console du micrologiciel
-    // n'y est plus appelée).
-    if !OWN_MODE.load(Ordering::Relaxed) {
-        console::with_out(|out| {
-            let _ = out.enable_cursor(false);
-        });
-    }
+    // Aucune touche frappée avant le menu ; le curseur est éteint depuis le
+    // choix du mode, et la console du micrologiciel n'est plus appelée.
     crate::menu::discard_pending_keys();
     let start = crate::handoff::read_tsc();
     if screen.draw(&mut menu).is_err() {

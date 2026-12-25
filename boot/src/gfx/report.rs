@@ -145,7 +145,11 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
         }
         let _ = write!(mode, "asked {width}x{height}, ");
         let _ = match answer {
-            Answer::Already => write!(mode, "already set, SetMode not called"),
+            // Vrai au moment du choix ; plus forcément maintenant.
+            Answer::Already if shape_now() == Some((width, height)) => {
+                write!(mode, "already set, SetMode not called")
+            }
+            Answer::Already => write!(mode, "was set at the time, SetMode not called"),
             Answer::Set => write!(mode, "SetMode ok"),
             Answer::Clipped(rows) => {
                 write!(mode, "SetMode ok, framebuffer holds only {rows} rows")
@@ -163,6 +167,21 @@ pub fn report(full: bool, mut emit: impl FnMut(fmt::Arguments<'_>)) {
     if let Some((width, height)) = now {
         let _ = write!(mode, ", now {width}x{height}");
     }
+    // Qui a défait le mode du menu, quand Galet peut le savoir.
+    let lent = (
+        LENT_WIDTH.load(Ordering::Relaxed),
+        LENT_HEIGHT.load(Ordering::Relaxed),
+    );
+    let _ = match held() {
+        Some(Held::SetAgain) => write!(mode, " (undone by the firmware, set again)"),
+        Some(Held::Lost) => write!(mode, " (chosen mode undone by the firmware)"),
+        None if lent != (0, 0) && shape_now().is_some_and(|now| now != lent) => write!(
+            mode,
+            " (was {}x{} before the firmware text console wrote)",
+            lent.0, lent.1
+        ),
+        Some(Held::Kept) | None => Ok(()),
+    };
     let firmware = (
         FIRMWARE_WIDTH.load(Ordering::Relaxed),
         FIRMWARE_HEIGHT.load(Ordering::Relaxed),

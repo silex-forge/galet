@@ -341,7 +341,7 @@ pub(super) fn mode_of(gop: &GraphicsOutput) -> (Mode, u64) {
 
 /// Mode courant annoncé et adresse de son tampon d'image (`FrameBufferBase`,
 /// `FrameBufferSize` ; 0 : aucun). Un tampon que rien ne peut écrire
-/// (`galet_gfx::buffer_usable`) fait du mode un mode `PixelBltOnly` : menu
+/// (`galet_gfx::buffer_usable`, `screen_reachable`) fait du mode un mode `PixelBltOnly` : menu
 /// par `Blt`, aucun écran pour le noyau, et le choix passe au mode suivant.
 /// Avec `selftest-framebuffer-null`, une adresse nulle, comme l'annoncerait
 /// un micrologiciel défaillant.
@@ -353,7 +353,18 @@ pub(super) fn announced_mode(gop: &GraphicsOutput) -> (Mode, u64) {
     let none = kind == PixelKind::BltOnly
         || cfg!(feature = "selftest-gfx-blt")
         || cfg!(feature = "selftest-framebuffer-null")
-        || !buffer_usable(base, bytes);
+        || !buffer_usable(base, bytes)
+        || !screen_reachable(
+            &Mode {
+                width,
+                height,
+                stride,
+                kind,
+                framebuffer_bytes: bytes,
+            },
+            base,
+            crate::handoff::physical_address_bits(),
+        );
     let (kind, framebuffer_bytes, addr) = if none {
         (PixelKind::BltOnly, 0, 0)
     } else {

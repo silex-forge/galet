@@ -505,7 +505,7 @@ fn listed_scenarios() -> Vec<Scenario> {
                 contains(MENU_TITLE),
                 // Silex est nommé par la version de son noyau.
                 Expect::AtLeast {
-                    text: "> 1. Silex ",
+                    text: "> 1. Silex (noyau ",
                     min: 0,
                 },
                 contains(&TESTOS_ENTRY),
@@ -866,6 +866,9 @@ fn listed_scenarios() -> Vec<Scenario> {
         mode_small_list(),
         mode_1360(),
         mode_edid(),
+        mode_console(),
+        mode_console_diagnostic(),
+        mode_console_escape(),
         mode_refused(),
         mode_refused_escape(),
         mode_refused_chainload(),
@@ -1329,6 +1332,7 @@ fn gfx_framebuffer_null() -> Scenario {
         ],
         forbids: vec![
             MENU_TITLE,
+            CONSOLE_RESET,
             "gfx: arena KEPT",
             "gfx: arena short",
             "gfx: text menu",
@@ -1428,6 +1432,106 @@ fn mode_edid() -> Scenario {
         contains(": larger modes skipped: 2048x2048 over the panel, 2560x1600 over the panel, "),
     );
     scenario
+}
+
+/// Trace du banc : la console texte a remis son mode.
+const CONSOLE_TOOK_THE_SCREEN: &str = "gfx: screen taken by the text console";
+/// Trace du banc : la console texte du micrologiciel a été réinitialisée.
+const CONSOLE_RESET: &str = "gfx: text console reset";
+/// Le mode change encore pendant le chargement : plus rien n'est écrit dans
+/// l'ancien tampon, le mode est reposé, et le `BootInfo` relu le décrit.
+const LATE_CHANGE: [&str; 3] = [
+    "gfx: screen taken by the late change",
+    "gfx: screen lines suspended",
+    "boot: boot info screen 1280x800 stride 1280 Bgr, address kept true",
+];
+/// La ligne `boot: mode` d'un mode natif trouvé et gardé en place.
+const NATIVE_IN_PLACE: &str = "boot: mode: asked 1280x800, already set, SetMode not called, now 1280x800, firmware started in 1280x800";
+
+/// Le micrologiciel démarre dans le mode natif, et sa console texte remet
+/// 800 × 600 dès qu'elle est réinitialisée (`selftest-console-mode`, vu sur
+/// un portable à dalle 1920×1200) : le noyau reçoit le mode du menu.
+fn mode_console() -> Scenario {
+    let mut scenario = mode_scenario(
+        "mode-console",
+        "mode natif déjà en place, console texte qui remet 800x600 : le noyau reçoit le mode natif",
+        &["selftest-console-mode"],
+        Display::Vga,
+        "1280x800",
+        "native mode of the panel (EDID)",
+    );
+    for shot in &mut scenario.shots {
+        shot.screen.note = ScreenNote::Chosen(Why::Panel);
+    }
+    scenario
+        .expects
+        .insert(scenario.expects.len() - 1, contains(NATIVE_IN_PLACE));
+    let end = scenario.expects.len() - 1;
+    scenario.expects.splice(end..end, LATE_CHANGE.map(contains));
+    scenario.forbids.push(CONSOLE_RESET);
+    scenario
+}
+
+/// Même micrologiciel, démarrage de diagnostic.
+fn mode_console_diagnostic() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains("boot: diagnostic boot: "),
+            Expect::AllOf(vec![
+                "boot: screen: 1280x800 BGR at ".to_string(),
+                ", native mode of the panel (EDID)".to_string(),
+            ]),
+            contains(NATIVE_IN_PLACE),
+            Expect::AllOf(vec![
+                "boot: choix: ".to_string(),
+                "), pris 1280x800 ;".to_string(),
+            ]),
+            contains(SCREEN_REPORT_PROMPT),
+            contains(LATE_CHANGE[0]),
+            contains(LATE_CHANGE[1]),
+            contains(LATE_CHANGE[2]),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec![MENU_TITLE, CONSOLE_RESET, "boot: error"],
+        input: vec![
+            Input::on(frame(1), "\x1b[A\r"),
+            Input::on(SCREEN_REPORT_PROMPT, " ").after_waiting(Duration::from_millis(500)),
+        ],
+        ..gfx_base(
+            "mode-console-diagnostic",
+            "mode natif déjà en place, console texte qui remet 800x600 : même mode en diagnostic",
+            &["selftest-console-mode"],
+        )
+    }
+}
+
+/// Même micrologiciel, menu texte : l'écran est à la console, le noyau
+/// reçoit le mode qu'elle a mis, et les lignes disent qui l'a changé.
+fn mode_console_escape() -> Scenario {
+    Scenario {
+        expects: vec![
+            contains(frame(1)),
+            contains(MENU_TITLE),
+            contains(CONSOLE_TOOK_THE_SCREEN),
+            Expect::AllOf(vec![
+                "boot: screen: 800x600 BGR at ".to_string(),
+                ", firmware mode kept (text menu, safe mode)".to_string(),
+            ]),
+            contains(
+                "boot: mode: asked 1280x800, was set at the time, SetMode not called, now 800x600 \
+                 (was 1280x800 before the firmware text console wrote), firmware started in 1280x800",
+            ),
+            contains("init: all checks passed"),
+        ],
+        forbids: vec!["native mode of the panel", "already set"],
+        input: vec![Input::on(frame(1), "\x1b"), Input::on(MENU_TITLE, "1")],
+        ..gfx_base(
+            "mode-console-escape",
+            "console texte qui remet 800x600 après Échap : ce mode est transmis, et la ligne dit qui l'a mis",
+            &["selftest-console-mode"],
+        )
+    }
 }
 
 /// Invite de la pause du démarrage de diagnostic, après le rapport de
@@ -2695,7 +2799,7 @@ mod tests {
     fn the_diagnostic_scenarios_tell_the_flag_from_its_absence() {
         let diagnostic = named("diagnostic");
         assert_eq!(diagnostic.input, [Input::on(DIAGNOSTIC_LABEL, "3")]);
-        let out = "Silex boot menu\n> 1. Silex 0.6.0\n  2. Silex test OS\n  3. Silex - diagnostic\n\
+        let out = "Silex boot menu\n> 1. Silex (noyau 0.6.0)\n  2. Silex test OS\n  3. Silex - diagnostic\n\
                    boot: diagnostic boot: on\nboot: flags 0x2c\ninit: all checks passed\n";
         let ok = RunEnd::Exited(EXIT_SUCCESS);
         assert!(verdict(&diagnostic, out, &ok, &[]).is_ok());
@@ -2762,7 +2866,7 @@ mod tests {
         assert_eq!(MANY_NOT_SHOWN, 2);
         assert_eq!(unnamed_label(0x0103), "Boot0103");
         let menu = "boot: entry Boot010B skipped (too large)\nSilex boot menu\n\
-                    > 1. Silex 1.2.3\n  2. Silex test OS\n  3. Boot0103\n\
+                    > 1. Silex (noyau 1.2.3)\n  2. Silex test OS\n  3. Boot0103\n\
                     \x20 8. Silex test OS extra\n  9. Silex - diagnostic\nboot: 2 more entries not shown\n\
                     Booting 1 in 3 s - press a number\n";
         let out = format!("{menu}init: all checks passed\n");
@@ -2858,7 +2962,7 @@ mod tests {
     fn the_whole_suite_builds_each_distinct_variant_once() {
         let all = variants(&scenarios());
         let count = |package| all.iter().filter(|v| v.package == package).count();
-        assert_eq!(count(Package::Boot), 25);
+        assert_eq!(count(Package::Boot), 26);
         assert_eq!(count(Package::Testos), 12);
     }
 
@@ -2935,6 +3039,9 @@ mod tests {
                 "mode-small-list",
                 "mode-1360",
                 "mode-edid",
+                "mode-console",
+                "mode-console-diagnostic",
+                "mode-console-escape",
                 "mode-refused",
                 "mode-refused-escape",
                 "mode-refused-chainload",
@@ -3083,10 +3190,10 @@ mod tests {
         assert_eq!((silex.trigger, silex.text), (after, "1"));
         // Au-delà du compte à rebours de 3 s, s'il avait repris.
         assert!(silex.wait > Duration::from_secs(3), "{:?}", silex.wait);
-        let first = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
+        let first = "Silex boot menu\n> 1. Silex (noyau 1.2.3)\n  2. Silex test OS\n\
                      Booting 1 in 3 s - press a number\n";
         let back = format!(
-            "{ran}{cleared}{after}\n{detail}Silex boot menu\n  1. Silex 1.2.3\n> 2. Silex test OS\n"
+            "{ran}{cleared}{after}\n{detail}Silex boot menu\n  1. Silex (noyau 1.2.3)\n> 2. Silex test OS\n"
         );
         let out = format!("{first}{back}init: all checks passed\n");
         let sent = [first.len(), first.len() + back.len()];
@@ -3111,7 +3218,10 @@ mod tests {
             assert!(err.contains("Booting "), "{err}");
         }
         // Sélection remise sur Silex au retour.
-        let reset = out.replace("  1. Silex 1.2.3\n> 2.", "> 1. Silex 1.2.3\n  2.");
+        let reset = out.replace(
+            "  1. Silex (noyau 1.2.3)\n> 2.",
+            "> 1. Silex (noyau 1.2.3)\n  2.",
+        );
         assert!(verdict(s, &reset, &ok, &sent).is_err());
         // Sans la ligne qui suit le lancement.
         let silent = out.replace(&format!("{after}\n"), "");
@@ -3133,7 +3243,7 @@ mod tests {
         // après le vidage des touches en attente qui précède ce dessin.
         assert_eq!(s.input[1], Input::on("> 3. Silex on another volume", "1"));
         let ok = RunEnd::Exited(EXIT_SUCCESS);
-        let out = "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n\
+        let out = "Silex boot menu\n> 1. Silex (noyau 1.2.3)\n  2. Silex test OS\n\
                    \x20 3. Silex on another volume\nBooting 1 in 3 s - press a number\n\
                    boot: error: cannot start Silex on another volume\ninit: all checks passed\n";
         assert!(verdict(&s, out, &ok, &[]).is_ok());
@@ -3377,6 +3487,9 @@ mod tests {
                 }
                 "mode-refused-once" => &["selftest-setmode-refused-once"],
                 "mode-edid" => &["selftest-edid"],
+                "mode-console" | "mode-console-diagnostic" | "mode-console-escape" => {
+                    &["selftest-console-mode"]
+                }
                 "mode-refused"
                 | "mode-step-refused"
                 | "mode-refused-escape"
@@ -3657,7 +3770,7 @@ mod tests {
         let s = named("menu-default");
         assert_eq!(s.testos, Some(TESTOS));
         assert!(s.input.is_empty());
-        let out = "Silex boot menu\n> 1. Silex 0.6.0\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
+        let out = "Silex boot menu\n> 1. Silex (noyau 0.6.0)\n  2. Silex test OS\nBooting 1 in 3 s - press a number\n\
                    Booting 1 in 2 s - press a number\nBooting 1 in 1 s - press a number\n\
                    Demarrage de Silex...\nboot: memory map: 125 entries, 6 RAM ranges (limit 256)\n\
                    boot: leaving the firmware, starting the kernel\ninit: all checks passed\n";

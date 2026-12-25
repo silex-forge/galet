@@ -6,6 +6,26 @@
 > version 0.5.14. Les commits antérieurs sont conservés dans ce dépôt pour
 > les chemins `boot/`, `lib/bootmenu/`, `test/testos/` et `xtask/`.
 
+## 0.11.2 — 2026-12-25 · « Le mode du menu va jusqu'au noyau »
+
+Sujet sensible : ce que le noyau reçoit de l'écran. Un seul défaut, vu sur un portable à dalle 1920×1200 avec la 0.11.1 : le menu s'affiche en 1 920 × 1 200, « mode natif de la dalle », puis Silex démarre en 800 × 600, par l'entrée ordinaire comme par le diagnostic.
+
+- **Cause dans Galet** : le micrologiciel démarre déjà dans le mode natif. Le choix le constate à raison (« already set », jugé sur le mode courant), n'appelle pas `SetMode`, et Galet en concluait que l'écran n'était pas à lui : après le menu il ne vérifiait plus le mode et réinitialisait la console texte du micrologiciel pour écrire ses lignes. Une console qui a son propre mode (800 × 600) le remet alors, et c'est lui que le noyau recevait. Les raisons retenues au moment du choix (« native mode of the panel », « already set ») étaient redites telles quelles.
+- **Après le menu graphique, plus aucun appel à la console texte du micrologiciel**, que Galet ait posé le mode, l'ait trouvé en place ou ait gardé celui du micrologiciel (`galet_gfx::lines_after`) : il écrit ses lignes dans le tampon d'image et sur le port série. Choisi plutôt que de reposer le mode après la dernière écriture : aucun `SetMode` de plus, pas d'écran qui clignote, et les lignes restent lisibles. Le curseur est éteint avant la lecture du mode de départ, et non plus entre le choix et le menu.
+- **Le mode est relu au choix de Silex, puis après la dernière ligne, juste avant de quitter le micrologiciel**, et reposé s'il a changé (un `SetMode`). S'il ne revient pas, le noyau reçoit le mode réellement en place si la fenêtre de ses tables le couvre (`ScreenWindow::follow`), sinon aucun écran. L'heure est lue avant cette dernière relecture. Le retour au mode du départ est inchangé.
+- **Tampon revérifié avant chaque écriture de Galet** : si le mode change pendant le chargement (pause, lecture, mesure de l'horloge), rien n'est écrit dans l'ancien tampon ; les lignes ne vont que sur le port série jusqu'à ce que le mode soit reposé.
+- **Adresse que le processeur n'atteint pas** : un tampon dont l'image sort des adresses physiques est refusé à la lecture du mode (`screen_reachable`), et un écran sans fenêtre dans les tables n'est jamais transmis.
+- **Sans tampon où écrire (menu par `Blt`), port série seul** : la console du micrologiciel n'est pas rappelée non plus. Elle ne sert qu'après un échec du chargement ou une panique, quand Galet ne peut plus écrire à l'écran.
+- **Huit `SetMode` au plus par choix** (automatique, ou un appui sur une flèche), pas pour tout le démarrage : chaque relecture (trois : au choix de Silex, avant de décrire l'écran, avant la sortie) a sa propre borne, d'un appel, ou de huit si l'écran ne sert plus à rien.
+- **Menu texte (Échap, mode sûr)** : l'écran est à la console du micrologiciel, et le noyau reçoit le mode qu'elle a mis. Le mode graphique n'est plus reposé, même si le retour au mode du départ a échoué.
+- **Diagnostic** : `boot: mode:` ne dit « already set » que si c'est encore vrai (« was set at the time » sinon) et dit qui a défait le mode : le micrologiciel, ou sa console texte ; `boot: screen:` ne donne plus la raison d'un mode qui n'est plus là.
+- **Nom de l'entrée** : `Silex (noyau 0.37.0)` au lieu de `Silex 0.37.0`, dans les deux menus. Le nombre est lu dans le noyau ; Galet n'a pas de fichier de configuration, et rien ne lui donne la version de Silex.
+- **Essais** : sept à l'hôte. Le micrologiciel simulé a désormais une console texte qui remet son mode ; trois essais étaient rouges avec la décision de la 0.11.1, dont celui qui rejoue le rapport (800 × 600 au lieu de 1 920 × 1 200) ; ceux de l'adresse, du tampon périmé et d'Échap ont été vus rouges avant leur correction.
+- **Banc** : scénarios `mode-console` (rouge avec la décision de la 0.11.1), `mode-console-diagnostic` et `mode-console-escape` (`selftest-console-mode`) ; les deux premiers changent aussi le mode pendant le chargement et relisent les cinq champs de l'écran dans le `BootInfo` écrit ; 64 scénarios, 63 lancés par `cargo xtask test`, 38 variantes compilées.
+- **Taille de `BOOTX64.EFI`** : 311 808 octets avant, 313 856 après (plafond 327 680, marge 13 824).
+- **Risque restant** : un micrologiciel qui déplacerait l'écran pendant `GetMemoryMap` ou `ExitBootServices` (notifications de sortie). Le GOP ne peut plus être relu ensuite.
+- **Non prouvé** : que ce soit bien la réinitialisation de la console qui change le mode sur la machine. Le rapport le montre après le menu et rien d'autre n'y touche à l'écran dans Galet, mais seul un essai le confirmera.
+
 ## 0.11.1 — 2026-12-24 · « La résolution de la dalle, pas 800 × 600 »
 
 Un seul défaut : sur un ordinateur portable à dalle de 1 920 × 1 200, l'écran restait en 800 × 600 alors que le micrologiciel sait afficher plus grand. La pose du mode passe dans `galet-gfx` (`choose.rs`), derrière un petit trait `Gop` qu'un micrologiciel simulé remplit à l'hôte.

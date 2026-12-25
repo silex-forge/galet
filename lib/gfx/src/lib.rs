@@ -21,14 +21,15 @@ mod output;
 mod plain;
 
 pub use choose::{
-    Answer, Attempt, Entry, Fate, Gop, Held, MAX_SETS, Modes, Panel, Told, apply, choose, hold,
+    Answer, Attempt, Entry, Fate, Gop, Held, Lines, MAX_SETS, Modes, Panel, Told, apply, choose,
+    hold, lines_after,
 };
 pub use dress::{BRAND, KEYS, ScreenNote, key_rows, screen_line};
 pub use handoff::{
     BOOT_INFO_SCREEN_MAPPED, EXIT_MARK_ATTEMPTS, ExitStep, MARK_COLOURS, MARK_CONTRACT_WRITTEN,
     MARK_FIRMWARE_LEFT, MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_SLOTS, MARK_TIME_READ, Mark,
     SCREEN_WINDOW_BASE, ScreenWindow, exit_mark, handoff_mark, paint_exit_mark, paint_mark,
-    screen_window,
+    same_screen, screen_reachable, screen_window,
 };
 pub use jaspe_boot::{Action, BootError, BootIcon, GopFormat};
 pub use jaspe_geom::Rect;

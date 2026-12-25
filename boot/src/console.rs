@@ -2,10 +2,11 @@
 //! micrologiciel tant que les services de démarrage existent (elle dessine
 //! aussi sur l'écran graphique), bandeau rouge écrit directement dans le
 //! tampon d'image quand elle n'existe plus (services quittés, panique).
-//! Quand Galet a posé son propre mode d'écran, la console du micrologiciel
-//! ne le suit pas (elle garde la géométrie du sien, et sa réinitialisation
-//! le remettrait) : le chargeur écrit alors ses lignes lui-même dans le
-//! tampon d'image, et sur le port série du micrologiciel s'il en a un.
+//! Après le menu graphique, la console du micrologiciel ne suit pas le mode
+//! d'écran (elle garde la géométrie du sien, et sa réinitialisation le
+//! remettrait), que Galet ait posé ce mode ou l'ait trouvé en place : le
+//! chargeur écrit alors ses lignes lui-même dans le tampon d'image, et sur
+//! le port série du micrologiciel s'il en a un.
 //! Rien ici ne panique : une console absente ou qui refuse d'écrire est
 //! ignorée, jamais une raison d'arrêter le chargeur.
 
@@ -15,10 +16,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use galet_bootmenu::Event;
 use galet_gfx::{
     ExitStep, GopFormat, MARK_COLOURS, ScreenWindow, Surface, console_clear, console_line,
-    error_band, handoff_mark, paint_exit_mark, paint_mark,
+    error_band, handoff_mark, paint_exit_mark, paint_mark, same_screen,
 };
 
 use crate::handoff::KernelMark;
+use crate::trace::trace;
 use uefi::boot;
 use uefi::proto::console::serial::Serial;
 use uefi::proto::console::text::{Color, Output};
@@ -39,7 +41,7 @@ static BAND_STRIDE: AtomicUsize = AtomicUsize::new(0);
 static BAND_RGB: AtomicBool = AtomicBool::new(false);
 
 /// Vrai quand le chargeur écrit ses lignes lui-même dans le tampon d'image
-/// retenu (mode d'écran posé par Galet) ; la console du micrologiciel n'est
+/// retenu (après le menu graphique) ; la console du micrologiciel n'est
 /// alors plus appelée.
 static OWN: AtomicBool = AtomicBool::new(false);
 /// Ordonnée, en pixels, de la prochaine ligne écrite par le chargeur.
@@ -115,11 +117,23 @@ pub fn with_out<R>(f: impl FnOnce(&mut Output) -> R) -> Option<R> {
 }
 
 /// Le chargeur écrit désormais ses lignes lui-même, dans ce tampon d'image
-/// (celui du mode que Galet a posé), à partir du haut.
+/// (celui du mode du menu graphique), à partir du haut.
 pub fn own_screen(addr: u64, bytes: usize, sides: (usize, usize, usize), format: GopFormat) {
     remember_screen(addr, bytes, sides, format);
     OWN_ROW.store(0, Ordering::Relaxed);
     OWN.store(true, Ordering::Relaxed);
+}
+
+/// Aucun tampon d'image où écrire : les lignes du chargeur ne vont que sur
+/// le port série. La console du micrologiciel n'est pas appelée pour autant.
+pub fn own_serial() {
+    forget_screen();
+    OWN.store(true, Ordering::Relaxed);
+}
+
+/// Vrai si une ligne écrite maintenant se voit à l'écran.
+pub fn shows_lines() -> bool {
+    !owns_screen() || screen_current()
 }
 
 /// Les lignes repassent par la console du micrologiciel.
@@ -201,6 +215,8 @@ pub fn clear() {
         let _ = out.set_color(Color::LightGray, Color::Black);
         let _ = out.clear();
     });
+    trace!("text console reset");
+    crate::gfx::selftest_screen_taken("text console");
 }
 
 /// Attend une touche.
@@ -312,9 +328,37 @@ pub fn forget_screen() {
     BAND_ADDR.store(0, Ordering::Relaxed);
 }
 
-/// Prête à `f` le tampon d'image retenu et son format ; sans tampon,
-/// rien. Aucun appel au micrologiciel : utilisable pendant et après la
-/// sortie des services de démarrage.
+/// Vrai si le tampon d'image retenu est encore celui de l'écran : tout appel
+/// au micrologiciel a pu changer le mode. Après la première tentative de
+/// sortie, le GOP ne peut plus être relu : la dernière relecture vaut.
+fn screen_current() -> bool {
+    screen_buffer().is_some()
+        && (!firmware_alive()
+            || same_screen(
+                BAND_ADDR.load(Ordering::Relaxed),
+                (
+                    BAND_WIDTH.load(Ordering::Relaxed),
+                    BAND_HEIGHT.load(Ordering::Relaxed),
+                    BAND_STRIDE.load(Ordering::Relaxed),
+                ),
+                band_format(),
+                crate::gfx::current_mode(),
+            ))
+}
+
+/// Format des pixels du tampon retenu.
+fn band_format() -> GopFormat {
+    if BAND_RGB.load(Ordering::Relaxed) {
+        GopFormat::Rgbx
+    } else {
+        GopFormat::Bgrx
+    }
+}
+
+/// Prête à `f` le tampon d'image retenu et son format ; sans tampon, ou s'il
+/// n'est plus celui de l'écran, rien. Aucun appel au micrologiciel dès la
+/// première tentative de sortie des services de démarrage ; avant, le GOP
+/// est relu.
 fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     let Some((addr, bytes)) = screen_buffer() else {
         return;
@@ -322,6 +366,10 @@ fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     let pixels = usize::try_from(bytes / 4).unwrap_or(0);
     let base = addr as *mut u32;
     if pixels == 0 || base.align_offset(4) != 0 {
+        return;
+    }
+    if !screen_current() {
+        trace!("screen lines suspended");
         return;
     }
     let Some(_lent) = Lent::take(&IN_SCREEN) else {
@@ -333,18 +381,14 @@ fn with_screen(f: impl FnOnce(&mut Surface<'_>, GopFormat)) {
     // ici ; `FrameBufferSize` octets à `FrameBufferBase`,
     // projetés à l'identique par le micrologiciel et que ses tables,
     // recopiées dans la moitié basse, gardent projetés jusqu'au saut) ;
-    // adresse non nulle et alignée (vérifié). Le mode n'est changé que par
-    // le menu, qui fait oublier ou retenir à nouveau le tampon ensuite.
+    // adresse non nulle et alignée (vérifié). Tant que le micrologiciel est
+    // là, l'écran vient d'être relu et n'a pas changé (`screen_current`).
     // Le chargeur n'a qu'un fil : pas d'autre tranche sur ce tampon
     // pendant l'appel (le menu a rendu la sienne, et `IN_SCREEN`, pris
     // jusqu'au retour de `f`, refuse tout prêt emboîté, une panique dans
     // `f` comprise).
     let pixels = unsafe { core::slice::from_raw_parts_mut(base, pixels) };
-    let format = if BAND_RGB.load(Ordering::Relaxed) {
-        GopFormat::Rgbx
-    } else {
-        GopFormat::Bgrx
-    };
+    let format = band_format();
     let surface = Surface::new(
         pixels,
         BAND_STRIDE.load(Ordering::Relaxed),
@@ -397,11 +441,7 @@ pub fn mark_through(window: &ScreenWindow, step: usize) -> Option<KernelMark> {
     if stride < width || last > BAND_BYTES.load(Ordering::Relaxed) {
         return None;
     }
-    let format = if BAND_RGB.load(Ordering::Relaxed) {
-        GopFormat::Rgbx
-    } else {
-        GopFormat::Bgrx
-    };
+    let format = band_format();
     Some(KernelMark {
         first: window.virt + ((stride * mark.y + mark.x) * 4) as u64,
         side: mark.side as u64,
@@ -421,6 +461,10 @@ pub fn mark_through(window: &ScreenWindow, step: usize) -> Option<KernelMark> {
 /// micrologiciel.
 pub fn last_words(band_lines: &[&str], console: fmt::Arguments<'_>) {
     band(band_lines);
+    // Rien ne se voit et la machine s'arrête : la console peut servir.
+    if !shows_lines() {
+        release_screen();
+    }
     let text = Text::<256>::of(format_args!("{console}\r\n"));
     #[cfg(feature = "test-build")]
     crate::handoff::com1_write(text.as_bytes());

@@ -92,6 +92,11 @@ selftest-dmesg-undeletable = ["test-build", "selftest-dmesg-seed"]
 # (OVMF n'en donne pas) : le mode natif de la dalle est pris même s'il
 # n'est ni celui du micrologiciel ni le plus grand (scénario `mode-edid`).
 selftest-edid = ["test-build"]
+# La console texte du micrologiciel remet 800 × 600 quand elle est
+# réinitialisée, et la dalle de l'EDID est celle du mode où OVMF démarre
+# (1 280 × 800) : le mode natif, trouvé en place, doit parvenir au noyau
+# (scénarios `mode-console*`).
+selftest-console-mode = ["test-build", "selftest-edid"]
 # `FrameBufferBase` nul, comme l'annoncerait un micrologiciel défaillant : le
 # menu graphique passe par `Blt`, le noyau ne reçoit pas d'écran (scénario
 # `gfx-framebuffer-null`).

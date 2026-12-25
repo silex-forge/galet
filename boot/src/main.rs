@@ -38,7 +38,7 @@ use galet_bootmenu::{
 };
 use galet_gfx::{
     BOOT_INFO_SCREEN_MAPPED, GopFormat, MARK_CONTRACT_WRITTEN, MARK_FIRMWARE_LEFT,
-    MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_TIME_READ, kernel_screen, screen_window,
+    MARK_KERNEL_TABLES, MARK_LAST_LINE, MARK_TIME_READ, ScreenWindow, kernel_screen, screen_window,
 };
 use uefi::system;
 use uefi::table::cfg::ConfigTableEntry;
@@ -157,8 +157,9 @@ fn main() -> Status {
         let file_pages = file.as_ref().map_or(0, load::KernelFile::pages);
         let held_before = cfg!(feature = "selftest")
             .then(|| memory::held_pages().map(|held| held.saturating_sub(file_pages)));
-        // Le menu graphique occupait l'écran : la suite s'écrit en texte,
-        // sur la console du micrologiciel, en mode graphique comme en texte.
+        // Le menu graphique occupait l'écran : la suite s'écrit en texte, par
+        // Galet après le menu graphique (`gfx::keep_mode_for_silex`), par la
+        // console du micrologiciel après le menu texte.
         console::clear();
         say!("{}", headline());
         // Le menu graphique a recouvert la ligne dite avant lui.
@@ -174,6 +175,12 @@ fn main() -> Status {
             Ok(never) => match never {},
             Err(err) => err,
         };
+        // Plus rien à transmettre : si l'écran ne montre pas les lignes de
+        // Galet, la console du micrologiciel montrera l'erreur.
+        if !console::shows_lines() {
+            gfx::restore_firmware_mode();
+            console::clear();
+        }
         say!("boot: error: {err}");
         // En clair, pour qui est devant l'écran : ce qui se passe, quoi faire.
         let accents = accents();
@@ -358,6 +365,7 @@ fn boot(diagnostic: bool, kernel: Option<load::KernelFile>) -> Result<Infallible
     say!("{smbios}");
     say!("boot: measuring the clock");
     let tsc_hz = handoff::measured_tsc_hz();
+    gfx::selftest_screen_taken("late change");
     let cpuid_tsc_hz = handoff::cpuid_tsc_hz();
     let handoff = memory::allocate_handoff_area(&mut guard)?;
     handoff.check_mapped(&mut mapper)?;
@@ -407,7 +415,7 @@ fn boot(diagnostic: bool, kernel: Option<load::KernelFile>) -> Result<Infallible
 struct Ready {
     diagnostic: bool,
     framebuffer: FramebufferInfo,
-    screen_window: Option<galet_gfx::ScreenWindow>,
+    screen_window: Option<ScreenWindow>,
     physical_memory: basalte_paging::PhysicalMemory,
     handoff: memory::HandoffArea,
     final_map: memory::FinalMap,
@@ -452,6 +460,11 @@ fn leave_and_enter(ready: Ready) -> ! {
     // Heure UTC juste avant la sortie, TSC aussitôt après la lecture.
     let utc = utc_now();
     let utc_tsc = handoff::read_tsc();
+    // Dernier usage des services avant la sortie : ce que le noyau reçoit
+    // est l'écran tel qu'il est là, pas tel qu'il était avant le chargement.
+    #[cfg(feature = "test-build")]
+    let sent = framebuffer.addr;
+    let (framebuffer, screen_window) = framebuffer_at_exit(framebuffer, screen_window);
     console::mark(MARK_TIME_READ);
     console::leave_firmware();
     // SAFETY: plus aucun service de démarrage n'est utilisé après cet appel
@@ -547,6 +560,24 @@ fn leave_and_enter(ready: Ready) -> ! {
     }
     let info_virt = handoff.write_boot_info(info);
     console::mark(MARK_CONTRACT_WRITTEN);
+    #[cfg(feature = "test-build")]
+    {
+        // SAFETY: le `BootInfo` que `write_boot_info` vient d'écrire, à cette
+        // adresse dans la projection physique, relu à son adresse physique,
+        // que les tables du micrologiciel projettent à l'identique.
+        let read = unsafe { &(*((info_virt - PHYS_OFFSET) as *const BootInfo)).framebuffer };
+        handoff::com1_write(
+            Text::<128>::of(format_args!(
+                "boot: boot info screen {}x{} stride {} {:?}, address kept {}\r\n",
+                read.width,
+                read.height,
+                read.stride,
+                read.format,
+                read.addr == sent
+            ))
+            .as_bytes(),
+        );
+    }
     // Avec `selftest-high-framebuffer`, la fenêtre des tables du noyau
     // projette l'adresse annoncée, où il n'y a pas de tampon : le dernier
     // jalon n'est pas peint.
@@ -614,13 +645,8 @@ fn exit_refused(refused: memory::ExitRefused) -> ! {
 /// micrologiciel) s'il peut y écrire (`galet_gfx::kernel_screen`), retenu aussi
 /// pour le bandeau d'erreur ; sinon un tampon vide, et la raison affichée.
 fn kernel_framebuffer() -> FramebufferInfo {
-    let absent = FramebufferInfo {
-        addr: 0,
-        width: 0,
-        height: 0,
-        stride: 0,
-        format: PixelFormat::Rgb,
-    };
+    let absent = NO_SCREEN;
+    gfx::hold_screen();
     console::forget_screen();
     let Some((mode, addr)) = gfx::current_mode() else {
         say!("boot: no screen for the kernel: no graphics output");
@@ -676,6 +702,62 @@ fn kernel_framebuffer() -> FramebufferInfo {
             absent
         }
     }
+}
+
+/// Aucun écran pour le noyau.
+const NO_SCREEN: FramebufferInfo = FramebufferInfo {
+    addr: 0,
+    width: 0,
+    height: 0,
+    stride: 0,
+    format: PixelFormat::Rgb,
+};
+
+/// L'écran `sent`, projeté par `window`, relu juste avant la sortie du
+/// micrologiciel : un mode défait pendant le chargement est reposé ; s'il ne
+/// revient pas, le noyau reçoit celui qui est en place tant que la fenêtre
+/// de ses tables le couvre. Sinon, ou sans fenêtre, aucun écran, plutôt qu'une adresse ou une
+/// taille fausses. Rien n'est écrit : la console pourrait en changer encore.
+fn framebuffer_at_exit(
+    sent: FramebufferInfo,
+    window: Option<ScreenWindow>,
+) -> (FramebufferInfo, Option<ScreenWindow>) {
+    // Banc de test : l'adresse annoncée n'est pas celle de l'écran.
+    if sent.addr == 0 || cfg!(feature = "selftest-high-framebuffer") {
+        return (sent, window);
+    }
+    gfx::hold_screen();
+    let now = gfx::current_mode().and_then(|(mode, addr)| {
+        let format = kernel_screen(&mode).ok().filter(|_| addr != 0)?;
+        let info = FramebufferInfo {
+            addr,
+            width: u32::try_from(mode.width).ok()?,
+            height: u32::try_from(mode.height).ok()?,
+            stride: u32::try_from(mode.stride).ok()?,
+            format: match format {
+                GopFormat::Rgbx => PixelFormat::Rgb,
+                GopFormat::Bgrx => PixelFormat::Bgr,
+            },
+        };
+        Some((mode, format, info))
+    });
+    if let (Some((mode, format, info)), Some(window)) = (now, window) {
+        if info == sent {
+            return (sent, Some(window));
+        }
+        let bytes = u64::from(info.stride) * u64::from(info.height) * 4;
+        if let Some(window) = window.follow(info.addr, bytes) {
+            console::remember_screen(
+                info.addr,
+                mode.framebuffer_bytes,
+                (mode.width, mode.height, mode.stride),
+                format,
+            );
+            return (info, Some(window));
+        }
+    }
+    console::forget_screen();
+    (NO_SCREEN, None)
 }
 
 /// Adresse physique de la RSDP (table ACPI 2.0) ; 0 si absente.

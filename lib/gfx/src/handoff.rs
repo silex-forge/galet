@@ -10,6 +10,7 @@
 
 use jaspe_boot::GopFormat;
 
+use crate::output::{Mode, kernel_screen};
 use crate::plain::Surface;
 
 /// Places de la rangée : cinq pour le chargeur, deux pour le noyau, une
@@ -58,6 +59,20 @@ pub struct ScreenWindow {
     pub virt: u64,
 }
 
+impl ScreenWindow {
+    /// La même fenêtre, déjà posée dans les tables, pour un tampon d'image
+    /// de `bytes` octets passé à l'adresse `addr` ; `None` s'il en sort ou
+    /// ne commence pas dans sa première page.
+    #[must_use]
+    pub fn follow(self, addr: u64, bytes: u64) -> Option<Self> {
+        let now = screen_window(addr, bytes, 52)?;
+        (now.phys == self.phys && now.pages <= self.pages).then_some(Self {
+            virt: now.virt,
+            ..self
+        })
+    }
+}
+
 /// Fenêtre des `bytes` octets du tampon d'image à l'adresse physique
 /// `addr`, pour un processeur aux adresses physiques de `phys_bits` bits :
 /// des pages de 2 Mio à partir de [`SCREEN_WINDOW_BASE`], le premier pixel
@@ -76,6 +91,34 @@ pub fn screen_window(addr: u64, bytes: u64, phys_bits: u32) -> Option<ScreenWind
         phys,
         pages,
         virt: SCREEN_WINDOW_BASE + (addr - phys),
+    })
+}
+
+/// Vrai si l'image de `mode`, à l'adresse physique `addr`, peut être
+/// projetée pour le noyau ([`screen_window`]) par un processeur aux adresses
+/// de `phys_bits` bits. Sinon l'adresse annoncée est aberrante : personne
+/// n'y écrit, ni Galet ni le noyau.
+#[must_use]
+pub fn screen_reachable(mode: &Mode, addr: u64, phys_bits: u32) -> bool {
+    // Ce que l'image occupe, non toute l'ouverture parfois annoncée.
+    let image = mode.stride.saturating_mul(mode.height).saturating_mul(4);
+    let image = image.min(mode.framebuffer_bytes) as u64;
+    screen_window(addr, image, phys_bits).is_some()
+}
+
+/// Vrai si l'écran `now` est encore celui où Galet écrit : tampon à `addr`,
+/// largeur, hauteur et pas `sides`, pixels `format`.
+#[must_use]
+pub fn same_screen(
+    addr: u64,
+    sides: (usize, usize, usize),
+    format: GopFormat,
+    now: Option<(Mode, u64)>,
+) -> bool {
+    now.is_some_and(|(mode, at)| {
+        at == addr
+            && (mode.width, mode.height, mode.stride) == sides
+            && kernel_screen(&mode) == Ok(format)
     })
 }
 
@@ -223,6 +266,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+    use crate::output::PixelKind;
 
     #[test]
     fn the_exit_marks_form_a_second_row_above_the_marks_four_cells_an_attempt() {
@@ -379,6 +423,85 @@ mod tests {
             }
         }
         assert_eq!(MARK_KERNEL_TABLES + 3, MARK_COLOURS.len());
+    }
+
+    const NATIVE: Mode = Mode {
+        width: 1920,
+        height: 1200,
+        stride: 1920,
+        kind: PixelKind::Bgr,
+        framebuffer_bytes: 1920 * 1200 * 4,
+    };
+
+    #[test]
+    fn a_screen_out_of_the_reach_of_the_processor_is_refused() {
+        let end = 1 << 39;
+        let image = NATIVE.framebuffer_bytes as u64;
+        assert!(screen_reachable(&NATIVE, 0x7080_0000, 39));
+        assert!(screen_reachable(&NATIVE, end - image, 39));
+        assert!(!screen_reachable(&NATIVE, end - image + 4, 39));
+        assert!(!screen_reachable(&NATIVE, end, 39));
+        assert!(!screen_reachable(&NATIVE, 0, 39));
+        assert!(!screen_reachable(&NATIVE, 0x7080_0002, 39));
+        // L'ouverture entière de la carte peut dépasser, pas l'image.
+        let aperture = Mode {
+            framebuffer_bytes: 1 << 40,
+            ..NATIVE
+        };
+        assert!(screen_reachable(&aperture, 0x7080_0000, 39));
+    }
+
+    #[test]
+    fn a_screen_changed_in_any_way_is_no_longer_written_to() {
+        let same = |now| same_screen(0x7080_0000, (1920, 1200, 1920), GopFormat::Bgrx, now);
+        assert!(same(Some((NATIVE, 0x7080_0000))));
+        assert!(!same(None));
+        assert!(!same(Some((NATIVE, 0x7090_0000))));
+        for changed in [
+            Mode {
+                width: 1900,
+                ..NATIVE
+            },
+            Mode {
+                height: 1199,
+                ..NATIVE
+            },
+            Mode {
+                stride: 2048,
+                framebuffer_bytes: 1 << 24,
+                ..NATIVE
+            },
+            Mode {
+                kind: PixelKind::Rgb,
+                ..NATIVE
+            },
+            Mode {
+                kind: PixelKind::BltOnly,
+                ..NATIVE
+            },
+            Mode {
+                framebuffer_bytes: 800 * 600 * 4,
+                ..NATIVE
+            },
+        ] {
+            assert!(!same(Some((changed, 0x7080_0000))), "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_only_follows_a_screen_it_already_covers() {
+        let base = 0x7080_0000;
+        let native = screen_window(base, 1920 * 1200 * 4, 39).unwrap();
+        // Le même tampon, un mode plus petit : rien à projeter de plus.
+        assert_eq!(native.follow(base, 800 * 600 * 4), Some(native));
+        let shifted = native.follow(base + 4096, 800 * 600 * 4).unwrap();
+        assert_eq!((shifted.phys, shifted.pages), (native.phys, native.pages));
+        assert_eq!(shifted.virt, native.virt + 4096);
+        // Plus grand que la fenêtre, une autre page, ailleurs, rien.
+        assert_eq!(native.follow(base, native.pages * WINDOW_PAGE + 4), None);
+        assert_eq!(native.follow(base + WINDOW_PAGE, 4096), None);
+        assert_eq!(native.follow(base - 4096, 4096), None);
+        assert_eq!(native.follow(0, 0), None);
     }
 
     #[test]

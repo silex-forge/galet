@@ -108,15 +108,24 @@ pub fn entry_icons(count: usize) -> EntryIcons {
     }
 }
 
-/// Libellé de Silex dans `buf` : `Silex <version>`, où `version` est celle
-/// du noyau, ou `Silex` seul si elle est vide (inconnue). La version est
-/// coupée si elle ne tient pas, et tout caractère hors de l'ASCII
+/// Libellé de Silex dans `buf` : `Silex (noyau <version>)`, ou `Silex` seul
+/// si `version` est vide (inconnue). La version du noyau n'est pas celle du
+/// système, que rien ne donne au chargeur : elle est dite pour ce qu'elle
+/// est. Le texte est coupé s'il ne tient pas, et tout caractère hors de l'ASCII
 /// imprimable devient `?` (comme les descriptions des autres systèmes).
 pub fn silex_label<'b>(version: &str, buf: &'b mut [u8; SILEX_LABEL_MAX]) -> &'b str {
     const NAME: &[u8] = b"Silex";
-    let space: &[u8] = if version.is_empty() { b"" } else { b" " };
+    let (before, after): (&[u8], &[u8]) = if version.is_empty() {
+        (b"", b"")
+    } else {
+        (b" (noyau ", b")")
+    };
     let mut len = 0;
-    let text = NAME.iter().chain(space).chain(version.as_bytes());
+    let text = NAME
+        .iter()
+        .chain(before)
+        .chain(version.as_bytes())
+        .chain(after);
     for (slot, byte) in buf.iter_mut().zip(text) {
         *slot = if (0x20..=0x7E).contains(byte) {
             *byte
@@ -474,12 +483,17 @@ mod tests {
     #[test]
     fn the_silex_label_is_bounded_and_printable() {
         let mut buf = [0; SILEX_LABEL_MAX];
-        assert_eq!(silex_label("0.2.0", &mut buf), "Silex 0.2.0");
+        assert_eq!(silex_label("0.2.0", &mut buf), "Silex (noyau 0.2.0)");
+        // La plus longue version que le chargeur rend tient en entier.
+        assert_eq!(
+            silex_label("99999.99999.99999", &mut buf),
+            "Silex (noyau 99999.99999.99999)"
+        );
         // Version du noyau inconnue : le nom du système, seul.
         assert_eq!(silex_label("", &mut buf), "Silex");
         let long = "1".repeat(100);
         assert_eq!(silex_label(&long, &mut buf).len(), SILEX_LABEL_MAX);
-        assert_eq!(silex_label("1.é", &mut buf), "Silex 1.??");
+        assert_eq!(silex_label("1.é", &mut buf), "Silex (noyau 1.??)");
     }
 
     #[test]

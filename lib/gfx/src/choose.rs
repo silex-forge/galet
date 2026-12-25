@@ -9,10 +9,13 @@ use crate::modes::{
 };
 #[cfg(doc)]
 use crate::output::buffer_usable;
-use crate::output::{MIN_HEIGHT, MIN_WIDTH, Mode, PixelKind, fit_rows, kernel_screen};
+use crate::output::{MIN_HEIGHT, MIN_WIDTH, Mode, PixelKind, TextReason, fit_rows, kernel_screen};
 
-/// `SetMode` appelés au plus par un choix, essai du retour et retour
-/// compris : sur du matériel chacun peut éteindre l'écran une seconde.
+/// `SetMode` appelés au plus par un choix (automatique, ou un appui sur une
+/// flèche), essai du retour et retour compris : sur du matériel chacun peut
+/// éteindre l'écran une seconde. Ce n'est pas une borne de tout le
+/// démarrage : chaque relecture ([`hold`]) a la sienne, d'un appel, ou de
+/// ce même nombre si l'écran ne sert plus à rien.
 pub const MAX_SETS: usize = 8;
 /// Ce que revenir au mode du départ peut coûter : deux essais.
 const RETURN_SETS: usize = 2;
@@ -579,6 +582,33 @@ pub fn choose(
     }))
 }
 
+/// Qui écrit les lignes du chargeur entre le menu et le noyau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lines {
+    /// Galet, dans le tampon d'image : la console texte du micrologiciel
+    /// n'est plus appelée, et le mode est tenu ([`hold`]).
+    Galet,
+    /// La console texte du micrologiciel, dans le mode qu'elle veut.
+    Firmware,
+}
+
+/// Qui écrit les lignes du chargeur une fois Silex choisi. `text` : la
+/// raison du menu texte, s'il a pris la suite du menu graphique.
+///
+/// Après le menu graphique, toujours Galet, même dans un mode qu'il n'a pas
+/// eu à poser : la console texte ne connaît que son propre mode, et sa
+/// réinitialisation le remettrait sous Silex. Un menu graphique qui n'a
+/// manqué que de mémoire compte comme affiché. Après le menu texte (Échap :
+/// mode sûr), jamais, même si le mode du départ n'a pas pu être remis : le
+/// mode graphique n'est pas reposé.
+#[must_use]
+pub const fn lines_after(text: Option<TextReason>) -> Lines {
+    match text {
+        None | Some(TextReason::NoArena | TextReason::NoMemory) => Lines::Galet,
+        Some(_) => Lines::Firmware,
+    }
+}
+
 /// Ce qu'est devenu le mode posé, relu juste avant de le transmettre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
@@ -856,6 +886,8 @@ mod tests {
         frozen: bool,
         /// Modes demandés, dans l'ordre.
         asked: Vec<usize>,
+        /// Rang du mode que la console texte remet dès qu'elle écrit.
+        console: Option<usize>,
     }
 
     const REFUSED: usize = 0x8000_0000_0000_0003;
@@ -871,6 +903,17 @@ mod tests {
                 stuck_number: false,
                 frozen: false,
                 asked: Vec::new(),
+                console: None,
+            }
+        }
+
+        /// Une écriture sur la console texte : elle remet son mode, sans
+        /// passer par Galet.
+        fn write_console(&mut self) {
+            if let Some(rank) = self.console {
+                self.hardware = shown(&self.offers[rank]);
+                self.now = self.hardware;
+                self.number = Some(rank);
             }
         }
 
@@ -1653,6 +1696,107 @@ mod tests {
         gop.now.framebuffer_bytes = 0;
         assert_eq!(hold(&mut gop, &modes, 4, wanted, start), Held::Lost);
         assert!(kernel_screen(&gop.now).is_ok());
+    }
+
+    /// Les modes, dans l'ordre, d'un portable à dalle 1920×1200.
+    fn native_first() -> [Offered; 9] {
+        [
+            offer(1920, 1200),
+            offer(640, 480),
+            offer(800, 600),
+            offer(1024, 768),
+            offer(1280, 720),
+            offer(1280, 1024),
+            offer(1600, 1200),
+            offer(1920, 1080),
+            offer(1440, 900),
+        ]
+    }
+
+    /// Du menu au noyau, comme le chargeur : choix, lignes `boot:`,
+    /// relecture avant la sortie. Rend le mode transmis et ce que la
+    /// relecture a donné.
+    fn menu_to_kernel(gop: &mut Fake, text: Option<TextReason>) -> (Mode, Option<Held>) {
+        let modes = gop.modes();
+        let start = Entry::of(gop, &modes);
+        let _ = gop.choose(DALLE);
+        let here = Entry::of(gop, &modes);
+        let mut held = None;
+        for _line in 0..3 {
+            match lines_after(text) {
+                Lines::Galet => {
+                    let rank = here.rank.unwrap_or(usize::MAX);
+                    held = Some(hold(gop, &modes, rank, here.size, start));
+                }
+                Lines::Firmware => gop.write_console(),
+            }
+        }
+        (gop.current(), held)
+    }
+
+    /// Vu sur un portable à dalle 1920×1200 : le micrologiciel démarre dans
+    /// le mode natif (numéro 0), Galet n'a rien à poser, et la console texte
+    /// remet 800 × 600 dès qu'elle écrit. Le noyau doit recevoir le mode du
+    /// menu.
+    #[test]
+    fn a_native_mode_in_place_is_not_left_to_the_text_console() {
+        let mut gop = Fake::new(&native_first(), 0);
+        gop.console = Some(2);
+        let (mode, held) = menu_to_kernel(&mut gop, None);
+        assert_eq!(size(&mode), (1920, 1200));
+        assert_eq!(held, Some(Held::Kept));
+        assert_eq!(gop.size(), (1920, 1200));
+        assert!(gop.asked.is_empty(), "{:?}", gop.asked);
+    }
+
+    /// Même console, mode du micrologiciel gardé faute de retour ou de
+    /// `SetMode` : lui non plus n'est pas laissé à la console.
+    #[test]
+    fn a_firmware_mode_kept_is_not_left_to_the_text_console() {
+        let refused = native_first().map(|o| Offered {
+            status: REFUSED,
+            ..o
+        });
+        let mut gop = Fake::new(&refused, 7);
+        gop.console = Some(2);
+        assert_eq!(size(&menu_to_kernel(&mut gop, None).0), (1920, 1080));
+    }
+
+    /// Le mode natif en place est défait après le choix : il est posé pour
+    /// de bon, sans que « déjà en place » ne serve d'excuse.
+    #[test]
+    fn a_mode_in_place_undone_after_the_choice_is_really_set() {
+        let mut gop = Fake::new(&native_first(), 0);
+        gop.console = Some(2);
+        let modes = gop.modes();
+        let start = Entry::of(&mut gop, &modes);
+        assert_eq!(gop.choose(DALLE).0, Ok(Why::Panel));
+        gop.write_console();
+        assert_eq!(
+            hold(&mut gop, &modes, 0, (1920, 1200), start),
+            Held::SetAgain
+        );
+        assert_eq!((gop.size(), &gop.asked[..]), ((1920, 1200), &[0][..]));
+        // Défait avant le choix : demandé, et non dit déjà en place.
+        gop.write_console();
+        let (result, notes) = gop.choose(DALLE);
+        assert_eq!((result, notes[0].answer), (Ok(Why::Panel), Answer::Set));
+        assert_eq!(gop.size(), (1920, 1200));
+    }
+
+    /// Le menu texte se sert de la console du micrologiciel, et lui laisse
+    /// l'écran, sauf quand seule la mémoire a manqué au menu graphique.
+    #[test]
+    fn only_the_text_menu_leaves_the_screen_to_the_text_console() {
+        for code in 0..=u8::MAX {
+            let text = TextReason::from_code(code);
+            let galet = matches!(
+                text,
+                None | Some(TextReason::NoArena | TextReason::NoMemory)
+            );
+            let lines = if galet { Lines::Galet } else { Lines::Firmware };
+            assert_eq!(lines_after(text), lines, "{text:?}");
+        }
     }
 
     /// L'écran n'est pas réduit ; déjà au bon mode, rien n'est demandé.

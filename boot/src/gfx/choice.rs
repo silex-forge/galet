@@ -7,7 +7,8 @@ use super::*;
 
 /// EDID de la fonctionnalité `selftest-edid` : une dalle de 1 024 × 768,
 /// qu'OVMF offre sans jamais la choisir de lui-même ni la donner pour la
-/// plus grande.
+/// plus grande ; avec `selftest-console-mode`, de 1 280 × 800, le mode où
+/// OVMF démarre.
 pub(super) const SELFTEST_EDID: [u8; 128] = {
     let mut edid = [0; 128];
     let mut i = 1;
@@ -15,10 +16,16 @@ pub(super) const SELFTEST_EDID: [u8; 128] = {
         edid[i] = 0xFF;
         i += 1;
     }
-    // Premier descripteur détaillé : horloge non nulle, 1 024 × 768.
+    // Premier descripteur détaillé : horloge non nulle, 1 024 × 768 ou
+    // 1 280 × 800.
     (edid[54], edid[55]) = (0x64, 0x19);
-    (edid[56], edid[58]) = (0x00, 0x40);
-    (edid[59], edid[61]) = (0x00, 0x30);
+    if cfg!(feature = "selftest-console-mode") {
+        (edid[56], edid[58]) = (0x00, 0x50);
+        (edid[59], edid[61]) = (0x20, 0x30);
+    } else {
+        (edid[56], edid[58]) = (0x00, 0x40);
+        (edid[59], edid[61]) = (0x00, 0x30);
+    }
     let (mut sum, mut i) = (0u8, 0);
     while i < 127 {
         sum = sum.wrapping_add(edid[i]);
@@ -33,17 +40,11 @@ pub(super) const SELFTEST_EDID: [u8; 128] = {
 pub(super) struct Firmware<'g> {
     gop: &'g mut GraphicsOutput,
     modes: &'g Modes,
-    /// Curseur de la console du micrologiciel déjà éteint.
-    quiet: bool,
 }
 
 impl<'g> Firmware<'g> {
     pub(super) const fn new(gop: &'g mut GraphicsOutput, modes: &'g Modes) -> Self {
-        Self {
-            gop,
-            modes,
-            quiet: false,
-        }
+        Self { gop, modes }
     }
 
     /// Vrai si le banc fait refuser ce mode : tout autre que celui du
@@ -73,15 +74,6 @@ impl Gop for Firmware<'_> {
 
     fn set_rank(&mut self, rank: usize) -> Result<(), usize> {
         let number = self.modes.number(rank).ok_or(Status::NOT_FOUND.0)?;
-        // Curseur éteint une fois, avant le premier `SetMode`, tant que la
-        // console du micrologiciel est dans son mode : elle n'est plus
-        // appelée ensuite.
-        if !self.quiet && !OWN_MODE.load(Ordering::Relaxed) {
-            console::with_out(|out| {
-                let _ = out.enable_cursor(false);
-            });
-        }
-        self.quiet = true;
         if self.faulted(rank) {
             return Err(Status::UNSUPPORTED.0);
         }
@@ -120,6 +112,11 @@ pub(super) fn choose_mode(gop: &mut GraphicsOutput) {
     if OWN_MODE.load(Ordering::Relaxed) {
         return;
     }
+    // Dernier appel à la console du micrologiciel avant le menu, et avant de
+    // lire le mode courant : elle peut en changer.
+    console::with_out(|out| {
+        let _ = out.enable_cursor(false);
+    });
     let modes = read_modes(gop);
     remember_firmware_mode(gop, &modes);
     forget_asks();
@@ -149,8 +146,24 @@ pub(super) fn choose_mode(gop: &mut GraphicsOutput) {
     match set {
         Ok((attempt, why)) => landed(attempt, why),
         Err(Kept::Stuck) => stuck(gop),
-        Err(kept) => set_why(Why::Firmware(kept)),
+        Err(kept) => {
+            placed_here(gop, &modes);
+            set_why(Why::Firmware(kept));
+        }
     }
+}
+
+/// Retient le mode où Galet veut trouver l'écran jusqu'au noyau.
+fn placed(rank: usize, (width, height): (usize, usize)) {
+    OWN_RANK.store(rank, Ordering::Relaxed);
+    OWN_WIDTH.store(width, Ordering::Relaxed);
+    OWN_HEIGHT.store(height, Ordering::Relaxed);
+}
+
+/// [`placed`], pour le mode où l'écran se trouve.
+fn placed_here(gop: &mut GraphicsOutput, modes: &Modes) {
+    let Entry { rank, size } = Entry::of(&mut Firmware::new(gop, modes), modes.as_slice());
+    placed(rank.unwrap_or(usize::MAX), size);
 }
 
 /// L'écran n'est ni dans un mode choisi ni dans celui du micrologiciel : sa
@@ -159,9 +172,7 @@ fn stuck(gop: &GraphicsOutput) {
     trace!("screen stuck");
     let (width, height, ..) = current_shape(gop);
     OWN_MODE.store(true, Ordering::Relaxed);
-    OWN_RANK.store(usize::MAX, Ordering::Relaxed);
-    OWN_WIDTH.store(width, Ordering::Relaxed);
-    OWN_HEIGHT.store(height, Ordering::Relaxed);
+    placed(usize::MAX, (width, height));
     set_why(Why::Firmware(Kept::Stuck));
 }
 
@@ -179,19 +190,15 @@ fn note(attempt: Attempt) {
 
 /// L'écran est dans le mode demandé, pour la raison `why`.
 fn landed(attempt: Attempt, why: Why) {
-    // Déjà en place sur une autre poignée que la première du
-    // micrologiciel : rien ne dit que sa console écrit sur cet écran ;
-    // Galet le tient lui-même, comme un mode qu'il aurait posé (lignes du
-    // chargeur dans le tampon d'image, mode remis au besoin), plutôt que
-    // d'écrire ses lignes sur un écran et le menu sur un autre.
+    // Déjà en place sur la première poignée du micrologiciel : il n'y aura
+    // pas de mode à lui rendre. Sur une autre, rien ne dit que sa console
+    // écrit sur cet écran : le mode compte comme posé par Galet.
     if attempt.answer != Answer::Already
         || head() != boot::get_handle_for_protocol::<GraphicsOutput>().ok()
     {
         OWN_MODE.store(true, Ordering::Relaxed);
     }
-    OWN_RANK.store(attempt.rank, Ordering::Relaxed);
-    OWN_WIDTH.store(attempt.width, Ordering::Relaxed);
-    OWN_HEIGHT.store(attempt.height, Ordering::Relaxed);
+    placed(attempt.rank, (attempt.width, attempt.height));
     set_why(why);
 }
 
@@ -283,10 +290,19 @@ pub(super) fn screen_note() -> ScreenNote {
 /// raison déjà retenue (refus de `SetMode`, mode plus grand…). Si `SetMode`
 /// refuse le retour, le mode de Galet reste en place, et dit.
 pub fn restore_firmware_mode() {
-    console::release_screen();
-    if !OWN_MODE.load(Ordering::Relaxed) {
-        return;
+    if OWN_MODE.load(Ordering::Relaxed) {
+        set_firmware_mode_again();
     }
+    console::release_screen();
+    // Le mode laissé à la console du micrologiciel : si elle en change, la
+    // ligne `boot: mode` le dira.
+    HELD.store(0, Ordering::Relaxed);
+    let (width, height) = shape_now().unwrap_or_default();
+    LENT_WIDTH.store(width, Ordering::Relaxed);
+    LENT_HEIGHT.store(height, Ordering::Relaxed);
+}
+
+fn set_firmware_mode_again() {
     let restored = open_gop().is_some_and(|mut gop| {
         let modes = read_modes(&gop);
         firmware_entry().restore(&mut Firmware::new(&mut gop, &modes))
@@ -299,10 +315,12 @@ pub fn restore_firmware_mode() {
     }
 }
 
-/// Silex va démarrer dans le mode posé par Galet : les lignes du chargeur
-/// s'écrivent désormais par Galet, dans le tampon d'image (la console du
-/// micrologiciel ne suit pas ce mode). Sans tampon où écrire, le mode du
-/// micrologiciel est remis.
+/// Silex va démarrer dans le mode du menu graphique, que Galet l'ait posé ou
+/// trouvé en place (`galet_gfx::lines_after`) : les lignes du chargeur
+/// s'écrivent désormais par Galet, dans le tampon d'image, et la console du
+/// micrologiciel n'est plus appelée : elle remettrait son mode. Sans tampon
+/// où écrire, il ne reste que le port série. Après le menu texte, l'écran
+/// est à elle.
 pub fn keep_mode_for_silex() {
     // Menu graphique manqué faute de mémoire : le mode retenu n'y est pour
     // rien, Silex le reçoit quand même.
@@ -315,30 +333,42 @@ pub fn keep_mode_for_silex() {
     {
         choose_mode(&mut gop);
     }
-    if !OWN_MODE.load(Ordering::Relaxed) {
+    let own = OWN_MODE.load(Ordering::Relaxed);
+    if lines_after(menu_text()) == Lines::Firmware {
         return;
     }
-    hold_mode();
-    if !OWN_MODE.load(Ordering::Relaxed) {
-        return;
+    HELD.store(0, Ordering::Relaxed);
+    // Un mode du micrologiciel où le noyau ne sait pas écrire n'est pas à
+    // tenir : le choix a déjà essayé tous les autres.
+    let writable =
+        || current_mode().is_some_and(|(mode, addr)| addr != 0 && kernel_screen(&mode).is_ok());
+    if own || writable() {
+        hold_mode();
     }
-    match current_mode() {
-        Some((mode, addr)) if addr != 0 => match kernel_screen(&mode) {
-            Ok(format) => console::own_screen(
-                addr,
-                mode.framebuffer_bytes,
-                (mode.width, mode.height, mode.stride),
-                format,
-            ),
-            Err(_) => restore_firmware_mode(),
-        },
-        _ => restore_firmware_mode(),
+    let screen = current_mode().filter(|(_, addr)| *addr != 0);
+    match screen.map(|(mode, addr)| (mode, addr, kernel_screen(&mode))) {
+        Some((mode, addr, Ok(format))) => console::own_screen(
+            addr,
+            mode.framebuffer_bytes,
+            (mode.width, mode.height, mode.stride),
+            format,
+        ),
+        _ => console::own_serial(),
     }
 }
 
-/// Vérifie que l'écran est encore dans le mode que Galet a posé, et l'y
-/// remet une fois sinon. S'il est revenu pour de bon au mode du
-/// micrologiciel, celui-ci est dit gardé, et sa console sert de nouveau.
+/// Relit le mode quand Galet tient l'écran, et le repose s'il a été défait :
+/// avant de décrire l'écran au noyau, puis avant de quitter le
+/// micrologiciel.
+pub fn hold_screen() {
+    if console::owns_screen() && console::screen_buffer().is_some() {
+        hold_mode();
+    }
+}
+
+/// Vérifie que l'écran est encore dans le mode du menu graphique
+/// ([`placed`]), et l'y remet une fois sinon. S'il n'y revient pas, le mode
+/// où il se trouve est dit, et tenu à son tour.
 fn hold_mode() {
     let Some(mut gop) = open_gop() else {
         return;
@@ -346,9 +376,8 @@ fn hold_mode() {
     let size =
         |w: &AtomicUsize, h: &AtomicUsize| (w.load(Ordering::Relaxed), h.load(Ordering::Relaxed));
     let modes = read_modes(&gop);
-    let mut gop = Firmware::new(&mut gop, &modes);
     let held = hold(
-        &mut gop,
+        &mut Firmware::new(&mut gop, &modes),
         modes.as_slice(),
         OWN_RANK.load(Ordering::Relaxed),
         size(&OWN_WIDTH, &OWN_HEIGHT),
@@ -359,15 +388,45 @@ fn hold_mode() {
         Held::SetAgain => 2,
         Held::Lost => 3,
     };
-    HELD.store(code, Ordering::Relaxed);
+    // Un mode déjà défait une fois reste dit.
+    if held != Held::Kept || HELD.load(Ordering::Relaxed) == 0 {
+        HELD.store(code, Ordering::Relaxed);
+    }
     if held == Held::Lost {
         trace!("screen mode lost");
         set_why(Why::Firmware(Kept::Undone));
-        let now = gop.current();
-        if (now.width, now.height) == size(&FIRMWARE_WIDTH, &FIRMWARE_HEIGHT) {
+        placed_here(&mut gop, &modes);
+        if size(&OWN_WIDTH, &OWN_HEIGHT) == size(&FIRMWARE_WIDTH, &FIRMWARE_HEIGHT) {
             OWN_MODE.store(false, Ordering::Relaxed);
         }
     }
+}
+
+/// Fonctionnalité `selftest-console-mode` : le micrologiciel met l'écran en
+/// 800 × 600 dans le dos de Galet, à l'occasion de `by` (sa console texte
+/// réinitialisée, ou un appel pendant le chargement).
+pub fn selftest_screen_taken(by: &str) {
+    if !cfg!(feature = "selftest-console-mode") {
+        return;
+    }
+    let Some(mut gop) = open_gop() else {
+        return;
+    };
+    let modes = read_modes(&gop);
+    let small = modes
+        .as_slice()
+        .iter()
+        .position(|mode| (mode.width, mode.height) == (800, 600));
+    if let Some(number) = small.and_then(|rank| modes.number(rank)) {
+        let _ = set_mode_number(&mut gop, number);
+        trace!("screen taken by the {by}");
+    }
+}
+
+/// Taille du mode courant, sans la borner à son tampon.
+pub(super) fn shape_now() -> Option<(usize, usize)> {
+    let (width, height, ..) = current_shape(&*open_gop()?);
+    Some((width, height))
 }
 
 /// Mode courant du GOP et adresse de son tampon d'image, pour ce que le

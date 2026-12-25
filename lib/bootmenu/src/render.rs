@@ -11,8 +11,8 @@ pub const MENU_TITLE: &str = "Silex boot menu";
 /// sélectionnée.
 pub const COUNTDOWN_PREFIX: &str = "Booting ";
 
-/// Écrit le menu complet, une ligne par entrée (`Silex <version>`, la
-/// version du noyau, ou `Silex` seul si `version` est vide, puis
+/// Écrit le menu complet, une ligne par entrée (`Silex (noyau <version>)`,
+/// ou `Silex` seul si `version` est vide, puis
 /// `others`, puis `Silex - diagnostic`, l'entrée sélectionnée précédée de
 /// `> `, les autres de deux espaces), puis, si `not_shown` autres systèmes n'ont pas trouvé de
 /// place, la ligne [`MoreEntries`], suivie de la ligne du compte à rebours
@@ -30,7 +30,7 @@ pub fn render_menu(
     if version.is_empty() {
         writeln!(out, "{} 1. Silex", marker(0))?;
     } else {
-        writeln!(out, "{} 1. Silex {version}", marker(0))?;
+        writeln!(out, "{} 1. Silex (noyau {version})", marker(0))?;
     }
     for (index, label) in (1..).zip(others) {
         writeln!(out, "{} {}. {label}", marker(index), index + 1)?;
@@ -106,7 +106,7 @@ mod tests {
     fn the_diagnostic_entry_closes_the_list() {
         let alone = rendered(&Menu::new(2, 30), &[]);
         assert!(
-            alone.contains("> 1. Silex 1.2.3\n  2. Silex - diagnostic\n"),
+            alone.contains("> 1. Silex (noyau 1.2.3)\n  2. Silex - diagnostic\n"),
             "{alone:?}"
         );
         let out = rendered(&Menu::after_launch(4, 3), &["A", "B"]);
@@ -119,7 +119,7 @@ mod tests {
         let mut out = String::new();
         render_menu(&mut out, &menu, "", &["Other"], 0).unwrap();
         assert!(out.contains("> 1. Silex\n"), "{out:?}");
-        assert!(rendered(&menu, &["Other"]).contains("> 1. Silex 1.2.3\n"));
+        assert!(rendered(&menu, &["Other"]).contains("> 1. Silex (noyau 1.2.3)\n"));
     }
 
     #[test]
@@ -127,7 +127,7 @@ mod tests {
         let menu = Menu::new(3, 30);
         assert_eq!(
             rendered_with(&menu, &["a", "b"], 2),
-            "Silex boot menu\n> 1. Silex 1.2.3\n  2. a\n  3. b\n  4. Silex - diagnostic\n\
+            "Silex boot menu\n> 1. Silex (noyau 1.2.3)\n  2. a\n  3. b\n  4. Silex - diagnostic\n\
              boot: 2 more entries not shown\n\
              Booting 1 in 3 s - press a number\n"
         );
@@ -139,7 +139,7 @@ mod tests {
         let menu = Menu::new(2, 30);
         assert_eq!(
             rendered(&menu, &["Silex test OS"]),
-            "Silex boot menu\n> 1. Silex 1.2.3\n  2. Silex test OS\n  3. Silex - diagnostic\n\
+            "Silex boot menu\n> 1. Silex (noyau 1.2.3)\n  2. Silex test OS\n  3. Silex - diagnostic\n\
              Booting 1 in 3 s - press a number\n"
         );
     }
@@ -159,7 +159,7 @@ mod tests {
         menu.handle(Event::Key(Key::Down));
         assert_eq!(
             rendered(&menu, &["a", "b"]),
-            "Silex boot menu\n  1. Silex 1.2.3\n> 2. a\n  3. b\n  4. Silex - diagnostic\n"
+            "Silex boot menu\n  1. Silex (noyau 1.2.3)\n> 2. a\n  3. b\n  4. Silex - diagnostic\n"
         );
     }
 

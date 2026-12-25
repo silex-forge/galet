@@ -1,6 +1,6 @@
 # Galet
 
-**État : 0.11.1 — le menu de démarrage est dessiné par Jaspe, la boîte à
+**État : 0.11.2 — le menu de démarrage est dessiné par Jaspe, la boîte à
 outils graphique de Silex, chaque entrée porte son icône (le logo de
 Silex en regard de Silex), Silex y porte la version de son noyau et une
 entrée « Silex — diagnostic » ; Galet choisit le mode d'écran (la
@@ -31,8 +31,8 @@ même police (Atkinson Hyperlegible Next, pré-rendue), mêmes widgets
 même palette (schéma Galet, accent bleu-vert), **le logo de Silex** en
 regard de son entrée et une icône d'écran devant chaque autre système —
 mis en page et rastérisés par le même code que les applications. Tout
-cela tient dans un binaire de **311 808 octets** en 0.11.1 (plafond de
-320 Kio vérifié à chaque commit : 15 872 octets de marge ; 267 776 en
+cela tient dans un binaire de **313 856 octets** en 0.11.2 (plafond de
+320 Kio vérifié à chaque commit : 13 824 octets de marge ; 267 776 en
 0.5.0). Le menu apparaît en
 **12 à 26 ms** après l'entrée du chargeur sous QEMU avec KVM, scénarios
 graphiques lancés un à un (premier rendu plein écran en 1 280 × 800 :
@@ -214,7 +214,9 @@ se font toujours dans le mode du micrologiciel : sa console texte ne
 connaît que celui-là.
 
 **Nom de l'entrée.** La première ligne nomme le système et la version de
-son **noyau** : `Silex 0.6.0`. La version est lue dans le fichier que le
+son **noyau** : `Silex (noyau 0.6.0)`. La version de Silex lui-même
+n'est écrite dans aucun fichier que Galet lise : il ne la dit pas
+(jusqu'à 0.11.1, `Silex 0.6.0` la laissait croire). Celle du noyau est lue dans le fichier que le
 chargeur va démarrer (`\silex\kernel.elf`), dans la bannière du noyau
 (`silex X.Y.Z` suivi d'une fin de ligne) : trois nombres décimaux de un à
 cinq chiffres, rien d'autre (`galet_bootmenu::kernel_version`, fichier lu
@@ -256,12 +258,14 @@ La région est transmise au noyau sous le genre `PreservedLog`, hors de la
 projection physique. Aucun de ces cas ne bloque le démarrage.
 
 **Après le choix de Silex : plus aucun silence.** L'écran est effacé et
-le chargement s'écrit en clair : sur la console du micrologiciel tant
-que l'écran est dans son mode ; dans le mode que Galet a posé, par Galet
-lui-même, dans le tampon d'image (police du menu, à la même échelle), et
-sur le port série du micrologiciel s'il en a un — la console du
-micrologiciel ne suit pas un mode qu'elle n'a pas choisi, et la
-réinitialiser remettrait le sien. `Démarrage de Silex...`, puis l'étape
+le chargement s'écrit en clair : après le menu texte, sur la console du
+micrologiciel ; après le menu graphique, par Galet lui-même, dans le
+tampon d'image (police du menu, à la même échelle), et sur le port série
+du micrologiciel s'il en a un, que Galet ait posé le mode ou l'ait trouvé
+en place — la console du micrologiciel ne suit pas un mode qu'elle n'a
+pas choisi, et la réinitialiser remettrait le sien. Le mode est relu
+avant chaque ligne : s'il a changé, ou sans tampon d'image, seul le port
+série les reçoit. `Démarrage de Silex...`, puis l'étape
 en cours (`boot: screen: 2880x1800 BGR at 0x80000000, native mode of the
 panel (EDID), firmware had 800x600` — le mode, l'adresse physique du
 tampon d'image transmis au noyau, la raison du choix et, s'il a changé,
@@ -422,7 +426,7 @@ général. Le tableau dit ce que chacun fait, fonction par fonction. Pour
 GRUB (GRUB 2), n'y figure que ce qui est établi ; ce qui ne l'a pas été
 pour cette page est noté « à vérifier ».
 
-| | Galet 0.11.1 | GRUB 2 |
+| | Galet 0.11.2 | GRUB 2 |
 |---|---|---|
 | Langage | Rust, `no_std`, aucun C (vérifié par le banc) | C, un peu d'assembleur |
 | Taille | un fichier, `BOOTX64.EFI`, 294 400 octets mesurés sur la 0.8.0, au même code (plafond de 320 Kio tenu par le banc) | une image construite par `grub-mkimage` plus des modules ; la taille dépend des modules embarqués (non mesurée ici : à vérifier) |
@@ -439,7 +443,7 @@ pour cette page est noté « à vérifier ».
 | Résolution native | cherchée d'office : EDID, toutes les sorties GOP, plus grand mode sinon, mode du micrologiciel jamais réduit ; choix à la main par ← et → | `gfxmode` (`auto` ou une liste de modes), `videoinfo` pour les lister ; lecture de l'EDID pour `auto` : à vérifier |
 | Mode sûr | Échap : mode d'écran du micrologiciel et menu texte | console texte par réglage (`GRUB_TERMINAL=console`) ; repli automatique : à vérifier |
 | Sûreté mémoire | Rust ; `unsafe` cantonné aux entrées-sorties UEFI de `boot/`, bibliothèques sans `unsafe`, passées sous Miri | C ; des failles de corruption de mémoire y ont été corrigées (CVE-2020-10713, « BootHole ») |
-| Essais | essais de l'hôte, Miri, 60 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
+| Essais | essais de l'hôte, Miri, 63 scénarios QEMU (OVMF) à chaque version | une suite d'essais existe (`make check`) ; son étendue : à vérifier |
 | Matériel éprouvé | QEMU, et un portable du commerce | des décennies d'usage, sur d'innombrables machines |
 | Installation | copier un fichier dans la partition EFI | `grub-install`, `grub-mkconfig`, intégrés aux distributions |
 | Licence | MIT ou Apache 2.0 | GPL 3 ou ultérieure |
@@ -584,9 +588,9 @@ Prérequis : la chaîne de `rust-toolchain.toml` (cibles
 | `cargo xtask dist` | `target/dist/galet-<version>/BOOTX64.EFI`, compilé sans fonctionnalité de test, sans chemin local, sous le plafond de taille, sur un arbre de travail propre, hors ligne (`cargo fetch --locked` puis compilation sans réseau) |
 | `cargo xtask bump <X.Y.Z>` | version dans `Cargo.toml`, `Cargo.lock`, ce README (ligne d'état, tableau Galet / GRUB, « Limites connues ») et le manuel (titre, même tableau) |
 
-`cargo xtask test` lance 60 scénarios QEMU (61 scénarios en tout, dont
+`cargo xtask test` lance 63 scénarios QEMU (64 scénarios en tout, dont
 1 scénario lent, `watchdog`, lancé par `--slow` ou par son nom), avec
-37 variantes compilées du chargeur et de testos.
+38 variantes compilées du chargeur et de testos.
 
 **Menu graphique** (neuf scénarios, sur la VGA de QEMU) : chaque capture
 d'écran (`screendump` du moniteur, machine suspendue le temps de la
@@ -608,7 +612,7 @@ texte vient sans compte à rebours, console effacée), `gfx-return-mode`
 (testos `register-return-mode` pose un autre mode puis revient : le mode
 du micrologiciel retenu reste celui d'avant le lancement).
 
-**Mode d'écran** (douze scénarios, et ceux du menu graphique) : sous
+**Mode d'écran** (quinze scénarios, et ceux du menu graphique) : sous
 QEMU, OVMF offre une liste de modes qui dépend de la mémoire vidéo de la
 carte et ne donne pas d'EDID. `gfx-default` exige le plus grand mode de la liste
 (`boot: screen: 2560x1600 … largest mode offered (no EDID), firmware had
@@ -618,7 +622,12 @@ qui est pris, menu à l'échelle 1) ; `mode-1360` une troisième (4 Mio :
 1 360 × 768 est le plus grand) ; `mode-edid` (`selftest-edid` : une
 dalle de 1 024 × 768 annoncée par un EDID que le chargeur de test porte
 en lui) exige le mode natif de la dalle, ni celui d'OVMF ni le plus
-grand ; `mode-refused` (`selftest-setmode-refused`) exige le mode du
+grand ; `mode-console`, `mode-console-diagnostic` et
+`mode-console-escape` (`selftest-console-mode` : le mode natif est déjà en
+place, et la console texte remet 800 × 600 quand elle est réinitialisée)
+exigent que le noyau reçoive le mode natif par les deux entrées de Silex
+et, après Échap, que la ligne dise que la console l'a changé ;
+`mode-refused` (`selftest-setmode-refused`) exige le mode du
 micrologiciel gardé, menu graphique compris, la raison dite et le code
 UEFI du refus sur la ligne `boot: mode`, après les meilleurs modes essayés (huit `SetMode` au plus) ;
 `mode-refused-escape` (même refus, puis Échap : la ligne de l'écran
@@ -746,7 +755,7 @@ kernel », le noyau démarre sans écran. `gfx-no-memory` réduit l'arène du
 menu : `jaspe-boot` refuse son tampon arrière, le menu texte prend la
 suite et Silex démarre.
 
-## Limites connues (0.11.1)
+## Limites connues (0.11.2)
 
 - **Rien n'a été essayé sur matériel réel depuis la 0.6.0.** Le dernier
   essai, sur un portable du commerce, portait sur la 0.6.0 : Silex y
@@ -843,15 +852,24 @@ suite et Silex démarre.
   plus grand mode offert n'est pas forcément celui de la dalle. Un écran
   noir ou illisible se rattrape par Échap (mode sûr), à l'aveugle.
 - **Un mode changé après la dernière vérification n'est pas vu.** Galet
-  relit le mode juste avant de le transmettre au noyau, puis charge et
-  mesure encore avant de quitter le micrologiciel : si celui-ci déplaçait
-  l'écran entre les deux, l'adresse transmise ne serait plus la bonne. Et
+  relit le mode après sa dernière ligne, juste avant de quitter le
+  micrologiciel : il le repose s'il a changé, sinon transmet celui qui est
+  en place (ou aucun écran si les tables du noyau ne le couvrent pas).
+  Reste, sans remède, ce que ferait le micrologiciel pendant sa propre
+  sortie (`GetMemoryMap`, `ExitBootServices` et leurs notifications) :
+  l'écran ne peut plus être relu ensuite. Et
   un micrologiciel dont la description de l'écran est figée ou fausse ne
   peut être que soupçonné : après deux `SetMode` sans effet visible, Galet
   redemande le mode du départ et s'en tient là (les flèches du menu
   permettent d'en essayer d'autres).
 - **800 × 600 sur un portable du commerce, avec la 0.5.0 comme avec la
-  0.6.0, revu avec la 0.11.0 : cause non établie sur la machine.** La
+  0.6.0, revu avec la 0.11.0, puis avec la 0.11.1.** L'essai de la 0.11.1
+  montre le menu en 1 920 × 1 200, mode où le micrologiciel démarre, et
+  Silex en 800 × 600 : n'ayant pas eu de mode à poser, Galet rendait
+  l'écran à la console texte du micrologiciel, et l'effaçait par elle. La
+  0.11.2 ne la rappelle plus après le menu graphique ; que ce soit cet
+  effacement qui change le mode de cette machine est déduit du rapport et
+  reproduit sous QEMU, pas encore confirmé par un essai. La
   0.11.1 corrige quatre chemins du code qui y mènent, reproduits à l'hôte
   sur un micrologiciel simulé (mode courant décrit autrement que dans la
   liste, tampon annoncé sans le bord des lignes, `SetMode` accepté sans

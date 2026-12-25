@@ -113,15 +113,22 @@ pub(super) static STEP_TOTAL: AtomicUsize = AtomicUsize::new(0);
 /// Raison du mode d'écran courant ([`Why::code`]) : celui du
 /// micrologiciel tant que Galet n'en a pas choisi d'autre.
 pub(super) static WHY: AtomicU8 = AtomicU8::new(0);
-/// Vrai tant que le mode d'écran est celui que Galet a posé.
+/// Vrai tant que le mode d'écran est celui que Galet a posé : il y a un mode
+/// à rendre au micrologiciel.
 pub(super) static OWN_MODE: AtomicBool = AtomicBool::new(false);
-/// Rang et taille du mode que Galet a posé, vérifié avant la transmission.
+/// Rang et taille du mode du menu graphique, posé par Galet ou trouvé en
+/// place, vérifié avant la transmission.
 pub(super) static OWN_RANK: AtomicUsize = AtomicUsize::new(0);
 pub(super) static OWN_WIDTH: AtomicUsize = AtomicUsize::new(0);
 pub(super) static OWN_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 /// Résultat de cette vérification : 0 pas faite, puis mode en place,
 /// remis, perdu.
 pub(super) static HELD: AtomicU8 = AtomicU8::new(0);
+
+/// Mode où l'écran était quand il a été laissé à la console du
+/// micrologiciel ; 0 : il ne l'a pas été.
+pub(super) static LENT_WIDTH: AtomicUsize = AtomicUsize::new(0);
+pub(super) static LENT_HEIGHT: AtomicUsize = AtomicUsize::new(0);
 
 /// Le résultat de la vérification avant la transmission.
 pub(super) fn held() -> Option<Held> {
@@ -177,9 +184,20 @@ pub(super) fn set_why(why: Why) {
 }
 
 /// Pourquoi l'écran est dans son mode courant, et, si Galet l'a changé, la
-/// taille du mode que le micrologiciel avait choisi.
+/// taille du mode que le micrologiciel avait choisi. La raison retenue ne
+/// vaut que pour le mode dont elle parle : si l'écran n'y est plus, c'est le
+/// micrologiciel (sa console, avec le menu texte) qui l'en a sorti.
 pub fn screen_choice() -> (Why, Option<(usize, usize)>) {
-    let why = Why::from_code(WHY.load(Ordering::Relaxed)).unwrap_or(Why::Firmware(Kept::Text));
+    let chosen = (
+        OWN_WIDTH.load(Ordering::Relaxed),
+        OWN_HEIGHT.load(Ordering::Relaxed),
+    );
+    let moved = chosen != (0, 0) && shape_now().is_some_and(|now| now != chosen);
+    let why = match Why::from_code(WHY.load(Ordering::Relaxed)) {
+        Some(why) if !moved => why,
+        Some(_) if menu_text().is_none() => Why::Firmware(Kept::Undone),
+        _ => Why::Firmware(Kept::Text),
+    };
     let firmware = OWN_MODE.load(Ordering::Relaxed).then(|| {
         (
             FIRMWARE_WIDTH.load(Ordering::Relaxed),
